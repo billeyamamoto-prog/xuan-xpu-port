@@ -1,0 +1,48 @@
+# Build directories
+build/
+build_*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+
+# Compiled objects & binaries
+*.o
+*.obj
+*.d
+*.a
+*.so
+*.co
+*.fatbin
+*.out
+
+# Model weights, latents, media & temporary dumps
+*.safetensors
+*.pt
+*.pth
+*.bin
+*.mp4
+*.mkv
+*.wav
+*.flac
+*.png
+*.jpg
+*.ppm
+tmp_*
+
+# Local workspace planning, contracts, internal docs & automation state
+/AGENTS.md
+/SPEC.md
+/KICKOFF_PROMPT.md
+/PARALLEL_PLAN.md
+/PHASE*_CONTRACT.md
+/TASKS_BATCH*.md
+docs/*.md
+!docs/gfx1201_wmma_verified.md
+scripts/*.py
+scripts/__pycache__/
+.*_state.json
+.autopilot*
+.morning_*
+__pycache__/
+*.pyc
+*.log

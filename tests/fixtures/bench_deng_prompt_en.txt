@@ -1,0 +1,20 @@
+subject_definitions:
+<Subject 1> is the elderly Ming Dynasty general from <Picture 1>, a stern weathered man in his seventies with a long white beard and mustache, wearing a dark steel helmet with a tall crimson plume and brass trim, full dark-steel Ming mountain-pattern lamellar armor with brass beast-head shoulder guards, a crimson waist sash, and a heavy crimson cloak draped over his shoulders.
+<Subject 2> is the Ming Dynasty flagship war junk from <Picture 2>, featuring a dark weathered timber hull, high upturned bow, multi-tiered wooden stern castle with carved railings, cannon ports along the dark planks, and tall masts with dark tan ribbed batten sails.
+<Subject 3> is the large crimson rectangular Ming military war banner from <Picture 3>, edged with a serrated flame-like golden-yellow border, embroidered with a huge bold gold Chinese character 「鄧」 in the center, mounted on a dark wooden pole with a gold finial and hanging crimson tassels.
+
+summary:
+[multi-reference video generation] A cinematic historical naval war shot on the wet timber deck of <Subject 2> in heavy dawn sea fog, where the crimson 「鄧」 war banner <Subject 3> snaps fiercely in the ocean wind while the white-bearded Ming general <Subject 1> steps forward, draws his steel sword, and points it toward the misty sea ahead.
+
+retention_analysis:
+<Subject 1>: fully_preserved - facial features, age, long white beard, dark steel helmet with crimson plume, full dark lamellar armor, brass shoulder guards, and heavy crimson cloak from <Picture 1> are maintained throughout the shot.
+<Subject 2>: partially_preserved - the dark weathered timber deck, carved wooden stern castle railings, masts, and ribbed tan batten sails from <Picture 2> form the ship environment.
+<Subject 3>: fully_preserved - the crimson war banner with golden flame-edged border, tassels, and the bold gold Chinese character 「鄧」 from <Picture 3> is hoisted high behind the general and remains clearly legible.
+
+detailed_description:
+Realistic historical war film style, cold silver-blue dawn light cutting through thick drifting sea fog, damp weathered wood and oiled dark steel textures, natural 35mm cinema grain. A medium-wide shot on the wet wooden upper deck of <Subject 2>, with the multi-tiered wooden stern castle, thick hemp rigging, and dark tan ribbed batten sails rising into the mist behind. High above the wooden railing on frame left-center, <Subject 3> whips and snaps violently in the strong sea wind, its gold-embroidered character 「鄧」 catching the pale dawn light. Standing center-right on the glistening timber planks in front of the banner, <Subject 1> grips the hilt of his curved Ming steel waist sword, steps forward onto the deck, draws the blade cleanly from its scabbard in one resolute motion, and raises the sword point toward the fog-shrouded sea off frame right while his heavy crimson cloak and white beard stream back in the gale. The camera performs a Push In with small amplitude at slow speed from the deck wide-medium framing toward <Subject 1> and the billowing <Subject 3> banner behind him, then settles into a Static Shot for the final second, ending on <Subject 1> holding his drawn blade steady against the drifting sea mist and whipping crimson banner.
+
+overall_soundscape:
+Strong ocean wind roaring and snapping the heavy cloth war banner, cold waves slapping against the dark timber hull, creaking masts and wet deck planks, the crisp metallic ring of a steel sword drawn from its scabbard, and the low clink of iron armor plates.
+
+non_diegetic_music: N/A
