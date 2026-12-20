@@ -21,6 +21,17 @@ size_t align256(size_t x) {
     return (x + 255ull) & ~255ull;
 }
 
+uint32_t crc32_ieee(std::string_view s) {
+    uint32_t crc = 0xffffffffu;
+    for (unsigned char ch : s) {
+        crc ^= static_cast<uint32_t>(ch);
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
 bool check_lora_lossless_quant_policy(const SafetensorsMmap& st, std::string* err) {
     auto to_lower = [](std::string_view sv) {
         std::string out(sv.size(), '\0');
@@ -453,10 +464,14 @@ bool fold_opened_loras_targets_inplace(
             (void)hipEventRecord(slot_free[cur_slot], compute_stream);
         }
 
-        // 3 & 4. Forward Regular Hadamard + per-row absmax/127 requant + B-tiled pack ONCE per target
+        // 3 & 4. Forward Regular Hadamard + per-row absmax/127 unbiased stochastic requant + B-tiled pack ONCE per target.
+        // Deterministic per-tensor CRC32 seed matches ComfyUI stochastic_rounding semantics so sub-LSB LoRA deltas
+        // (e.g. alpha/rank = 0.0625 turbo LoRAs) survive INT8 requantization unbiased across K.
+        const uint32_t raw_crc = crc32_ieee("diffusion_model." + t.model_prefix + ".weight");
+        const uint32_t sr_seed = (raw_crc != 0u) ? raw_crc : 1u;
         launch_convrot_requant_pack_btiled(
             d_w_f32, t.qdata_btiled, t.weight_scale, /*out_rowmajor_i8_opt=*/nullptr,
-            t.N, t.K, t.convrot_group, compute_stream);
+            t.N, t.K, t.convrot_group, compute_stream, sr_seed);
 
         ++stats.folded_matrices;
     }

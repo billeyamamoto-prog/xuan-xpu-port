@@ -475,7 +475,9 @@ bool H3DiTBlock::forward_attn_mlp(
     bool use_spark,
     float spark_topk,
     hipStream_t compute_stream,
-    int32_t q_row_start) const
+    int32_t q_row_start,
+    int32_t spark_sink_kv0,
+    int32_t spark_sink_kv1) const
 {
     if (S <= 0 || S > ws.max_s || q_row_start < 0 || q_row_start >= S || (q_row_start & 127) != 0) {
         return false;
@@ -498,7 +500,7 @@ bool H3DiTBlock::forward_attn_mlp(
     if (use_spark) {
         kernels::launch_attn_spark_wmma(
             qkv_desc, ws.attn_out_bf16, ws.attn_workspace,
-            S, H, D, attn_scale, spark_topk, 0, 0,
+            S, H, D, attn_scale, spark_topk, spark_sink_kv0, spark_sink_kv1,
             /*include_tail=*/true, compute_stream, q_row_start);
     } else {
         kernels::launch_attn_dense_wmma(
@@ -565,12 +567,16 @@ bool H3DiTBlock::forward_body(
     bool use_spark,
     float spark_topk,
     hipStream_t compute_stream,
-    int32_t q_row_start) const
+    int32_t q_row_start,
+    int32_t spark_sink_kv0,
+    int32_t spark_sink_kv1) const
 {
     if (!forward_qkv_rope(x_inout_bf16, segments_dev, n_segments, cos_f32, sin_f32, S, ws, compute_stream, q_row_start)) {
         return false;
     }
-    return forward_attn_mlp(x_inout_bf16, segments_dev, n_segments, S, ws, use_spark, spark_topk, compute_stream, q_row_start);
+    return forward_attn_mlp(
+        x_inout_bf16, segments_dev, n_segments, S, ws, use_spark, spark_topk,
+        compute_stream, q_row_start, spark_sink_kv0, spark_sink_kv1);
 }
 
 bool H3DiTBlock::forward(

@@ -188,7 +188,9 @@ public:
         bool use_spark,
         float spark_topk,
         hipStream_t compute_stream,
-        int32_t q_row_start = 0) const;
+        int32_t q_row_start = 0,
+        int32_t spark_sink_kv0 = 0,
+        int32_t spark_sink_kv1 = 0) const;
 
     // Stage 2: Main DiTBlock body (Norm1 -> QKV -> QK-RoPE -> Dense/Spark Attn -> Out -> Res1 -> Norm2 -> FC1 -> SwiGLU -> FC2 -> Res2).
     // Consumes ws modulation tables; independent of adaln_slots_.
@@ -203,7 +205,9 @@ public:
         bool use_spark,
         float spark_topk,
         hipStream_t compute_stream,
-        int32_t q_row_start = 0) const;
+        int32_t q_row_start = 0,
+        int32_t spark_sink_kv0 = 0,
+        int32_t spark_sink_kv1 = 0) const;
 
     // Execute full unpruned DiTBlock forward in-place on x_inout_bf16 [S, hidden].
     // Zero allocations and zero host synchronizations (100% HIP-Graph-capturable).

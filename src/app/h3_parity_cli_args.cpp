@@ -208,6 +208,12 @@ bool apply_kv_option(std::string_view f, std::string_view v, ParityCliRequest& r
     if (f == "--spark-topk") return parse_f32(v, r.spark_topk);
     if (f == "--reuse-kv") { r.reuse_kv = (v == "1" || v == "true"); return v == "0" || v == "1" || v == "false" || v == "true"; }
     if (f == "--lock-audio") { r.lock_audio = (v == "1" || v == "true"); return v == "0" || v == "1" || v == "false" || v == "true"; }
+    if (f == "--ref-video-audio") {
+        if (v == "auto") { r.ref_video_audio = -1; return true; }
+        if (v == "1" || v == "true") { r.ref_video_audio = 1; return true; }
+        if (v == "0" || v == "false") { r.ref_video_audio = 0; return true; }
+        return false;
+    }
     if (f == "--lora" || f == "--pass2-lora" || f == "--turbo-lora") {
         H3LoraSpec sp; if (!parse_h3_lora_spec(v, sp, err)) return false;
         if (f == "--turbo-lora") sp.is_turbo = true;
@@ -312,6 +318,14 @@ bool parse_parity_cli_args(std::span<const std::string> args, ParityCliRequest& 
             }
             continue;
         }
+        if (a == "--ref-video-audio") {
+            req.ref_video_audio = 1;
+            if (i + 1 < args.size() && (args[i + 1] == "0" || args[i + 1] == "1" || args[i + 1] == "false" || args[i + 1] == "true" || args[i + 1] == "auto")) {
+                const std::string& nv = args[++i];
+                req.ref_video_audio = (nv == "auto") ? -1 : ((nv == "1" || nv == "true") ? 1 : 0);
+            }
+            continue;
+        }
         if (a == "--plan-only") { req.plan_only = true; continue; }
         if (a == "--dry-run") { req.dry_run = true; continue; }
         if (a == "--json") { req.json_output = true; continue; }
@@ -360,9 +374,9 @@ bool parse_server_parity_request_json(std::string_view json_body, ParityCliReque
     for (size_t idx = 0; idx < root.keys.size(); ++idx) {
         const std::string& k = root.keys[idx]; const JVal& v = root.vals[idx];
         if (v.k == JVal::Null) continue;
-        if (k == "twopass" || k == "two_pass" || k == "lock_audio" || k == "reuse_kv" || k == "plan_only" || k == "dry_run") {
+        if (k == "twopass" || k == "two_pass" || k == "lock_audio" || k == "reuse_kv" || k == "ref_video_audio" || k == "plan_only" || k == "dry_run") {
             if (v.k != JVal::Bool) { set_err(err, k + " must be bool"); return false; }
-            if (k == "lock_audio" || k == "reuse_kv") {
+            if (k == "lock_audio" || k == "reuse_kv" || k == "ref_video_audio") {
                 push_opt(to_flag(k), v.b ? "1" : "0");
             } else if (v.b) {
                 synth.push_back(k == "two_pass" ? "--two-pass" : to_flag(k));

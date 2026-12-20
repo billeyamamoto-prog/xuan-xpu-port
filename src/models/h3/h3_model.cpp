@@ -468,6 +468,7 @@ bool H3Model::capture_backbone_graph(
     std::string* err)
 {
     const int32_t n_mod_segs = static_cast<int32_t>(expanded_spans_.size());
+    const int32_t spark_sink_kv1 = has_video_seg_ ? ((video_seg_desc_.start + 63) / 64) : 0;
     if (!runner.begin_capture(stream_)) {
         if (err) *err = "GraphRunner::begin_capture failed";
         return false;
@@ -483,7 +484,10 @@ bool H3Model::capture_backbone_graph(
                 block_ws_[static_cast<size_t>(l)],
                 use_spark,
                 spark_topk,
-                stream_)) {
+                stream_,
+                /*q_row_start=*/0,
+                /*spark_sink_kv0=*/0,
+                spark_sink_kv1)) {
             (void)runner.end_capture_and_instantiate(stream_);
             runner.reset();
             if (err) *err = "H3DiTBlock::forward_body failed during graph capture at layer " + std::to_string(l);
@@ -1075,6 +1079,7 @@ bool H3Model::run_step(
     }
 
     // 5. Execute 50-layer DiTBlock backbone
+    const int32_t spark_sink_kv1 = has_video_seg_ ? ((video_seg_desc_.start + 63) / 64) : 0;
     if (populate_kv_cache_step) {
         const int32_t n_mod_segs_i32 = static_cast<int32_t>(n_mod_segs);
         const int32_t inner = cfg_.num_heads * cfg_.head_dim;
@@ -1107,7 +1112,8 @@ bool H3Model::run_step(
             }
             if (!blocks_[static_cast<size_t>(l)].forward_attn_mlp(
                     d_h_work_, d_mod_segments_, n_mod_segs_i32,
-                    seq_len_, ws, ctx.use_spark, ctx.spark_topk, stream_, /*q_row_start=*/0)) {
+                    seq_len_, ws, ctx.use_spark, ctx.spark_topk, stream_, /*q_row_start=*/0,
+                    /*spark_sink_kv0=*/0, spark_sink_kv1)) {
                 if (err) *err = "forward_attn_mlp failed at step 0 layer " + std::to_string(l);
                 return false;
             }
@@ -1151,7 +1157,8 @@ bool H3Model::run_step(
             }
             if (!blocks_[static_cast<size_t>(l)].forward_attn_mlp(
                     d_h_work_, d_mod_segments_, n_mod_segs_i32,
-                    seq_len_, ws, ctx.use_spark, ctx.spark_topk, stream_, reuse_rows_)) {
+                    seq_len_, ws, ctx.use_spark, ctx.spark_topk, stream_, reuse_rows_,
+                    /*spark_sink_kv0=*/0, spark_sink_kv1)) {
                 if (err) *err = "forward_attn_mlp failed at layer " + std::to_string(l);
                 return false;
             }
@@ -1162,7 +1169,8 @@ bool H3Model::run_step(
             if (!blocks_[static_cast<size_t>(l)].forward_body(
                     d_h_work_, d_mod_segments_, n_mod_segs_i32,
                     d_cos_, d_sin_, seq_len_, block_ws_[static_cast<size_t>(l)],
-                    ctx.use_spark, ctx.spark_topk, stream_, /*q_row_start=*/0)) {
+                    ctx.use_spark, ctx.spark_topk, stream_, /*q_row_start=*/0,
+                    /*spark_sink_kv0=*/0, spark_sink_kv1)) {
                 if (err) *err = "forward_body failed at layer " + std::to_string(l);
                 return false;
             }
@@ -1449,12 +1457,14 @@ bool H3Model::run_single_step_oracle(
         }
     } else {
         const int32_t n_mod_segs = static_cast<int32_t>(expanded_spans_.size());
+        const int32_t spark_sink_kv1 = has_video_seg_ ? ((video_seg_desc_.start + 63) / 64) : 0;
         const size_t layer_elems = static_cast<size_t>(in.seq_len) * hidden;
         out.h_layers.resize(static_cast<size_t>(cfg_.num_layers) * layer_elems);
         for (int l = 0; l < cfg_.num_layers; ++l) {
             if (!blocks_[static_cast<size_t>(l)].forward_body(
                     d_h_work_, d_mod_segments_, n_mod_segs, d_cos_, d_sin_,
-                    in.seq_len, block_ws_[static_cast<size_t>(l)], use_spark, spark_topk, stream_)) {
+                    in.seq_len, block_ws_[static_cast<size_t>(l)], use_spark, spark_topk, stream_,
+                    /*q_row_start=*/0, /*spark_sink_kv0=*/0, spark_sink_kv1)) {
                 if (err) *err = "Eager forward_body failed at layer " + std::to_string(l);
                 return false;
             }

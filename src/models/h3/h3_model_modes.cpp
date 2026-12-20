@@ -393,6 +393,7 @@ bool H3Model::run_step_branch(
         return false;
     }
 
+    const int32_t spark_sink_kv1 = uncond_.has_video_seg ? ((uncond_.video_seg.start + 63) / 64) : 0;
     const int32_t n_segs_i32 = static_cast<int32_t>(n_mod_segs);
     for (int l = 0; l < cfg_.num_layers; ++l) {
         H3BlockWorkspace bws = uncond_.use_custom_bws ? uncond_.custom_bws : block_ws_[static_cast<size_t>(l)];
@@ -400,7 +401,8 @@ bool H3Model::run_step_branch(
         if (!blocks_[static_cast<size_t>(l)].forward_body(
                 uncond_.d_h_work, uncond_.d_mod_segments, n_segs_i32,
                 uncond_.d_cos, uncond_.d_sin, uncond_.seq_len, bws,
-                ctx.use_spark, ctx.spark_topk, stream_, /*q_row_start=*/0)) {
+                ctx.use_spark, ctx.spark_topk, stream_, /*q_row_start=*/0,
+                /*spark_sink_kv0=*/0, spark_sink_kv1)) {
             if (err) *err = "Uncond forward_body failed at layer " + std::to_string(l);
             return false;
         }

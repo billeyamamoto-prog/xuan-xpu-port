@@ -63,7 +63,8 @@ void launch_convrot_requant_pack_btiled(
     int32_t N,
     int32_t K,
     int32_t group_size,
-    hipStream_t stream);
+    hipStream_t stream,
+    uint32_t sr_seed = 0);
 
 void launch_unpack_btiled_i8_to_rowmajor(
     const int8_t* btiled_i8,

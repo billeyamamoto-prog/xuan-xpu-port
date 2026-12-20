@@ -196,6 +196,16 @@ bool encode_qwen_prompts_gpu(
     return true;
 }
 
+bool should_extract_ref_video_audio(const ParityCliRequest& req) {
+    if (req.ref_video_audio == 1) return true;
+    if (req.ref_video_audio == 0) return false;
+    // Auto mode (default): align with ComfyUI MiniMaxH3ReferenceToVideo, where video-only
+    // ref_video_1 does not inject ref_video_audio_1 unless explicitly requested or cited in prompt.
+    return req.prompt.find("<Audio") != std::string::npos ||
+           req.prompt.find("<audio") != std::string::npos ||
+           req.prompt.find("@audio_") != std::string::npos;
+}
+
 void build_in_memory_cond_package(
     int32_t text_len,
     int32_t text_dim,
@@ -209,8 +219,10 @@ void build_in_memory_cond_package(
     std::span<const H3ResolvedKeyframe> kfs,
     const H3MultimodalPackedLayout& layout,
     float spark_topk,
+    int64_t seed,
     H3CondPackage& pkg) {
     pkg.reset();
+    pkg.meta.seed = seed;
     pkg.meta.spark_topk = spark_topk;
     pkg.text_embeds = reinterpret_cast<const __hip_bfloat16*>(text_bf16);
     pkg.text_len = text_len;
@@ -274,13 +286,16 @@ TwoPassBackendHooks make_gpu_parity_backend_hooks_impl(
             }
         }
         if (ref_vid_has_audio.size() != req.ref_videos.size()) {
+            const bool extract_rv_audio = should_extract_ref_video_audio(req);
             ref_vid_has_audio.assign(req.ref_videos.size(), false);
-            for (size_t i = 0; i < req.ref_videos.size(); ++i) {
-                std::vector<float> probe_pcm;
-                int32_t probe_ns = 0;
-                ref_vid_has_audio[i] =
-                    audio_vae::load_audio_stereo_f32_ffmpeg(req.ref_videos[i].path, 32000, probe_pcm, probe_ns, nullptr) &&
-                    probe_ns > 0;
+            if (extract_rv_audio) {
+                for (size_t i = 0; i < req.ref_videos.size(); ++i) {
+                    std::vector<float> probe_pcm;
+                    int32_t probe_ns = 0;
+                    ref_vid_has_audio[i] =
+                        audio_vae::load_audio_stereo_f32_ffmpeg(req.ref_videos[i].path, 32000, probe_pcm, probe_ns, nullptr) &&
+                        probe_ns > 0;
+                }
             }
         }
 
@@ -436,7 +451,7 @@ TwoPassBackendHooks make_gpu_parity_backend_hooks_impl(
         build_in_memory_cond_package(
             ctx.cond->text_tokens, ctx.cond->text_dim, ctx.cond->text_embed_bf16.data(), ctx.cond->text_token_tags.data(),
             ctx.video_shape, ctx.video_numel, ctx.audio_shape, ctx.audio_numel,
-            &mm, active_kfs, cond_layout, ctx.schedule_cfg.spark_topk, cond_pkg);
+            &mm, active_kfs, cond_layout, ctx.schedule_cfg.spark_topk, ctx.seed, cond_pkg);
 
         const bool use_cfg = (ctx.schedule_cfg.cfg_scale > 1.0f);
         if (use_cfg) {
@@ -451,7 +466,7 @@ TwoPassBackendHooks make_gpu_parity_backend_hooks_impl(
             build_in_memory_cond_package(
                 ctx.cond->neg_text_tokens, ctx.cond->neg_text_dim, ctx.cond->neg_text_embed_bf16.data(),
                 ctx.cond->neg_text_token_tags.data(), ctx.video_shape, ctx.video_numel,
-                ctx.audio_shape, ctx.audio_numel, nullptr, {}, uncond_layout, ctx.schedule_cfg.spark_topk, uncond_pkg);
+                ctx.audio_shape, ctx.audio_numel, nullptr, {}, uncond_layout, ctx.schedule_cfg.spark_topk, ctx.seed, uncond_pkg);
         }
 
         std::vector<H3LoraSpec> loras = ctx.active_loras;
@@ -672,9 +687,10 @@ int execute_full_h3_parity_render(
 
     // Stage A reference encoders: prefer R9700 GPU encoders (VmmPool-staged, released before Stage A exit)
     // with explicit CPU encoder fallback when H3_FORCE_CPU_ENCODERS=1 or no HIP device is visible.
+    const bool extract_rv_audio = should_extract_ref_video_audio(plan.request);
     const bool need_venc = !plan.request.ref_images.empty() || !plan.request.ref_videos.empty() ||
                            !plan.request.first_frame_path.empty() || !plan.request.last_frame_path.empty() || !plan.request.guides.empty();
-    const bool need_aenc = !plan.request.ref_audios.empty() || !plan.request.ref_videos.empty();
+    const bool need_aenc = !plan.request.ref_audios.empty() || (extract_rv_audio && !plan.request.ref_videos.empty());
 
     const char* force_cpu_env = std::getenv("H3_FORCE_CPU_ENCODERS");
     const bool force_cpu_enc = (force_cpu_env != nullptr && std::strcmp(force_cpu_env, "1") == 0);
@@ -804,7 +820,8 @@ int execute_full_h3_parity_render(
         out.audio_shape = {1, 32, 2, 0};
         out.audio_latent.clear();
         std::vector<float> pcm; int32_t nsamp = 0, ac = 0, as = 0, at_out = 0;
-        if (audio_enc_ready && audio_vae::load_audio_stereo_f32_ffmpeg(mpath, 32000, pcm, nsamp, nullptr) && nsamp > 0 &&
+        if (extract_rv_audio && audio_enc_ready &&
+            audio_vae::load_audio_stereo_f32_ffmpeg(mpath, 32000, pcm, nsamp, nullptr) && nsamp > 0 &&
             run_audio_encode(pcm.data(), nsamp, out.audio_latent, ac, as, at_out, nullptr)) {
             out.has_audio = true;
             out.audio_shape = {1, ac, as, at_out};

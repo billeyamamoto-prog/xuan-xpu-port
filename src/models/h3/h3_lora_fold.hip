@@ -173,10 +173,25 @@ void dequant_inv_convrot_to_f32_kernel(
     }
 }
 
+// Stateless 4-round SplitMix64 counter-based uniform PRNG in [0, 1) for unbiased
+// stochastic rounding during INT8 ConvRot LoRA requantization (0 LDS, 0 spills).
+__device__ __forceinline__ float sr_uniform_01(uint32_t sr_seed, uint32_t row, uint32_t col) {
+    uint64_t x = (static_cast<uint64_t>(sr_seed) << 32) ^ static_cast<uint64_t>(sr_seed);
+    x ^= static_cast<uint64_t>(row) * 0x9e3779b97f4a7c15ULL;
+    x ^= static_cast<uint64_t>(col) * 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return static_cast<float>(x >> 40) * (1.0f / 16777216.0f);
+}
+
 // 1 CTA (256 threads = 8 Wave32s) per output row `row` in [0, N_pad).
 // Pass 1: Forward Regular Hadamard (G=256/64) on w_f32[row, :], write rotated FP32 to w_f32[row, :] (L2/MALL),
 //         reduce exact per-row absmax -> new_scale = max(absmax / 127.0f, 1e-30f).
-// Pass 2: Quantize rintf(rot / new_scale) -> [-128, 127] and write directly into B-tiled layout (+ optional rowmajor).
+// Pass 2: Quantize (unbiased stochastic rounding when sr_seed != 0, else rintf) -> [-128, 127]
+//         and write directly into B-tiled layout (+ optional rowmajor).
 __global__ __launch_bounds__(256)
 void convrot_requant_pack_btiled_kernel(
     float* __restrict__ w_f32_scratch,
@@ -187,7 +202,8 @@ void convrot_requant_pack_btiled_kernel(
     int32_t K,
     int32_t K_pad,
     int32_t num_k_tiles,
-    int32_t group_size)
+    int32_t group_size,
+    uint32_t sr_seed)
 {
     __shared__ float s_red_max[8];
 
@@ -244,7 +260,15 @@ void convrot_requant_pack_btiled_kernel(
             const float vals[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
             #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                float q = rintf(vals[i] / row_scale);
+                const float y = vals[i] / row_scale;
+                float q;
+                if (sr_seed != 0u) {
+                    const float lo = floorf(y);
+                    const float u = sr_uniform_01(sr_seed, static_cast<uint32_t>(row), static_cast<uint32_t>(col + i));
+                    q = lo + (u < (y - lo) ? 1.0f : 0.0f);
+                } else {
+                    q = rintf(y);
+                }
                 q = fminf(fmaxf(q, -128.0f), 127.0f);
                 qpack.v[i] = static_cast<int8_t>(static_cast<int32_t>(q));
             }
@@ -316,7 +340,8 @@ void launch_convrot_requant_pack_btiled(
     int32_t N,
     int32_t K,
     int32_t group_size,
-    hipStream_t stream)
+    hipStream_t stream,
+    uint32_t sr_seed)
 {
     if (N <= 0 || K <= 0) return;
     const int32_t N_pad = ((N + kTileN - 1) / kTileN) * kTileN;
@@ -324,7 +349,7 @@ void launch_convrot_requant_pack_btiled(
     const int32_t num_k_tiles = K_pad / kTileK;
     convrot_requant_pack_btiled_kernel<<<static_cast<uint32_t>(N_pad), 256, 0, stream>>>(
         w_f32_scratch, out_btiled_i8, out_scale_f32, out_rowmajor_i8_opt,
-        N, K, K_pad, num_k_tiles, group_size);
+        N, K, K_pad, num_k_tiles, group_size, sr_seed);
 }
 
 void launch_unpack_btiled_i8_to_rowmajor(

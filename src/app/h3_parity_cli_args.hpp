@@ -62,6 +62,9 @@ struct ParityCliRequest {
     float spark_topk = 0.20f;
     bool reuse_kv = false;
     bool lock_audio = false;
+    // Reference video embedded soundtrack mode: -1 = auto (extract only when prompt cites <Audio/@audio_),
+    // 0 = video-only (VO, matching ComfyUI ref_video without ref_video_audio), 1 = force audio+video (AV).
+    int32_t ref_video_audio = -1;
     bool twopass = false;
     int32_t pass2_width = 0;
     int32_t pass2_height = 0;
