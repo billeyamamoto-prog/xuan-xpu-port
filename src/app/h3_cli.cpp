@@ -369,8 +369,9 @@ std::string format_parity_plan_text(const FullModeExecutionPlan& plan, const Tie
        << " frames=" << v.temporal.frame_count
        << " twopass=" << (plan.is_twopass ? "true" : "false")
        << " lossless_only=true int4_rejected=true\n"
-       << "  steps=" << r.steps << " cfg=" << r.cfg
+       << "  steps=" << r.steps << " dense_steps=" << r.dense_steps << " cfg=" << r.cfg
        << " shift_v=" << r.shift_v << " shift_a=" << r.shift_a
+       << " video_vae_mode=" << r.video_vae_mode
        << " seed=" << r.seed << " loras=" << r.loras.size()
        << " keyframes=" << v.keyframes.size()
        << " refs=" << v.ref_blocks.size()
@@ -380,6 +381,7 @@ std::string format_parity_plan_text(const FullModeExecutionPlan& plan, const Tie
         const auto& tp = *v.twopass_plan;
         os << "  pass2: " << tp.stage2_width << "x" << tp.stage2_height
            << " steps=" << tp.stage2_sample_cfg.steps
+           << " dense_steps=" << tp.stage2_sample_cfg.dense_steps
            << " denoise=" << tp.stage2_sample_cfg.denoise
            << " cfg=" << tp.stage2_cfg_plan.cfg_scale
            << " lock_audio=" << (tp.stage2_sample_cfg.lock_audio ? "true" : "false")

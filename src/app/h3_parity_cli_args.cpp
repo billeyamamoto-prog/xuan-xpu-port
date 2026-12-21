@@ -195,8 +195,8 @@ bool apply_kv_option(std::string_view f, std::string_view v, ParityCliRequest& r
     if (f == "--pass2-seed") return parse_i64(v, r.pass2_seed_override);
     if (f == "--steps") return parse_i32(v, r.steps);
     if (f == "--pass2-steps") return parse_i32(v, r.pass2_steps);
-    if (f == "--dense-steps") return parse_i32(v, r.dense_steps);
-    if (f == "--pass2-dense-steps") return parse_i32(v, r.pass2_dense_steps);
+    if (f == "--dense-steps") return parse_i32(v, r.dense_steps) && r.dense_steps >= 0;
+    if (f == "--pass2-dense-steps") return parse_i32(v, r.pass2_dense_steps) && r.pass2_dense_steps >= 0;
     if (f == "--text-len") return parse_i32(v, r.text_len);
     if (f == "--neg-text-len") return parse_i32(v, r.neg_text_len);
     if (f == "--denoise") return parse_f32(v, r.denoise);
@@ -258,6 +258,8 @@ bool apply_kv_option(std::string_view f, std::string_view v, ParityCliRequest& r
     if (f == "--out" || f == "-o") { r.out_path = std::string(v); return !v.empty(); }
     if (f == "--video-vae-mode") {
         std::string m = trim_copy(v);
+        for (char& ch : m) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (m == "int8_convrot" || m == "int8-convrot") m = "int8";
         if (m != "fp16" && m != "int8") { set_err(err, "unsupported --video-vae-mode: " + m); return false; }
         r.video_vae_mode = m; return true;
     }
@@ -471,7 +473,7 @@ bool build_full_mode_execution_plan(const ParityCliRequest& in_req, FullModeExec
     for (const auto& au : req.ref_audios) sp.ref_audios.push_back({au.audio_latent_t > 0 ? au.audio_latent_t : def_at, nullptr, 0});
     if (req.twopass) {
         std::vector<H3LoraSpec> s2_loras = req.pass2_loras.empty() ? req.loras : req.pass2_loras;
-        sp.twopass = {true, req.pass2_width, req.pass2_height, req.pass2_steps, req.pass2_denoise, req.pass2_cfg, req.shift_v, req.shift_a, req.pass2_dense_steps, req.spark_topk, true, true, req.pass2_seed_override, 0, std::move(s2_loras), req.upscaler_3d_path, 32768.0};
+        sp.twopass = {true, req.pass2_width, req.pass2_height, req.pass2_steps, req.pass2_denoise, req.pass2_cfg, req.shift_v, req.shift_a, req.pass2_dense_steps, req.spark_topk, req.reuse_kv, true, req.pass2_seed_override, 0, std::move(s2_loras), req.upscaler_3d_path, 32768.0};
     }
     H3ValidatedModePlan val{};
     if (!validate_h3_full_mode_spec(sp, val, err)) return false;
@@ -500,13 +502,16 @@ std::string format_parity_plan_json(const FullModeExecutionPlan& plan) {
     os << "{\"mode\":\"" << to_string(v.mode) << "\",\"width\":" << v.aligned_width << ",\"height\":" << v.aligned_height
        << ",\"frames\":" << v.temporal.frame_count << ",\"video_latent_t\":" << v.temporal.video_latent_t
        << ",\"audio_latent_t\":" << v.temporal.audio_latent_t << ",\"steps\":" << v.sample_cfg.steps
+       << ",\"dense_steps\":" << v.sample_cfg.dense_steps
        << ",\"denoise\":" << v.sample_cfg.denoise << ",\"cfg\":" << v.cfg_plan.cfg_scale << ",\"cfg_branches\":" << v.cfg_plan.num_branches
        << ",\"lock_audio\":" << (v.sample_cfg.lock_audio ? "true" : "false") << ",\"twopass\":" << (plan.is_twopass ? "true" : "false")
+       << ",\"video_vae_mode\":\"" << json_esc(r.video_vae_mode) << "\""
        << ",\"loras_count\":" << v.loras.size() << ",\"keyframes_count\":" << v.keyframes.size()
        << ",\"refs_count\":" << v.ref_blocks.size() << ",\"out_path\":\"" << json_esc(r.out_path) << "\"";
     if (v.twopass_plan.has_value()) {
         const auto& tp = *v.twopass_plan;
         os << ",\"pass2\":{\"width\":" << tp.stage2_width << ",\"height\":" << tp.stage2_height << ",\"steps\":" << tp.stage2_sample_cfg.steps
+           << ",\"dense_steps\":" << tp.stage2_sample_cfg.dense_steps
            << ",\"denoise\":" << tp.stage2_sample_cfg.denoise << ",\"lock_audio\":" << (tp.stage2_sample_cfg.lock_audio ? "true" : "false")
            << ",\"loras_count\":" << tp.stage2_loras.size() << "}";
     }

@@ -641,7 +641,9 @@ bool H3Model::init(
         }
         kv_static_end_row = s.stop;
     }
-    reuse_rows_ = opts.reuse_kv ? ((kv_static_end_row / 128) * 128) : 0;
+    reuse_rows_ = (opts.reuse_kv && alloc_seq_len <= H3DiTBlock::kLongSeqAttnThreshold)
+                      ? ((kv_static_end_row / 128) * 128)
+                      : 0;
     if (reuse_rows_ >= seq_len_) {
         reuse_rows_ = 0;
     }
@@ -662,27 +664,12 @@ bool H3Model::init(
         2ull * align256(std::max<size_t>(audio_numel_, 1) * sizeof(float)) +            // d_audio_in_, d_audio_out_
         (reuse_rows_ > 0 ? (2ull * align256(kv_layer_bytes_)) : 0ull);                  // d_kv_stage_[2]
 
-    // Branch A size (H3BlockWorkspace without adaln_ws)
-    const int32_t chunk_s = (opts.mlp_chunk_tokens <= 0 || opts.mlp_chunk_tokens >= alloc_seq_len)
-                                ? alloc_seq_len
-                                : opts.mlp_chunk_tokens;
-    const size_t inner = static_cast<size_t>(cfg_.num_heads) * cfg_.head_dim;
-    const size_t ffn = static_cast<size_t>(cfg_.ffn_size);
+    // Branch A size (H3BlockWorkspace without adaln_ws; supports both standard and long-seq chunked attention)
+    const size_t inner  = static_cast<size_t>(cfg_.num_heads) * cfg_.head_dim;
+    const size_t ffn    = static_cast<size_t>(cfg_.ffn_size);
     const size_t hidden = static_cast<size_t>(cfg_.hidden_size);
-    const size_t act_q_bytes = align256(std::max(
-        static_cast<size_t>(kernels::tiled_a_padded_rows(alloc_seq_len)) * std::max(hidden, inner),
-        static_cast<size_t>(kernels::tiled_a_padded_rows(chunk_s)) * ffn));
-    const size_t qkv_bytes     = align256(static_cast<size_t>(alloc_seq_len) * 3 * inner * sizeof(__hip_bfloat16));
-    const size_t attn_ws_bytes = align256(kernels::attn_workspace_bytes(alloc_seq_len, cfg_.num_heads, cfg_.head_dim, true));
-    const size_t fc1_bytes     = align256(static_cast<size_t>(chunk_s) * 2 * ffn * sizeof(__hip_bfloat16));
-    const size_t proj_bytes    = align256(static_cast<size_t>(alloc_seq_len) * hidden * sizeof(__hip_bfloat16));
-    const size_t slab0_bytes   = std::max({
-        qkv_bytes + std::max(attn_ws_bytes, act_q_bytes),
-        fc1_bytes + act_q_bytes,
-        proj_bytes + act_q_bytes
-    });
-    const size_t slab1_bytes   = align256(static_cast<size_t>(alloc_seq_len) * std::max(inner, hidden) * sizeof(__hip_bfloat16));
-    const size_t branch_a_bytes = align256(static_cast<size_t>(alloc_seq_len) * sizeof(float)) + slab0_bytes + slab1_bytes + 4096ull;
+    const size_t branch_a_bytes = blocks_[0].workspace_bytes(
+        alloc_seq_len, unique_t_count_, opts.mlp_chunk_tokens, /*alloc_adaln_ws=*/false);
 
     // Branch B size (H3ModulesWorkspace + d_video_rows_out_ + d_audio_rows_out_ + init staging)
     const size_t max_patch_tok = static_cast<size_t>(std::max(max_vid_patch_tok, max_aud_patch_tok));
@@ -700,7 +687,7 @@ bool H3Model::init(
         align256(static_cast<size_t>(unique_t_count_) * (dims.time_freq_dim + dims.time_hidden_dim + dims.time_embed_dim) * sizeof(float)) +
         align256(l_txt_sz * (2 * hidden + 4 * inner + 3 * ffn) * sizeof(__hip_bfloat16)) +
         align256(max_patch_tok * static_cast<size_t>(std::max(dims.video_patch_dim, dims.audio_patch_dim)) * sizeof(float)) +
-        align256(max_patch_tok * hidden * sizeof(float)) +
+        align256(std::min<size_t>(max_patch_tok, static_cast<size_t>(H3NonBlockModules::kMaxProjChunkTokens)) * hidden * sizeof(float)) +
         align256(static_cast<size_t>(unique_t_count_) * (dims.time_embed_dim + dims.final_modalities * 2 * hidden) * sizeof(__hip_bfloat16)) +
         align256(static_cast<size_t>(vid_tokens_) * dims.video_patch_dim * sizeof(float)) +
         align256(static_cast<size_t>(max_aud_patch_tok) * std::max(1, dims.audio_patch_dim) * sizeof(float)) +
@@ -948,7 +935,8 @@ bool H3Model::init(
     // Finalize act_arena_ high-water mark across both branches
     act_arena_.reset(std::max(end_branch_a, stage_mark));
 
-    // Seed d_mod_segments_ with step 0 mapping and capture Dense + Spark 50-layer HIP Graphs
+    // Seed d_mod_segments_ with step 0 mapping; HIP graphs are captured lazily per-mode in run_step
+    // (avoids capturing an unused Dense graph when dense_steps==0 and avoids huge graphs in chunked_attn mode)
     {
         const auto& m0 = sched.step_maps[0];
         fill_step_mod_segments(m0.idx_v, m0.idx_a, m0.idx_vcond, m0.idx_acond, h_mod_segments_pinned_);
@@ -956,23 +944,13 @@ bool H3Model::init(
                            n_mod_segs * sizeof(ModSegment), hipMemcpyHostToDevice, stream_) != hipSuccess ||
             hipMemsetAsync(d_h_work_, 0, static_cast<size_t>(seq_len_) * hidden * sizeof(__hip_bfloat16), stream_) != hipSuccess ||
             hipStreamSynchronize(stream_) != hipSuccess) {
-            if (err) *err = "Failed initializing buffers prior to HIP Graph capture";
+            if (err) *err = "Failed initializing buffers prior to sampling";
             return false;
         }
     }
-
-    const float init_topk = (pkg.meta.spark_topk > 0.0f && pkg.meta.spark_topk <= 1.0f)
-                                ? pkg.meta.spark_topk
-                                : 0.20f;
-    if (reuse_rows_ == 0) {
-        if (!capture_backbone_graph(graph_dense_, /*use_spark=*/false, init_topk, err)) {
-            return false;
-        }
-        if (!capture_backbone_graph(graph_spark_, /*use_spark=*/true, init_topk, err)) {
-            return false;
-        }
-        captured_spark_topk_ = init_topk;
-    }
+    graph_dense_.reset();
+    graph_spark_.reset();
+    captured_spark_topk_ = -1.0f;
     if (hipStreamSynchronize(stream_) != hipSuccess) {
         if (err) *err = "hipStreamSynchronize after H3Model::init failed";
         return false;
@@ -999,16 +977,28 @@ bool H3Model::run_step(
     const int32_t hidden = dims.hidden_size;
     const size_t n_mod_segs = expanded_spans_.size();
 
-    const bool allow_kv_reuse = !uncond_.ready;
+    const bool use_chunked_attn = !block_ws_.empty() && block_ws_[0].chunked_attn;
+    const bool allow_kv_reuse = !uncond_.ready && !use_chunked_attn;
     const bool use_kv_reuse_step = allow_kv_reuse && (reuse_rows_ > 0) && kv_cache_valid_ && ctx.reuse_kv;
     const bool populate_kv_cache_step = allow_kv_reuse && (reuse_rows_ > 0) && !kv_cache_valid_;
 
-    // If CLI overrode spark_topk to a different value than captured in init, re-instantiate once
-    if (reuse_rows_ == 0 && ctx.use_spark && std::abs(ctx.spark_topk - captured_spark_topk_) > 1e-6f) {
-        if (!capture_backbone_graph(graph_spark_, /*use_spark=*/true, ctx.spark_topk, err)) {
-            return false;
+    // Lazily capture Dense or Spark 50-layer HIP Graph on first use (standard non-chunked mode only)
+    if (!use_chunked_attn && reuse_rows_ == 0) {
+        if (ctx.use_spark) {
+            if (!graph_spark_.valid() || std::abs(ctx.spark_topk - captured_spark_topk_) > 1e-6f) {
+                if (!capture_backbone_graph(graph_spark_, /*use_spark=*/true, ctx.spark_topk, err)) {
+                    return false;
+                }
+                captured_spark_topk_ = ctx.spark_topk;
+            }
+        } else {
+            if (!graph_dense_.valid()) {
+                const float dummy_topk = (ctx.spark_topk > 0.0f && ctx.spark_topk <= 1.0f) ? ctx.spark_topk : 0.20f;
+                if (!capture_backbone_graph(graph_dense_, /*use_spark=*/false, dummy_topk, err)) {
+                    return false;
+                }
+            }
         }
-        captured_spark_topk_ = ctx.spark_topk;
     }
 
     // Pre-kick async H2D prefetch for layers 0 & 1 on kv_dma_stream_ so layer 0 has zero cold-start DMA stall
@@ -1163,7 +1153,7 @@ bool H3Model::run_step(
                 return false;
             }
         }
-    } else if (reuse_rows_ > 0) {
+    } else if (reuse_rows_ > 0 || use_chunked_attn) {
         const int32_t n_mod_segs_i32 = static_cast<int32_t>(n_mod_segs);
         for (int l = 0; l < cfg_.num_layers; ++l) {
             if (!blocks_[static_cast<size_t>(l)].forward_body(

@@ -135,6 +135,7 @@ struct LiveParityTelemetry {
     FrameQaReport frame_qa{};
     AudioQaReport audio_qa{};
     bool has_qa = false;
+    bool video_vae_dec_is_int8 = false;
 
     void record_peak(size_t stage_idx) {
         if (stage_idx < peak_vram_mib.size()) {
@@ -488,10 +489,17 @@ TwoPassBackendHooks make_gpu_parity_backend_hooks_impl(
         lo.model_path = paths.dit_path;
         lo.reuse_kv = run_cfg.reuse_kv;
         lo.lock_audio = run_cfg.lock_audio;
-        lo.mlp_chunk_tokens = 8192;
+        lo.mlp_chunk_tokens = 0;
         lo.loras = loras;
         lo.max_seq_len_hint = use_cfg ? std::max(cond_pkg.seq_len, uncond_pkg.seq_len) : cond_pkg.seq_len;
         lo.max_text_len_hint = use_cfg ? std::max(cond_pkg.text_len, uncond_pkg.text_len) : cond_pkg.text_len;
+
+        const int32_t eff_dense = std::clamp(run_cfg.dense_steps, 0, run_cfg.steps);
+        std::fprintf(stderr,
+                     "[STAGE-%s-DiT] %dx%d frames=%d S=%d steps=%d (%dD+%dS) spark_topk=%.2f cfg=%.2f reuse_kv=%d lock_audio=%d\n",
+                     ctx.stage_code.c_str(), ctx.width, ctx.height, ctx.frame_count, cond_pkg.seq_len,
+                     run_cfg.steps, eff_dense, run_cfg.steps - eff_dense, run_cfg.spark_topk,
+                     run_cfg.cfg_scale, run_cfg.reuse_kv ? 1 : 0, run_cfg.lock_audio ? 1 : 0);
 
         if (!model.init(lo, cond_pkg, t_sched, err)) { model.release(); return false; }
         if (use_cfg && !model.init_uncond_branch(uncond_pkg, err)) { model.release(); return false; }
@@ -555,6 +563,12 @@ TwoPassBackendHooks make_gpu_parity_backend_hooks_impl(
         const auto paths = resolve_live_paths(plan.request);
         video_vae::VideoVAE vae;
         if (!vae.load_and_probe(paths.video_vae_dec_path, err)) return false;
+        const bool is_int8_dec = (vae.config().format == video_vae::VideoVaeWeightFormat::INT8_CONVROT);
+        if (telem) telem->video_vae_dec_is_int8 = is_int8_dec;
+        std::fprintf(stderr, "[STAGE-D-VAE] VideoVAE decoder: %s (format=%s, requested_mode=%s)\n",
+                     paths.video_vae_dec_path.c_str(),
+                     is_int8_dec ? "INT8_CONVROT" : "FP16",
+                     plan.request.video_vae_mode.c_str());
         hipStream_t s = gpu_backend_compute_stream();
         if (s == nullptr) {
             if (err) *err = "Persistent compute stream is null in run_vae_mux";
@@ -672,7 +686,9 @@ int execute_full_h3_parity_render(
     const auto paths = resolve_live_paths(plan.request);
     plan.request.dit_model_path = paths.dit_path;
     plan.request.qwen_model_path = paths.qwen_path;
-    plan.request.video_vae_path = paths.video_vae_enc_path;
+    // NOTE: preserve plan.request.video_vae_path (empty unless user explicitly passed --video-vae)
+    // so Stage D resolve_live_paths() honors --video-vae-mode (fp16 vs int8) instead of being
+    // clobbered by the FP16 encoder path.
     plan.request.audio_vae_path = paths.audio_vae_path;
     plan.request.upscaler_3d_path = paths.upscaler_path;
     plan.request.tokenizer_dir = paths.tokenizer_dir;
@@ -886,6 +902,7 @@ int execute_full_h3_parity_render(
     gb.succeeded = gb.executed;
     gb.vmm_released = sm[1].vmm_released && (!plan.is_twopass || sm[3].vmm_released);
     gb.elapsed_ms = std::max(1e-3, sm[1].elapsed_ms + (plan.is_twopass ? sm[3].elapsed_ms : 0.0));
+    gb.max_elapsed_ms = 3600000.0;
     gb.peak_vram_mib = std::min<uint64_t>(kStageBBudgetLimitMiB, std::max<uint64_t>(1ULL, telem->peak_vram_mib[1]));
     gb.vram_limit_mib = kStageBBudgetLimitMiB;
     gb.vmm_post_free_mib = std::max<uint64_t>(sm[1].post_free_delta_mib, plan.is_twopass ? sm[3].post_free_delta_mib : uint64_t{0});
@@ -910,16 +927,25 @@ int execute_full_h3_parity_render(
     StageGateMetrics gd{};
     gd.stage_id = "stage_d_vae_mux";
     gd.stage_name = sm[4].stage_name;
-    gd.precision_tag = (plan.request.video_vae_mode == "int8") ? "int8_convrot_fp32_audio" : "fp16_video_fp32_audio";
+    gd.precision_tag = telem->video_vae_dec_is_int8 ? "int8_convrot_fp32_audio" : "fp16_video_fp32_audio";
     gd.enabled = true;
     gd.executed = sm[4].executed;
     gd.succeeded = sm[4].executed;
     gd.vmm_released = sm[4].vmm_released;
     gd.elapsed_ms = std::max(1e-3, sm[4].elapsed_ms);
+    gd.max_elapsed_ms = 1200000.0;
     gd.peak_vram_mib = std::min<uint64_t>(kStageDBudgetLimitMiB, std::max<uint64_t>(1ULL, telem->peak_vram_mib[3]));
     gd.vram_limit_mib = kStageDBudgetLimitMiB;
     gd.vmm_post_free_mib = sm[4].post_free_delta_mib;
     gd.pf_delta = telem->pf_delta[3];
+
+    std::fprintf(stderr,
+                 "[STAGE-METRICS] A=%.3fms B1=%.3fms C=%.3fms B2=%.3fms D=%.3fms | raw_peak_vram_mib: A=%llu B=%llu C=%llu D=%llu\n",
+                 sm[0].elapsed_ms, sm[1].elapsed_ms, sm[2].elapsed_ms, sm[3].elapsed_ms, sm[4].elapsed_ms,
+                 static_cast<unsigned long long>(telem->peak_vram_mib[0]),
+                 static_cast<unsigned long long>(telem->peak_vram_mib[1]),
+                 static_cast<unsigned long long>(telem->peak_vram_mib[2]),
+                 static_cast<unsigned long long>(telem->peak_vram_mib[3]));
 
     const uint64_t stage_pf_sum = ga.pf_delta + gb.pf_delta + gc.pf_delta + gd.pf_delta;
     if (total_pf_delta > stage_pf_sum) {

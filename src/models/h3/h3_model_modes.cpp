@@ -175,22 +175,9 @@ bool H3Model::init_uncond_branch(const H3CondPackage& uncond_pkg, std::string* e
         (4ull * 1024ull * 1024ull);
 
     if (uncond_.use_custom_bws) {
-        const int32_t chunk_s = (opts_.mlp_chunk_tokens <= 0 || opts_.mlp_chunk_tokens >= uncond_.seq_len)
-                                    ? uncond_.seq_len
-                                    : opts_.mlp_chunk_tokens;
-        const size_t inner = static_cast<size_t>(cfg_.num_heads) * cfg_.head_dim;
-        const size_t ffn = static_cast<size_t>(cfg_.ffn_size);
-        const size_t act_q = align256_modes(std::max(
-            static_cast<size_t>(kernels::tiled_a_padded_rows(uncond_.seq_len)) * std::max<size_t>(hidden, inner),
-            static_cast<size_t>(kernels::tiled_a_padded_rows(chunk_s)) * ffn));
-        const size_t qkv_b = align256_modes(static_cast<size_t>(uncond_.seq_len) * 3 * inner * sizeof(__hip_bfloat16));
-        const size_t aws_b = align256_modes(kernels::attn_workspace_bytes(uncond_.seq_len, cfg_.num_heads, cfg_.head_dim, true));
-        const size_t fc1_b = align256_modes(static_cast<size_t>(chunk_s) * 2 * ffn * sizeof(__hip_bfloat16));
-        const size_t prj_b = align256_modes(static_cast<size_t>(uncond_.seq_len) * hidden * sizeof(__hip_bfloat16));
-        const size_t slab0 = std::max({qkv_b + std::max(aws_b, act_q), fc1_b + act_q, prj_b + act_q});
-        const size_t slab1 = align256_modes(static_cast<size_t>(uncond_.seq_len) * std::max<size_t>(inner, hidden) * sizeof(__hip_bfloat16));
         arena_cap += align256_modes(static_cast<size_t>(uncond_.seq_len) * hidden * sizeof(__hip_bfloat16)) +
-                     align256_modes(static_cast<size_t>(uncond_.seq_len) * sizeof(float)) + slab0 + slab1 + (8ull * 1024ull * 1024ull);
+                     blocks_[0].workspace_bytes(uncond_.seq_len, unique_t_count_, opts_.mlp_chunk_tokens, /*alloc_adaln_ws=*/false) +
+                     (8ull * 1024ull * 1024ull);
     }
 
     if (!uncond_.arena.init(arena_cap)) {
@@ -247,7 +234,7 @@ bool H3Model::init_uncond_branch(const H3CondPackage& uncond_pkg, std::string* e
         align256_modes(static_cast<size_t>(unique_t_count_) * (dims.time_freq_dim + dims.time_hidden_dim + dims.time_embed_dim) * sizeof(float)) +
         align256_modes(l_txt_sz * (2 * hidden + 4 * inner + 3 * ffn) * sizeof(__hip_bfloat16)) +
         align256_modes(max_ptok * static_cast<size_t>(std::max(dims.video_patch_dim, dims.audio_patch_dim)) * sizeof(float)) +
-        align256_modes(max_ptok * hidden * sizeof(float)) +
+        align256_modes(std::min<size_t>(max_ptok, static_cast<size_t>(H3NonBlockModules::kMaxProjChunkTokens)) * hidden * sizeof(float)) +
         align256_modes(static_cast<size_t>(unique_t_count_) * (dims.time_embed_dim + dims.final_modalities * 2 * hidden) * sizeof(__hip_bfloat16)) +
         max_stage + (16ull * 1024ull * 1024ull);
 
@@ -326,12 +313,9 @@ bool H3Model::init_uncond_branch(const H3CondPackage& uncond_pkg, std::string* e
     if (reuse_rows_ > 0) {
         reuse_rows_ = 0;
         kv_cache_valid_ = false;
-        const float init_topk = (captured_spark_topk_ > 0.0f && captured_spark_topk_ <= 1.0f)
-                                    ? captured_spark_topk_
-                                    : 0.20f;
-        if (!capture_backbone_graph(graph_dense_, /*use_spark=*/false, init_topk, err)) return false;
-        if (!capture_backbone_graph(graph_spark_, /*use_spark=*/true, init_topk, err)) return false;
-        captured_spark_topk_ = init_topk;
+        graph_dense_.reset();
+        graph_spark_.reset();
+        captured_spark_topk_ = -1.0f;
     }
     update_peak_vram();
     uncond_.ready = true;

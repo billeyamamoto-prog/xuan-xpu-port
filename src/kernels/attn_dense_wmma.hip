@@ -1,11 +1,12 @@
 #include "attn_common.hpp"
+#include <algorithm>
 
 namespace r9700::kernels {
 
 namespace attn_detail {
 
-// Pass 1a: Coalesced 128-bit vectorized partial K sum and V absmax across kStatChunks sequence chunks.
-// Grid: (kStatChunks, H, 1), Block: 256 threads (16 rows x 16 uint4 = 128 bf16 cols).
+// Pass 1a: Coalesced 128-bit vectorized partial K sum and V absmax across sequence chunks.
+// Grid: (stat_slots, H, 1), Block: 256 threads (16 rows x 16 uint4 = 128 bf16 cols).
 __global__ __launch_bounds__(256)
 void attn_kv_partial_stats_kernel(
     const __hip_bfloat16* __restrict__ k_bf16,
@@ -13,23 +14,25 @@ void attn_kv_partial_stats_kernel(
     int64_t row_stride,
     float* __restrict__ partial_ksum,
     float* __restrict__ partial_vmax,
-    int32_t S, int32_t H) {
+    int32_t chunk_rows, int32_t H,
+    int32_t stat_slot_base, int32_t stat_slots) {
     __shared__ float smem_ks[16][128];
     __shared__ float smem_vm[16][128];
 
-    const int32_t chunk = static_cast<int32_t>(blockIdx.x);
-    const int32_t h     = static_cast<int32_t>(blockIdx.y);
-    const int32_t tid   = static_cast<int32_t>(threadIdx.x);
-    const int32_t sub_r = tid >> 4;        // 0..15
-    const int32_t col8  = (tid & 15) * 8;  // 0, 8, ..., 120
+    const int32_t local_slot = static_cast<int32_t>(blockIdx.x);
+    const int32_t out_slot   = stat_slot_base + local_slot;
+    const int32_t h          = static_cast<int32_t>(blockIdx.y);
+    const int32_t tid        = static_cast<int32_t>(threadIdx.x);
+    const int32_t sub_r      = tid >> 4;        // 0..15
+    const int32_t col8       = (tid & 15) * 8;  // 0, 8, ..., 120
 
     const int64_t hd_off = static_cast<int64_t>(h) * kAttnD + col8;
     float k_acc[8]  = {0, 0, 0, 0, 0, 0, 0, 0};
     float v_amax[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
-    const int32_t rows_per_chunk = (S + kStatChunks - 1) / kStatChunks;
-    const int32_t t_start = chunk * rows_per_chunk;
-    const int32_t t_end   = min(S, t_start + rows_per_chunk);
+    const int32_t rows_per_slot = (chunk_rows + stat_slots - 1) / stat_slots;
+    const int32_t t_start = local_slot * rows_per_slot;
+    const int32_t t_end   = min(chunk_rows, t_start + rows_per_slot);
 
     for (int32_t t = t_start + sub_r; t < t_end; t += 16) {
         const int64_t idx = static_cast<int64_t>(t) * row_stride + hd_off;
@@ -61,13 +64,13 @@ void attn_kv_partial_stats_kernel(
             ks += smem_ks[r][tid];
             vm  = fmaxf(vm, smem_vm[r][tid]);
         }
-        const size_t out_off = (static_cast<size_t>(chunk) * H + h) * kAttnD + tid;
+        const size_t out_off = (static_cast<size_t>(out_slot) * H + h) * kAttnD + tid;
         partial_ksum[out_off] = ks;
         partial_vmax[out_off] = vm;
     }
 }
 
-// Pass 1b: Reduce kStatChunks partial stats into k_mean [H, 128] and v_scale [H, 128].
+// Pass 1b: Reduce total_stat_slots partial stats into k_mean [H, 128] and v_scale [H, 128].
 // Grid: (H, 1, 1), Block: 128 threads (tid = d in [0, 127]).
 __global__ __launch_bounds__(128)
 void attn_kv_reduce_stats_kernel(
@@ -75,26 +78,25 @@ void attn_kv_reduce_stats_kernel(
     const float* __restrict__ partial_vmax,
     float* __restrict__ k_mean,
     float* __restrict__ v_scale,
-    int32_t S, int32_t H) {
+    int32_t S_kv, int32_t H, int32_t total_stat_slots) {
     const int32_t h   = static_cast<int32_t>(blockIdx.x);
     const int32_t tid = static_cast<int32_t>(threadIdx.x);
 
     float ks = 0.0f;
     float vm = 0.0f;
-    #pragma unroll 8
-    for (int32_t c = 0; c < kStatChunks; ++c) {
+    for (int32_t c = 0; c < total_stat_slots; ++c) {
         const size_t off = (static_cast<size_t>(c) * H + h) * kAttnD + tid;
         ks += partial_ksum[off];
         vm  = fmaxf(vm, partial_vmax[off]);
     }
 
     const size_t hd_off = static_cast<size_t>(h) * kAttnD + tid;
-    k_mean[hd_off]  = (S > 0) ? (ks / static_cast<float>(S)) : 0.0f;
+    k_mean[hd_off]  = (S_kv > 0) ? (ks / static_cast<float>(S_kv)) : 0.0f;
     v_scale[hd_off] = fmaxf(vm / kFp8Max, 1e-12f);
 }
 
 // Pass 2a: Quantize Q per-token to INT8 + optional Q_blk_mean [H, NQ, 128].
-// Grid: (NQ, H, 1), Block: 256 threads (8 Wave32s, 8 rows in parallel, zero per-row barriers).
+// Grid: (nq_act, H, 1), Block: 256 threads (8 Wave32s, 8 rows in parallel, zero per-row barriers).
 template <bool WriteBlockStats>
 __global__ __launch_bounds__(256)
 void attn_preprocess_q_kernel(
@@ -103,7 +105,7 @@ void attn_preprocess_q_kernel(
     int8_t* __restrict__ q_i8,
     float* __restrict__ q_scale,
     float* __restrict__ q_blk_mean,
-    int32_t S, int32_t NQ, int32_t qb_start) {
+    int32_t S_q, int32_t NQ, int32_t qb_start) {
     __shared__ float smem_sum[8][128];
 
     const int32_t qb      = qb_start + static_cast<int32_t>(blockIdx.x);
@@ -113,7 +115,7 @@ void attn_preprocess_q_kernel(
     const int32_t lane    = tid & 31;
     const int32_t d4      = lane * 4;
     const int32_t t0      = qb * 64;
-    const int32_t valid_len = max(0, min(64, S - t0));
+    const int32_t valid_len = max(0, min(64, S_q - t0));
     const size_t  s_pad   = static_cast<size_t>(NQ) * 64;
     const int64_t hd_base = static_cast<int64_t>(h) * kAttnD + d4;
 
@@ -122,7 +124,7 @@ void attn_preprocess_q_kernel(
     for (int32_t r = wave_id; r < 64; r += 8) {
         const int32_t t = t0 + r;
         float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f;
-        if (t < S) {
+        if (t < S_q) {
             const __hip_bfloat16* row_ptr = q_bf16 + static_cast<int64_t>(t) * row_stride + hd_base;
             uint2 raw = *reinterpret_cast<const uint2*>(row_ptr);
             const __hip_bfloat16* bf = reinterpret_cast<const __hip_bfloat16*>(&raw);
@@ -172,7 +174,8 @@ void attn_preprocess_q_kernel(
 
 // Pass 2b: Center K (K_c = K - k_mean), quantize per-64-block to INT8,
 // transpose+quantize V to V_T_fp8 [H, NK, 128, 64], plus optional K_blk_mean / V_blk_sum.
-// Grid: (NK, H, 1), Block: 256 threads (2 row-groups x 128 cols, full 32-bit pack_4xf32_to_fp8_e4m3).
+// Supports both full-sequence (kb_base=0, chunk_rows=S_kv) and chunked KV (kb_base=kv_row_start/64).
+// Grid: (nk_chunk, H, 1), Block: 256 threads (2 row-groups x 128 cols, full 32-bit pack_4xf32_to_fp8_e4m3).
 template <bool WriteBlockStats>
 __global__ __launch_bounds__(256)
 void attn_preprocess_kv_kernel(
@@ -186,18 +189,21 @@ void attn_preprocess_kv_kernel(
     uint8_t* __restrict__ v_t_fp8,
     float* __restrict__ k_blk_mean,
     float* __restrict__ v_blk_sum,
-    int32_t S, int32_t NK) {
+    int32_t chunk_rows, int32_t S_kv, int32_t NK, int32_t kb_base) {
     __shared__ float    smem_wmax[8];
     __shared__ uint32_t smem_vt[128][17]; // 8704 B ([d=128][k4=16] +1 bank pad)
 
-    const int32_t kb        = static_cast<int32_t>(blockIdx.x);
-    const int32_t h         = static_cast<int32_t>(blockIdx.y);
-    const int32_t tid       = static_cast<int32_t>(threadIdx.x);
-    const int32_t wave_id   = tid >> 5;  // 0..7
-    const int32_t lane      = tid & 31;  // 0..31
-    const int32_t d4        = lane * 4;  // 0, 4, ..., 124
-    const int32_t t0        = kb * 64;
-    const int32_t valid_len = max(0, min(64, S - t0));
+    const int32_t local_kb    = static_cast<int32_t>(blockIdx.x);
+    const int32_t kb          = kb_base + local_kb;
+    const int32_t h           = static_cast<int32_t>(blockIdx.y);
+    const int32_t tid         = static_cast<int32_t>(threadIdx.x);
+    const int32_t wave_id     = tid >> 5;  // 0..7
+    const int32_t lane        = tid & 31;  // 0..31
+    const int32_t d4          = lane * 4;  // 0, 4, ..., 124
+    const int32_t t0_local    = local_kb * 64;
+    const int32_t t0_global   = kb * 64;
+    const int32_t valid_local = min(chunk_rows - t0_local, S_kv - t0_global);
+    const int32_t valid_len   = max(0, min(64, valid_local));
 
     const int64_t hd_base = static_cast<int64_t>(h) * kAttnD + d4;
     const float4  km4     = *reinterpret_cast<const float4*>(k_mean + hd_base);
@@ -219,9 +225,9 @@ void attn_preprocess_kv_kernel(
         #pragma unroll
         for (int32_t j = 0; j < 4; ++j) {
             const int32_t r = k4 * 4 + j;
-            const int32_t t = t0 + r;
-            if (t < S) {
-                const int64_t idx = static_cast<int64_t>(t) * row_stride + hd_base;
+            if (r < valid_len) {
+                const int32_t t_local = t0_local + r;
+                const int64_t idx = static_cast<int64_t>(t_local) * row_stride + hd_base;
                 const uint2 raw_k = *reinterpret_cast<const uint2*>(k_bf16 + idx);
                 const uint2 raw_v = *reinterpret_cast<const uint2*>(v_bf16 + idx);
                 const __hip_bfloat16* kp = reinterpret_cast<const __hip_bfloat16*>(&raw_k);
@@ -288,7 +294,7 @@ void attn_preprocess_kv_kernel(
         for (int32_t j = 0; j < 4; ++j) {
             const int32_t r = k4 * 4 + j;
             uint32_t packed = 0;
-            if (t0 + r < S) {
+            if (r < valid_len) {
                 packed =
                     (static_cast<uint32_t>(static_cast<uint8_t>(quant_f32_to_i8(kv_reg[pass][j][0] * inv_ks)))      ) |
                     (static_cast<uint32_t>(static_cast<uint8_t>(quant_f32_to_i8(kv_reg[pass][j][1] * inv_ks))) <<  8) |
@@ -355,11 +361,12 @@ void launch_attn_preprocess(
 
     dim3 pstats_grid(static_cast<uint32_t>(kStatChunks), static_cast<uint32_t>(H), 1);
     attn_kv_partial_stats_kernel<<<pstats_grid, 256, 0, stream>>>(
-        qkv.k, qkv.v, qkv.row_stride_elems, ws.partial_ksum, ws.partial_vmax, S, H);
+        qkv.k, qkv.v, qkv.row_stride_elems, ws.partial_ksum, ws.partial_vmax,
+        S, H, 0, kStatChunks);
 
     dim3 rstats_grid(static_cast<uint32_t>(H), 1, 1);
     attn_kv_reduce_stats_kernel<<<rstats_grid, 128, 0, stream>>>(
-        ws.partial_ksum, ws.partial_vmax, ws.k_mean, ws.v_scale, S, H);
+        ws.partial_ksum, ws.partial_vmax, ws.k_mean, ws.v_scale, S, H, kStatChunks);
 
     dim3 q_grid(static_cast<uint32_t>(std::max(0, nq_act)), static_cast<uint32_t>(H), 1);
     dim3 kv_grid(static_cast<uint32_t>(nq), static_cast<uint32_t>(H), 1);
@@ -370,7 +377,7 @@ void launch_attn_preprocess(
         }
         attn_preprocess_kv_kernel<true><<<kv_grid, 256, 0, stream>>>(
             qkv.k, qkv.v, qkv.row_stride_elems, ws.k_mean, ws.v_scale,
-            ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.k_blk_mean, ws.v_blk_sum, S, nq);
+            ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.k_blk_mean, ws.v_blk_sum, S, S, nq, 0);
     } else {
         if (nq_act > 0) {
             attn_preprocess_q_kernel<false><<<q_grid, 256, 0, stream>>>(
@@ -378,12 +385,32 @@ void launch_attn_preprocess(
         }
         attn_preprocess_kv_kernel<false><<<kv_grid, 256, 0, stream>>>(
             qkv.k, qkv.v, qkv.row_stride_elems, ws.k_mean, ws.v_scale,
-            ws.k_i8, ws.k_scale, ws.v_t_fp8, nullptr, nullptr, S, nq);
+            ws.k_i8, ws.k_scale, ws.v_t_fp8, nullptr, nullptr, S, S, nq, 0);
     }
 }
 
-// Main gfx1201 Wave32 WMMA Dense Attention Kernel
+void launch_attn_preprocess_q_only(
+    const __hip_bfloat16* q_bf16,
+    int64_t q_row_stride_elems,
+    const AttnWorkspacePtrs& ws,
+    int32_t S_q, int32_t H,
+    bool write_block_stats,
+    hipStream_t stream) {
+    if (S_q <= 0 || H <= 0 || !q_bf16) return;
+    const int32_t nq = (S_q + kAttnBr - 1) / kAttnBr;
+    dim3 q_grid(static_cast<uint32_t>(nq), static_cast<uint32_t>(H), 1);
+    if (write_block_stats) {
+        attn_preprocess_q_kernel<true><<<q_grid, 256, 0, stream>>>(
+            q_bf16, q_row_stride_elems, ws.q_i8, ws.q_scale, ws.q_blk_mean, S_q, nq, 0);
+    } else {
+        attn_preprocess_q_kernel<false><<<q_grid, 256, 0, stream>>>(
+            q_bf16, q_row_stride_elems, ws.q_i8, ws.q_scale, nullptr, S_q, nq, 0);
+    }
+}
+
+// Main gfx1201 Wave32 WMMA Dense Attention Kernel (OPT-A2)
 // D=128, Br=128, Bc=64, 8 Wave32s/CTA (256 threads), 32 KiB double-buffered XOR-swizzled LDS.
+// Branchless clamped-index VMEM prefetch keeps K and V^T loads in flight across v_wmma.
 template <bool Aligned64>
 __global__
 __attribute__((amdgpu_flat_work_group_size(256, 256), amdgpu_waves_per_eu(9, 9)))
@@ -395,7 +422,7 @@ void attn_dense_wmma_kernel(
     const uint8_t* __restrict__ v_t_fp8,
     const float*   __restrict__ v_scale,
     __hip_bfloat16* __restrict__ out_bf16,
-    int32_t S, int32_t H, int32_t NK,
+    int32_t S_q, int32_t S_kv, int32_t H, int32_t NQ, int32_t NK,
     float attn_scale, int32_t q_row_start) {
     __shared__ uint4 smem_k[2][64][8];
     __shared__ uint4 smem_vt[2][128][4];
@@ -408,19 +435,20 @@ void attn_dense_wmma_kernel(
     const int32_t half    = lane >> 4;  // 0..1
     const int32_t idx16   = lane & 15;  // 0..15
 
-    const size_t s_pad = static_cast<size_t>(NK) * 64;
+    const size_t q_s_pad = static_cast<size_t>(NQ) * 64;
+    const size_t k_s_pad = static_cast<size_t>(NK) * 64;
     const int32_t q_global  = qb128 * 128 + wave_id * 16 + idx16;
-    const int32_t q_clamped = (q_global < S) ? q_global : (S - 1);
+    const int32_t q_clamped = (q_global < S_q) ? q_global : (S_q - 1);
 
     // Preload Q_wave [16, 128] into persistent registers
     i32x2 q_reg[8];
-    const int8_t* q_row_ptr = q_i8 + (static_cast<size_t>(h) * s_pad + q_clamped) * kAttnD;
+    const int8_t* q_row_ptr = q_i8 + (static_cast<size_t>(h) * q_s_pad + q_clamped) * kAttnD;
     #pragma unroll
     for (int32_t ds = 0; ds < 8; ++ds) {
         q_reg[ds] = *reinterpret_cast<const i32x2*>(q_row_ptr + ds * 16 + half * 8);
     }
     const float q_row_scale_log2e =
-        q_scale[static_cast<size_t>(h) * s_pad + q_clamped] * attn_scale * kLog2E;
+        q_scale[static_cast<size_t>(h) * q_s_pad + q_clamped] * attn_scale * kLog2E;
 
     f32x8 o_acc[8];
     #pragma unroll
@@ -431,7 +459,7 @@ void attn_dense_wmma_kernel(
     float neg_m_shifted = 8.0f - (-1e20f);
     float l_i = 0.0f;
 
-    const int8_t*  k_head_base  = k_i8    + static_cast<size_t>(h) * s_pad * kAttnD;
+    const int8_t*  k_head_base  = k_i8    + static_cast<size_t>(h) * k_s_pad * kAttnD;
     const float*   ks_head_base = k_scale + static_cast<size_t>(h) * NK;
     const uint8_t* vt_head_base = v_t_fp8 + static_cast<size_t>(h) * NK * (kAttnD * kAttnBc);
 
@@ -507,7 +535,7 @@ void attn_dense_wmma_kernel(
         p_fp8_0[1] = pack_4xf32_prob_to_fp8_e4m3(p4, p5, p6, p7);
         __builtin_amdgcn_sched_barrier(0);
 
-        // Interleave sub=0 P·V WMMAs (Matrix pipe) with sub=1 exp2f (SFU pipe)
+        // Interleave sub=0 P*V WMMAs (Matrix pipe) with sub=1 exp2f (SFU pipe)
         const uint32_t vt_off0 = stage_bytes + vt_row_off +
                                  ((static_cast<uint32_t>(ks_base + 0) ^ sw_vt) << 4);
         #pragma unroll
@@ -516,6 +544,7 @@ void attn_dense_wmma_kernel(
             o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
                 a_vt, p_fp8_0, o_acc[dt]);
         }
+
         float q0 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[0]), s_scale, neg_m_shifted));
         float q1 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[1]), s_scale, neg_m_shifted));
         float q2 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[2]), s_scale, neg_m_shifted));
@@ -530,6 +559,7 @@ void attn_dense_wmma_kernel(
             o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
                 a_vt, p_fp8_0, o_acc[dt]);
         }
+
         float q4 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[4]), s_scale, neg_m_shifted));
         float q5 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[5]), s_scale, neg_m_shifted));
         float q6 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[6]), s_scale, neg_m_shifted));
@@ -556,38 +586,35 @@ void attn_dense_wmma_kernel(
         }
     };
 
-    const int32_t full_nk = S >> 6;
+    const int32_t full_nk = S_kv >> 6;
 
-    // Fast main loop over full 64-token KV blocks (zero bounds checks, 2-stage overlapped VMEM prefetch)
+    // Fast main loop over full 64-token KV blocks (branchless clamped VMEM prefetch overlapped with WMMA)
     for (int32_t kb = 0; kb < full_nk; ++kb) {
         const int32_t  cur         = kb & 1;
         const int32_t  nxt         = cur ^ 1;
         const uint32_t stage_bytes = static_cast<uint32_t>(cur) << 13;
         const bool     has_next    = (kb + 1 < NK);
+        const int32_t  pf_kb       = has_next ? (kb + 1) : kb;
 
-        uint4 pf0{}, pf1{};
-        if (has_next) {
-            const uint4* next_k4 = reinterpret_cast<const uint4*>(
-                k_head_base + static_cast<size_t>(kb + 1) * (64 * kAttnD));
-            pf0 = next_k4[tid];
-            pf1 = next_k4[tid + 256];
-        }
+        const uint4* next_k4 = reinterpret_cast<const uint4*>(
+            k_head_base + static_cast<size_t>(pf_kb) * (64 * kAttnD));
+        const uint4 pf_k0 = next_k4[tid];
+        const uint4 pf_k1 = next_k4[tid + 256];
         __builtin_amdgcn_sched_barrier(0);
 
         // Pair 0 (ks = 0, 1): 32 WMMAs overlap with next_k global load
         run_pair_full(stage_bytes, 0);
 
         __builtin_amdgcn_sched_barrier(0);
-        float next_ks = 0.0f;
         if (has_next) {
-            store_k_lds(smem_k[nxt],  tid >> 3,        tid & 7, pf0);
-            store_k_lds(smem_k[nxt], (tid + 256) >> 3, tid & 7, pf1);
-            const uint4* next_vt4 = reinterpret_cast<const uint4*>(
-                vt_head_base + static_cast<size_t>(kb + 1) * (kAttnD * kAttnBc));
-            pf0     = next_vt4[tid];
-            pf1     = next_vt4[tid + 256];
-            next_ks = ks_head_base[kb + 1];
+            store_k_lds(smem_k[nxt],  tid >> 3,        tid & 7, pf_k0);
+            store_k_lds(smem_k[nxt], (tid + 256) >> 3, tid & 7, pf_k1);
         }
+        const uint4* next_vt4 = reinterpret_cast<const uint4*>(
+            vt_head_base + static_cast<size_t>(pf_kb) * (kAttnD * kAttnBc));
+        const uint4 pf_vt0  = next_vt4[tid];
+        const uint4 pf_vt1  = next_vt4[tid + 256];
+        const float next_ks = ks_head_base[pf_kb];
         __builtin_amdgcn_sched_barrier(0);
 
         // Pair 1 (ks = 2, 3): 32 WMMAs overlap with next_vt global load
@@ -595,14 +622,14 @@ void attn_dense_wmma_kernel(
 
         __builtin_amdgcn_sched_barrier(0);
         if (has_next) {
-            store_vt_lds(smem_vt[nxt],  tid >> 2,        tid & 3, pf0);
-            store_vt_lds(smem_vt[nxt], (tid + 256) >> 2, tid & 3, pf1);
+            store_vt_lds(smem_vt[nxt],  tid >> 2,        tid & 3, pf_vt0);
+            store_vt_lds(smem_vt[nxt], (tid + 256) >> 2, tid & 3, pf_vt1);
             s_scale = q_row_scale_log2e * next_ks;
             lds_barrier_gfx12();
         }
     }
 
-    // Optional masked tail KV block when S is not a multiple of 64
+    // Optional masked tail KV block when S_kv is not a multiple of 64
     if constexpr (!Aligned64) {
       if (full_nk < NK) {
         const int32_t kb    = full_nk;
@@ -624,7 +651,7 @@ void attn_dense_wmma_kernel(
                 const int32_t k_base_global = kb_t0 + ks * 16 + half * 8;
                 #pragma unroll
                 for (int32_t r = 0; r < 8; ++r) {
-                    float sv = (k_base_global + r < S)
+                    float sv = (k_base_global + r < S_kv)
                                    ? (static_cast<float>(s_i32[r]) * s_scale)
                                    : -1e30f;
                     s_f32[sub][r] = sv;
@@ -676,7 +703,7 @@ void attn_dense_wmma_kernel(
     }
 
     // Epilogue: O[q, d] = o_acc * (v_scale[h, d] / l_i) (256.0f scale cancels in o_acc / l_i)
-    if (q_global >= q_row_start && q_global < S) {
+    if (q_global >= q_row_start && q_global < S_q) {
         const float inv_denom = (l_i > 0.0f) ? (1.0f / l_i) : 0.0f;
         const float* vs_ptr = v_scale + static_cast<size_t>(h) * kAttnD;
         __hip_bfloat16* out_row = out_bf16 +
@@ -702,22 +729,26 @@ void launch_attn_dense_wmma_main(
     __hip_bfloat16* out_bf16,
     int32_t S, int32_t H, float scale,
     hipStream_t stream,
-    int32_t q_row_start) {
-    const int32_t q_start     = (q_row_start > 0) ? q_row_start : 0;
+    int32_t q_row_start,
+    int32_t S_kv_override) {
+    const int32_t q_start = (q_row_start > 0) ? q_row_start : 0;
     if (q_start >= S) return;
-    const int32_t nk          = (S + kAttnBc - 1) / kAttnBc;
+    const int32_t S_kv = (S_kv_override > 0) ? S_kv_override : S;
+    if (S_kv <= 0) return;
+    const int32_t nq          = (S + kAttnBr - 1) / kAttnBr;
+    const int32_t nk          = (S_kv + kAttnBc - 1) / kAttnBc;
     const int32_t qb128_start = q_start / 128;
     const int32_t nq128_act   = ((S + 127) / 128) - qb128_start;
     if (nq128_act <= 0) return;
     dim3 grid(static_cast<uint32_t>(nq128_act), static_cast<uint32_t>(H), 1);
-    if ((S & 63) == 0) {
+    if ((S_kv & 63) == 0) {
         attn_dense_wmma_kernel<true><<<grid, 256, 0, stream>>>(
             ws.q_i8, ws.q_scale, ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.v_scale,
-            out_bf16, S, H, nk, scale, q_start);
+            out_bf16, S, S_kv, H, nq, nk, scale, q_start);
     } else {
         attn_dense_wmma_kernel<false><<<grid, 256, 0, stream>>>(
             ws.q_i8, ws.q_scale, ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.v_scale,
-            out_bf16, S, H, nk, scale, q_start);
+            out_bf16, S, S_kv, H, nq, nk, scale, q_start);
     }
 }
 
@@ -726,6 +757,17 @@ void launch_attn_dense_wmma_main(
 size_t attn_workspace_bytes(int32_t S, int32_t H, int32_t D, bool sparse) {
     if (S <= 0 || H <= 0 || D <= 0) return 0;
     return attn_detail::bind_attn_workspace(nullptr, S, H, D, sparse).total_bytes;
+}
+
+size_t attn_kv_workspace_bytes(int32_t S_kv, int32_t H, int32_t D, bool sparse) {
+    if (S_kv <= 0 || H <= 0 || D <= 0) return 0;
+    return attn_detail::bind_attn_kv_workspace(nullptr, S_kv, H, D, sparse).total_bytes;
+}
+
+size_t attn_q_chunk_workspace_bytes(int32_t max_q_rows, int32_t S_kv, int32_t H, int32_t D, bool sparse) {
+    if (max_q_rows <= 0 || S_kv <= 0 || H <= 0 || D <= 0) return 0;
+    attn_detail::AttnWorkspacePtrs dummy_kv{};
+    return attn_detail::bind_attn_q_chunk_workspace(nullptr, dummy_kv, max_q_rows, S_kv, H, D, sparse).total_bytes;
 }
 
 void launch_attn_dense_wmma(
@@ -750,7 +792,118 @@ void launch_attn_dense_wmma(
     const int32_t q_prep_start = (q_start / 128) * 128;
     auto ws = attn_detail::bind_attn_workspace(workspace, S, H, D, false);
     attn_detail::launch_attn_preprocess(qkv, ws, S, H, D, false, stream, q_prep_start);
-    attn_detail::launch_attn_dense_wmma_main(ws, out_bf16, S, H, scale, stream, q_start);
+    attn_detail::launch_attn_dense_wmma_main(ws, out_bf16, S, H, scale, stream, q_start, S);
+}
+
+void launch_attn_kv_stats_chunk(
+    const __hip_bfloat16* k_bf16,
+    const __hip_bfloat16* v_bf16,
+    int64_t row_stride_elems,
+    void* kv_workspace,
+    int32_t chunk_rows, int32_t H, int32_t D,
+    int32_t stat_slot_base, int32_t stat_slots_per_chunk,
+    hipStream_t stream) {
+    if (chunk_rows < 0 || H <= 0 || D != attn_detail::kAttnD) return;
+    if (!kv_workspace) return;
+    if (stat_slot_base < 0 || stat_slots_per_chunk <= 0 ||
+        stat_slot_base + stat_slots_per_chunk > attn_detail::kStatChunks) {
+        return;
+    }
+    if (chunk_rows > 0) {
+        if (!k_bf16 || !v_bf16) return;
+        if (row_stride_elems < static_cast<int64_t>(H) * D || (row_stride_elems & 7) != 0) return;
+        if (((reinterpret_cast<uintptr_t>(kv_workspace) |
+              reinterpret_cast<uintptr_t>(k_bf16) |
+              reinterpret_cast<uintptr_t>(v_bf16)) & 15ULL) != 0ULL) {
+            return;
+        }
+    } else if ((reinterpret_cast<uintptr_t>(kv_workspace) & 15ULL) != 0ULL) {
+        return;
+    }
+    auto ws = attn_detail::bind_attn_kv_workspace(kv_workspace, attn_detail::kAttnBc, H, D, false);
+    dim3 grid(static_cast<uint32_t>(stat_slots_per_chunk), static_cast<uint32_t>(H), 1);
+    attn_detail::attn_kv_partial_stats_kernel<<<grid, 256, 0, stream>>>(
+        k_bf16, v_bf16, row_stride_elems, ws.partial_ksum, ws.partial_vmax,
+        chunk_rows, H, stat_slot_base, stat_slots_per_chunk);
+}
+
+void launch_attn_kv_reduce_stats(
+    void* kv_workspace,
+    int32_t S_kv, int32_t H, int32_t D,
+    int32_t total_stat_slots,
+    hipStream_t stream) {
+    if (S_kv <= 0 || H <= 0 || D != attn_detail::kAttnD) return;
+    if (!kv_workspace || (reinterpret_cast<uintptr_t>(kv_workspace) & 15ULL) != 0ULL) return;
+    if (total_stat_slots <= 0 || total_stat_slots > attn_detail::kStatChunks) return;
+    auto ws = attn_detail::bind_attn_kv_workspace(kv_workspace, S_kv, H, D, false);
+    dim3 grid(static_cast<uint32_t>(H), 1, 1);
+    attn_detail::attn_kv_reduce_stats_kernel<<<grid, 128, 0, stream>>>(
+        ws.partial_ksum, ws.partial_vmax, ws.k_mean, ws.v_scale,
+        S_kv, H, total_stat_slots);
+}
+
+void launch_attn_preprocess_kv_chunk(
+    const __hip_bfloat16* k_bf16,
+    const __hip_bfloat16* v_bf16,
+    int64_t row_stride_elems,
+    void* kv_workspace,
+    int32_t chunk_rows, int32_t S_kv, int32_t H, int32_t D,
+    int32_t kv_row_start, bool write_block_stats,
+    hipStream_t stream) {
+    if (chunk_rows <= 0 || S_kv <= 0 || H <= 0 || D != attn_detail::kAttnD) return;
+    if (kv_row_start < 0 || (kv_row_start & 63) != 0 || kv_row_start >= S_kv) return;
+    if (!kv_workspace || !k_bf16 || !v_bf16) return;
+    if (row_stride_elems < static_cast<int64_t>(H) * D || (row_stride_elems & 3) != 0) return;
+    if ((reinterpret_cast<uintptr_t>(kv_workspace) & 15ULL) != 0ULL ||
+        ((reinterpret_cast<uintptr_t>(k_bf16) | reinterpret_cast<uintptr_t>(v_bf16)) & 7ULL) != 0ULL) {
+        return;
+    }
+    const int32_t nk_total = (S_kv + attn_detail::kAttnBc - 1) / attn_detail::kAttnBc;
+    const int32_t kb_base  = kv_row_start / attn_detail::kAttnBc;
+    const int32_t eff_rows = std::min(chunk_rows, S_kv - kv_row_start);
+    const int32_t nk_chunk = (eff_rows + attn_detail::kAttnBc - 1) / attn_detail::kAttnBc;
+    if (nk_chunk <= 0 || kb_base + nk_chunk > nk_total) return;
+
+    auto ws = attn_detail::bind_attn_kv_workspace(kv_workspace, S_kv, H, D, write_block_stats);
+    dim3 kv_grid(static_cast<uint32_t>(nk_chunk), static_cast<uint32_t>(H), 1);
+    if (write_block_stats) {
+        attn_detail::attn_preprocess_kv_kernel<true><<<kv_grid, 256, 0, stream>>>(
+            k_bf16, v_bf16, row_stride_elems, ws.k_mean, ws.v_scale,
+            ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.k_blk_mean, ws.v_blk_sum,
+            eff_rows, S_kv, nk_total, kb_base);
+    } else {
+        attn_detail::attn_preprocess_kv_kernel<false><<<kv_grid, 256, 0, stream>>>(
+            k_bf16, v_bf16, row_stride_elems, ws.k_mean, ws.v_scale,
+            ws.k_i8, ws.k_scale, ws.v_t_fp8, nullptr, nullptr,
+            eff_rows, S_kv, nk_total, kb_base);
+    }
+}
+
+void launch_attn_dense_wmma_qchunk(
+    const __hip_bfloat16* q_bf16,
+    int64_t q_row_stride_elems,
+    const void* kv_workspace,
+    void* q_workspace,
+    __hip_bfloat16* out_chunk_bf16,
+    int32_t S_q, int32_t S_kv, int32_t H, int32_t D,
+    float scale, hipStream_t stream) {
+    if (S_q <= 0 || S_kv <= 0 || H <= 0 || D != attn_detail::kAttnD) return;
+    if (!q_bf16 || !kv_workspace || !q_workspace || !out_chunk_bf16) return;
+    if (q_row_stride_elems < static_cast<int64_t>(H) * D || (q_row_stride_elems & 3) != 0) return;
+    if (((reinterpret_cast<uintptr_t>(kv_workspace) |
+          reinterpret_cast<uintptr_t>(q_workspace) |
+          reinterpret_cast<uintptr_t>(out_chunk_bf16)) & 15ULL) != 0ULL ||
+        (reinterpret_cast<uintptr_t>(q_bf16) & 7ULL) != 0ULL) {
+        return;
+    }
+    auto kv_ws = attn_detail::bind_attn_kv_workspace(
+        const_cast<void*>(kv_workspace), S_kv, H, D, false);
+    auto ws = attn_detail::bind_attn_q_chunk_workspace(
+        q_workspace, kv_ws, S_q, S_kv, H, D, false);
+    attn_detail::launch_attn_preprocess_q_only(
+        q_bf16, q_row_stride_elems, ws, S_q, H, false, stream);
+    attn_detail::launch_attn_dense_wmma_main(
+        ws, out_chunk_bf16, S_q, H, scale, stream, 0, S_kv);
 }
 
 } // namespace r9700::kernels

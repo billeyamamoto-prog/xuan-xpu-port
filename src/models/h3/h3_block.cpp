@@ -12,6 +12,92 @@ size_t align256(size_t x) {
     return (x + 255ull) & ~255ull;
 }
 
+struct BlockWsLayout {
+    bool    chunked_attn = false;
+    int32_t chunk_s = 0;
+    int32_t attn_chunk = 0;
+    int32_t scale_rows = 0;
+    size_t  adaln_bytes = 0;
+    size_t  one_mod_bytes = 0;
+    size_t  act_scale_bytes = 0;
+    size_t  act_q_bytes = 0;
+    size_t  qkv_bytes = 0;
+    size_t  kv_ws_bytes = 0;
+    size_t  q_ws_bytes = 0;
+    size_t  attn_ws_bytes = 0;
+    size_t  fc1_bytes = 0;
+    size_t  proj_bytes = 0;
+    size_t  slab0_bytes = 0;
+    size_t  slab1_bytes = 0;
+    size_t  total_bytes = 0;
+};
+
+BlockWsLayout compute_block_ws_layout(
+    const H3Config& cfg,
+    int32_t max_s,
+    int32_t max_m,
+    int32_t mlp_chunk_tokens,
+    bool alloc_adaln_ws,
+    int32_t n_modalities)
+{
+    BlockWsLayout l{};
+    const int32_t resolved_chunk = H3DiTBlock::resolve_mlp_chunk_tokens(max_s, mlp_chunk_tokens);
+    l.chunk_s = (resolved_chunk <= 0 || resolved_chunk >= max_s) ? max_s : resolved_chunk;
+    l.chunked_attn = (max_s > H3DiTBlock::kLongSeqAttnThreshold);
+    l.attn_chunk = l.chunked_attn ? std::min(max_s, H3DiTBlock::kLongSeqAttnChunkRows) : max_s;
+    l.scale_rows = l.chunked_attn ? std::max(l.attn_chunk, l.chunk_s) : max_s;
+
+    const size_t hidden = static_cast<size_t>(cfg.hidden_size);
+    const size_t inner  = static_cast<size_t>(cfg.num_heads) * static_cast<size_t>(cfg.head_dim);
+    const size_t ffn    = static_cast<size_t>(cfg.ffn_size);
+    const size_t mod_rows = static_cast<size_t>(std::max<int32_t>(max_m, 1)) * static_cast<size_t>(std::max<int32_t>(n_modalities, 1));
+
+    if (alloc_adaln_ws) {
+        l.one_mod_bytes = align256(mod_rows * hidden * sizeof(__hip_bfloat16));
+        l.adaln_bytes =
+            align256(static_cast<size_t>(max_m) * static_cast<size_t>(cfg.adaln_in_dim)) +
+            align256(static_cast<size_t>(max_m) * sizeof(float)) +
+            align256(static_cast<size_t>(max_m) * static_cast<size_t>(cfg.adaln_out_features) * sizeof(__hip_bfloat16)) +
+            6ull * l.one_mod_bytes;
+    }
+
+    l.act_scale_bytes = align256(static_cast<size_t>(l.scale_rows) * sizeof(float));
+
+    if (l.chunked_attn) {
+        l.act_q_bytes = align256(std::max(
+            static_cast<size_t>(kernels::tiled_a_padded_rows(l.attn_chunk)) * std::max(hidden, inner),
+            static_cast<size_t>(kernels::tiled_a_padded_rows(l.chunk_s)) * ffn));
+        l.kv_ws_bytes = align256(kernels::attn_kv_workspace_bytes(max_s, cfg.num_heads, cfg.head_dim, true));
+        l.q_ws_bytes  = align256(kernels::attn_q_chunk_workspace_bytes(l.attn_chunk, max_s, cfg.num_heads, cfg.head_dim, true));
+        l.qkv_bytes   = align256(static_cast<size_t>(l.attn_chunk) * 3 * inner * sizeof(__hip_bfloat16));
+        l.fc1_bytes   = align256(static_cast<size_t>(l.chunk_s) * 2 * ffn * sizeof(__hip_bfloat16));
+        l.proj_bytes  = align256(static_cast<size_t>(l.attn_chunk) * hidden * sizeof(__hip_bfloat16));
+        l.slab0_bytes = align256(std::max({
+            l.kv_ws_bytes + l.qkv_bytes + std::max(l.q_ws_bytes, l.act_q_bytes),
+            l.fc1_bytes + l.act_q_bytes,
+            l.proj_bytes + l.act_q_bytes
+        }));
+        l.slab1_bytes = align256(static_cast<size_t>(l.attn_chunk) * std::max(inner, hidden) * sizeof(__hip_bfloat16));
+    } else {
+        l.act_q_bytes = align256(std::max(
+            static_cast<size_t>(kernels::tiled_a_padded_rows(max_s)) * std::max(hidden, inner),
+            static_cast<size_t>(kernels::tiled_a_padded_rows(l.chunk_s)) * ffn));
+        l.qkv_bytes     = align256(static_cast<size_t>(max_s) * 3 * inner * sizeof(__hip_bfloat16));
+        l.attn_ws_bytes = align256(kernels::attn_workspace_bytes(max_s, cfg.num_heads, cfg.head_dim, true));
+        l.fc1_bytes     = align256(static_cast<size_t>(l.chunk_s) * 2 * ffn * sizeof(__hip_bfloat16));
+        l.proj_bytes    = align256(static_cast<size_t>(max_s) * hidden * sizeof(__hip_bfloat16));
+        l.slab0_bytes   = align256(std::max({
+            l.qkv_bytes + std::max(l.attn_ws_bytes, l.act_q_bytes),
+            l.fc1_bytes + l.act_q_bytes,
+            l.proj_bytes + l.act_q_bytes
+        }));
+        l.slab1_bytes = align256(static_cast<size_t>(max_s) * std::max(inner, hidden) * sizeof(__hip_bfloat16));
+    }
+
+    l.total_bytes = l.adaln_bytes + l.act_scale_bytes + l.slab0_bytes + l.slab1_bytes + 4096ull;
+    return l;
+}
+
 int16_t detect_convrot_group(const SafetensorsMmap& st, const std::string& quant_key, int16_t fallback) {
     if (!quant_key.empty() && st.has(quant_key)) {
         ComfyQuantInfo qi{};
@@ -291,6 +377,39 @@ bool H3DiTBlock::load_weights(
     return true;
 }
 
+int32_t H3DiTBlock::resolve_mlp_chunk_tokens(int32_t max_s, int32_t mlp_chunk_tokens) noexcept {
+    if (mlp_chunk_tokens > 0) {
+        return (max_s > 0 && mlp_chunk_tokens < max_s) ? mlp_chunk_tokens : 0;
+    }
+    if (max_s > 84000) {
+        return 16384;
+    }
+    return 0;
+}
+
+size_t H3DiTBlock::workspace_bytes(
+    const H3Config& cfg,
+    int32_t max_s,
+    int32_t max_m,
+    int32_t mlp_chunk_tokens,
+    bool alloc_adaln_ws,
+    int32_t n_modalities)
+{
+    if (max_s <= 0 || (alloc_adaln_ws && max_m <= 0)) {
+        return 0;
+    }
+    return compute_block_ws_layout(cfg, max_s, max_m, mlp_chunk_tokens, alloc_adaln_ws, n_modalities).total_bytes;
+}
+
+size_t H3DiTBlock::workspace_bytes(
+    int32_t max_s,
+    int32_t max_m,
+    int32_t mlp_chunk_tokens,
+    bool alloc_adaln_ws) const
+{
+    return workspace_bytes(cfg_, max_s, max_m, mlp_chunk_tokens, alloc_adaln_ws, n_modalities_);
+}
+
 bool H3DiTBlock::allocate_workspace(
     StaticArena& act_arena,
     int32_t max_s,
@@ -304,18 +423,13 @@ bool H3DiTBlock::allocate_workspace(
         if (err) *err = "Invalid max_s or max_m for allocate_workspace";
         return false;
     }
-    const int32_t chunk_s = (mlp_chunk_tokens <= 0 || mlp_chunk_tokens >= max_s)
-                                ? max_s
-                                : mlp_chunk_tokens;
+    const BlockWsLayout l = compute_block_ws_layout(
+        cfg_, max_s, max_m, mlp_chunk_tokens, alloc_adaln_ws, n_modalities_);
     ws = H3BlockWorkspace{};
     ws.max_s = max_s;
     ws.max_m = max_m;
-    ws.mlp_chunk_tokens = chunk_s;
-
-    const size_t hidden = static_cast<size_t>(cfg_.hidden_size);
-    const size_t inner  = static_cast<size_t>(cfg_.num_heads) * static_cast<size_t>(cfg_.head_dim);
-    const size_t ffn    = static_cast<size_t>(cfg_.ffn_size);
-    const size_t mod_rows = static_cast<size_t>(std::max<int32_t>(max_m, 1)) * static_cast<size_t>(n_modalities_);
+    ws.mlp_chunk_tokens = l.chunk_s;
+    ws.chunked_attn = l.chunked_attn;
 
     uint8_t* mod_base = nullptr;
     if (alloc_adaln_ws) {
@@ -323,45 +437,39 @@ bool H3DiTBlock::allocate_workspace(
         ws.t_scale_f32    = static_cast<float*>(act_arena.alloc(static_cast<size_t>(max_m) * sizeof(float), 256));
         ws.adaln_raw_bf16 = static_cast<__hip_bfloat16*>(act_arena.alloc(static_cast<size_t>(max_m) * cfg_.adaln_out_features * sizeof(__hip_bfloat16), 256));
 
-        const size_t one_mod_bytes = align256(mod_rows * hidden * sizeof(__hip_bfloat16));
-        mod_base = static_cast<uint8_t*>(act_arena.alloc(6 * one_mod_bytes, 256));
+        mod_base = static_cast<uint8_t*>(act_arena.alloc(6 * l.one_mod_bytes, 256));
         if (mod_base) {
-            ws.shift_msa = reinterpret_cast<__hip_bfloat16*>(mod_base + 0 * one_mod_bytes);
-            ws.scale_msa = reinterpret_cast<__hip_bfloat16*>(mod_base + 1 * one_mod_bytes);
-            ws.gate_msa  = reinterpret_cast<__hip_bfloat16*>(mod_base + 2 * one_mod_bytes);
-            ws.shift_mlp = reinterpret_cast<__hip_bfloat16*>(mod_base + 3 * one_mod_bytes);
-            ws.scale_mlp = reinterpret_cast<__hip_bfloat16*>(mod_base + 4 * one_mod_bytes);
-            ws.gate_mlp  = reinterpret_cast<__hip_bfloat16*>(mod_base + 5 * one_mod_bytes);
+            ws.shift_msa = reinterpret_cast<__hip_bfloat16*>(mod_base + 0 * l.one_mod_bytes);
+            ws.scale_msa = reinterpret_cast<__hip_bfloat16*>(mod_base + 1 * l.one_mod_bytes);
+            ws.gate_msa  = reinterpret_cast<__hip_bfloat16*>(mod_base + 2 * l.one_mod_bytes);
+            ws.shift_mlp = reinterpret_cast<__hip_bfloat16*>(mod_base + 3 * l.one_mod_bytes);
+            ws.scale_mlp = reinterpret_cast<__hip_bfloat16*>(mod_base + 4 * l.one_mod_bytes);
+            ws.gate_mlp  = reinterpret_cast<__hip_bfloat16*>(mod_base + 5 * l.one_mod_bytes);
         }
     }
 
-    ws.act_scale_f32 = static_cast<float*>(act_arena.alloc(static_cast<size_t>(max_s) * sizeof(float), 256));
+    ws.act_scale_f32 = static_cast<float*>(act_arena.alloc(l.act_scale_bytes, 256));
 
-    // Shared large activation slab: [qkv_bf16 + max(attn_workspace, act_q_i8)] aliases [fc1_bf16 + act_q_i8] and [proj_out_bf16 + act_q_i8]
-    const size_t act_q_bytes = align256(std::max(
-        static_cast<size_t>(kernels::tiled_a_padded_rows(max_s)) * std::max(hidden, inner),
-        static_cast<size_t>(kernels::tiled_a_padded_rows(chunk_s)) * ffn));
-    const size_t qkv_bytes     = align256(static_cast<size_t>(max_s) * 3 * inner * sizeof(__hip_bfloat16));
-    const size_t attn_ws_bytes = align256(kernels::attn_workspace_bytes(max_s, cfg_.num_heads, cfg_.head_dim, true));
-    const size_t fc1_bytes     = align256(static_cast<size_t>(chunk_s) * 2 * ffn * sizeof(__hip_bfloat16));
-    const size_t proj_bytes    = align256(static_cast<size_t>(max_s) * hidden * sizeof(__hip_bfloat16));
-    const size_t slab0_bytes   = std::max({
-        qkv_bytes + std::max(attn_ws_bytes, act_q_bytes),
-        fc1_bytes + act_q_bytes,
-        proj_bytes + act_q_bytes
-    });
-
-    auto* slab0 = static_cast<uint8_t*>(act_arena.alloc(slab0_bytes, 256));
+    auto* slab0 = static_cast<uint8_t*>(act_arena.alloc(l.slab0_bytes, 256));
     if (slab0) {
-        ws.qkv_bf16       = reinterpret_cast<__hip_bfloat16*>(slab0);
-        ws.attn_workspace = slab0 + qkv_bytes;
-        ws.proj_out_bf16  = reinterpret_cast<__hip_bfloat16*>(slab0);
-        ws.fc1_bf16       = reinterpret_cast<__hip_bfloat16*>(slab0);
-        ws.act_q_i8       = reinterpret_cast<int8_t*>(slab0 + slab0_bytes - act_q_bytes);
+        if (l.chunked_attn) {
+            // Long-seq slab0: [kv_workspace | qkv_chunk_bf16 | max(q_chunk_ws, act_q_i8)] aliases [fc1_bf16 | act_q_i8]
+            ws.attn_workspace = slab0;
+            ws.qkv_bf16       = reinterpret_cast<__hip_bfloat16*>(slab0 + l.kv_ws_bytes);
+            ws.proj_out_bf16  = reinterpret_cast<__hip_bfloat16*>(slab0);
+            ws.fc1_bf16       = reinterpret_cast<__hip_bfloat16*>(slab0);
+            ws.act_q_i8       = reinterpret_cast<int8_t*>(slab0 + l.slab0_bytes - l.act_q_bytes);
+        } else {
+            // Standard slab0: [qkv_bf16 | max(attn_workspace, act_q_i8)] aliases [fc1_bf16 | act_q_i8] and [proj_out_bf16 | act_q_i8]
+            ws.qkv_bf16       = reinterpret_cast<__hip_bfloat16*>(slab0);
+            ws.attn_workspace = slab0 + l.qkv_bytes;
+            ws.proj_out_bf16  = reinterpret_cast<__hip_bfloat16*>(slab0);
+            ws.fc1_bf16       = reinterpret_cast<__hip_bfloat16*>(slab0);
+            ws.act_q_i8       = reinterpret_cast<int8_t*>(slab0 + l.slab0_bytes - l.act_q_bytes);
+        }
     }
 
-    const size_t slab1_bytes = static_cast<size_t>(max_s) * std::max(inner, hidden) * sizeof(__hip_bfloat16);
-    ws.attn_out_bf16 = static_cast<__hip_bfloat16*>(act_arena.alloc(slab1_bytes, 256));
+    ws.attn_out_bf16 = static_cast<__hip_bfloat16*>(act_arena.alloc(l.slab1_bytes, 256));
     ws.mlp_out_bf16  = ws.attn_out_bf16;
 
     if (alloc_adaln_ws && (!ws.t_q_i8 || !ws.t_scale_f32 || !ws.adaln_raw_bf16 || !mod_base)) {
@@ -433,7 +541,7 @@ bool H3DiTBlock::forward_qkv_rope(
     hipStream_t compute_stream,
     int32_t q_row_start) const
 {
-    if (S <= 0 || S > ws.max_s || q_row_start < 0 || q_row_start >= S || (q_row_start & 127) != 0) {
+    if (ws.chunked_attn || S <= 0 || S > ws.max_s || q_row_start < 0 || q_row_start >= S || (q_row_start & 127) != 0) {
         return false;
     }
     const int32_t S_act    = S - q_row_start;
@@ -479,7 +587,7 @@ bool H3DiTBlock::forward_attn_mlp(
     int32_t spark_sink_kv0,
     int32_t spark_sink_kv1) const
 {
-    if (S <= 0 || S > ws.max_s || q_row_start < 0 || q_row_start >= S || (q_row_start & 127) != 0) {
+    if (ws.chunked_attn || S <= 0 || S > ws.max_s || q_row_start < 0 || q_row_start >= S || (q_row_start & 127) != 0) {
         return false;
     }
     const int32_t S_act  = S - q_row_start;
@@ -508,7 +616,7 @@ bool H3DiTBlock::forward_attn_mlp(
             S, H, D, attn_scale, compute_stream, q_row_start);
     }
 
-    // 5. Out Projection + Segmented Gated Residual 1 (on [q_row_start, S))
+    // 5. Out Projection + Fused Segmented Gated Residual 1 (on [q_row_start, S))
     const __hip_bfloat16* attn_out_act = ws.attn_out_bf16 + static_cast<int64_t>(q_row_start) * inner;
     __hip_bfloat16* x_act = x_inout_bf16 + static_cast<int64_t>(q_row_start) * hidden;
 
@@ -516,14 +624,14 @@ bool H3DiTBlock::forward_attn_mlp(
         attn_out_act, ws.act_q_i8, ws.act_scale_f32,
         S_act, inner, out_w_.convrot_group,
         /*apply_silu=*/false, /*tiled_a=*/true, compute_stream);
+    const kernels::GemmFusedGatedResidualDesc out_res{
+        x_act, ws.gate_msa, segments_dev, n_segments, /*row_offset=*/q_row_start
+    };
     kernels::launch_gemm_i8_bf16(
-        ws.act_q_i8, out_w_, ws.act_scale_f32, ws.proj_out_bf16,
-        S_act, /*a_tiled=*/true, compute_stream);
-    kernels::launch_segmented_gated_residual_inplace(
-        x_act, ws.proj_out_bf16, ws.gate_msa,
-        segments_dev, n_segments, S_act, hidden, compute_stream, /*row_offset=*/q_row_start);
+        ws.act_q_i8, out_w_, ws.act_scale_f32, nullptr,
+        S_act, /*a_tiled=*/true, compute_stream, &out_res);
 
-    // 6-7. Row-chunked MLP: Norm2 + Mod + ConvRot(G=256) + Quant -> FC1 -> SwiGLU + ConvRot -> FC2 -> Gated Residual 2
+    // 6-7. Row-chunked (or unchunked) MLP: Norm2 + Mod + ConvRot(G=256) + Quant -> FC1 -> SwiGLU + ConvRot -> FC2 + Fused Gated Residual 2
     const int32_t chunk_s = (ws.mlp_chunk_tokens <= 0 || ws.mlp_chunk_tokens >= S_act)
                                 ? S_act
                                 : ws.mlp_chunk_tokens;
@@ -545,12 +653,180 @@ bool H3DiTBlock::forward_attn_mlp(
             ws.fc1_bf16, ws.act_q_i8, ws.act_scale_f32,
             c_len, ffn, fc2_w_.convrot_group,
             /*tiled_a=*/true, compute_stream);
+        const kernels::GemmFusedGatedResidualDesc mlp_res{
+            x_chunk, ws.gate_mlp, segments_dev, n_segments, /*row_offset=*/r0
+        };
         kernels::launch_gemm_i8_bf16(
-            ws.act_q_i8, fc2_w_, ws.act_scale_f32, ws.mlp_out_bf16,
+            ws.act_q_i8, fc2_w_, ws.act_scale_f32, nullptr,
+            c_len, /*a_tiled=*/true, compute_stream, &mlp_res);
+    }
+
+    return true;
+}
+
+bool H3DiTBlock::forward_body_chunked(
+    __hip_bfloat16* x_inout_bf16,
+    const ModSegment* segments_dev,
+    int32_t n_segments,
+    const float* cos_f32,
+    const float* sin_f32,
+    int32_t S,
+    const H3BlockWorkspace& ws,
+    bool use_spark,
+    float spark_topk,
+    hipStream_t compute_stream,
+    int32_t q_row_start,
+    int32_t spark_sink_kv0,
+    int32_t spark_sink_kv1) const
+{
+    if (!ws.chunked_attn || S <= 0 || S > ws.max_s || q_row_start < 0 || q_row_start >= S || (q_row_start & 127) != 0) {
+        return false;
+    }
+    const int32_t hidden     = cfg_.hidden_size;
+    const int32_t H          = cfg_.num_heads;
+    const int32_t D          = cfg_.head_dim;
+    const int32_t inner      = H * D;
+    const int32_t ffn        = cfg_.ffn_size;
+    const int32_t half_rot   = cfg_.rot_dim / 2;
+    const int32_t attn_chunk = std::min(ws.max_s, kLongSeqAttnChunkRows);
+    const int32_t n_chunks   = (S + attn_chunk - 1) / attn_chunk;
+    if (n_chunks <= 0 || n_chunks > 128) {
+        return false;
+    }
+    const int32_t slots_per_chunk = std::max<int32_t>(1, 128 / n_chunks);
+    const int64_t qkv_stride      = 3 * static_cast<int64_t>(inner);
+    const size_t  qkv_chunk_bytes = align256(static_cast<size_t>(attn_chunk) * 3 * static_cast<size_t>(inner) * sizeof(__hip_bfloat16));
+    void* kv_workspace = ws.attn_workspace;
+    void* q_workspace  = reinterpret_cast<uint8_t*>(ws.qkv_bf16) + qkv_chunk_bytes;
+    const float attn_scale = 1.0f / std::sqrt(static_cast<float>(D));
+
+    // KV Pass 1: chunked K/V partial stats across [0, S)
+    for (int32_t ci = 0; ci < n_chunks; ++ci) {
+        const int32_t r0    = ci * attn_chunk;
+        const int32_t c_len = std::min(attn_chunk, S - r0);
+        const __hip_bfloat16* x_chunk = x_inout_bf16 + static_cast<int64_t>(r0) * hidden;
+        const float* cos_chunk        = cos_f32 + static_cast<int64_t>(r0) * half_rot;
+        const float* sin_chunk        = sin_f32 + static_cast<int64_t>(r0) * half_rot;
+
+        kernels::launch_fused_rmsnorm_mod_convrot_quant_i8(
+            x_chunk, norm1_w_, ws.shift_msa, ws.scale_msa,
+            segments_dev, n_segments,
+            ws.act_q_i8, ws.act_scale_f32,
+            c_len, hidden, qkv_w_.convrot_group, cfg_.norm_eps,
+            /*tiled_a=*/true, compute_stream, /*row_offset=*/r0);
+        kernels::launch_gemm_i8_bf16(
+            ws.act_q_i8, qkv_w_, ws.act_scale_f32, ws.qkv_bf16,
             c_len, /*a_tiled=*/true, compute_stream);
-        kernels::launch_segmented_gated_residual_inplace(
-            x_chunk, ws.mlp_out_bf16, ws.gate_mlp,
-            segments_dev, n_segments, c_len, hidden, compute_stream, /*row_offset=*/r0);
+        kernels::launch_single_rmsnorm_rope_split_half_inplace(
+            ws.qkv_bf16 + inner, qkv_stride, k_norm_w_, cos_chunk, sin_chunk,
+            c_len, H, D, cfg_.rot_dim, cfg_.qk_norm_eps, compute_stream);
+        kernels::launch_attn_kv_stats_chunk(
+            ws.qkv_bf16 + inner, ws.qkv_bf16 + 2 * inner, qkv_stride,
+            kv_workspace, c_len, H, D,
+            ci * slots_per_chunk, slots_per_chunk, compute_stream);
+    }
+    kernels::launch_attn_kv_reduce_stats(
+        kv_workspace, S, H, D, n_chunks * slots_per_chunk, compute_stream);
+
+    // KV Pass 2: chunked K INT8 + V FP8 quantize & optional Spark block stats across [0, S)
+    for (int32_t ci = 0; ci < n_chunks; ++ci) {
+        const int32_t r0    = ci * attn_chunk;
+        const int32_t c_len = std::min(attn_chunk, S - r0);
+        const __hip_bfloat16* x_chunk = x_inout_bf16 + static_cast<int64_t>(r0) * hidden;
+        const float* cos_chunk        = cos_f32 + static_cast<int64_t>(r0) * half_rot;
+        const float* sin_chunk        = sin_f32 + static_cast<int64_t>(r0) * half_rot;
+
+        kernels::launch_fused_rmsnorm_mod_convrot_quant_i8(
+            x_chunk, norm1_w_, ws.shift_msa, ws.scale_msa,
+            segments_dev, n_segments,
+            ws.act_q_i8, ws.act_scale_f32,
+            c_len, hidden, qkv_w_.convrot_group, cfg_.norm_eps,
+            /*tiled_a=*/true, compute_stream, /*row_offset=*/r0);
+        kernels::launch_gemm_i8_bf16(
+            ws.act_q_i8, qkv_w_, ws.act_scale_f32, ws.qkv_bf16,
+            c_len, /*a_tiled=*/true, compute_stream);
+        kernels::launch_single_rmsnorm_rope_split_half_inplace(
+            ws.qkv_bf16 + inner, qkv_stride, k_norm_w_, cos_chunk, sin_chunk,
+            c_len, H, D, cfg_.rot_dim, cfg_.qk_norm_eps, compute_stream);
+        kernels::launch_attn_preprocess_kv_chunk(
+            ws.qkv_bf16 + inner, ws.qkv_bf16 + 2 * inner, qkv_stride,
+            kv_workspace, c_len, S, H, D,
+            r0, /*write_block_stats=*/use_spark, compute_stream);
+    }
+
+    // Q + Attention + OutProj + Fused Gated Residual 1 across [q_row_start, S)
+    for (int32_t r0 = q_row_start; r0 < S; r0 += attn_chunk) {
+        const int32_t c_len = std::min(attn_chunk, S - r0);
+        __hip_bfloat16* x_chunk = x_inout_bf16 + static_cast<int64_t>(r0) * hidden;
+        const float* cos_chunk  = cos_f32 + static_cast<int64_t>(r0) * half_rot;
+        const float* sin_chunk  = sin_f32 + static_cast<int64_t>(r0) * half_rot;
+
+        kernels::launch_fused_rmsnorm_mod_convrot_quant_i8(
+            x_chunk, norm1_w_, ws.shift_msa, ws.scale_msa,
+            segments_dev, n_segments,
+            ws.act_q_i8, ws.act_scale_f32,
+            c_len, hidden, qkv_w_.convrot_group, cfg_.norm_eps,
+            /*tiled_a=*/true, compute_stream, /*row_offset=*/r0);
+        kernels::launch_gemm_i8_bf16(
+            ws.act_q_i8, qkv_w_, ws.act_scale_f32, ws.qkv_bf16,
+            c_len, /*a_tiled=*/true, compute_stream);
+        kernels::launch_single_rmsnorm_rope_split_half_inplace(
+            ws.qkv_bf16, qkv_stride, q_norm_w_, cos_chunk, sin_chunk,
+            c_len, H, D, cfg_.rot_dim, cfg_.qk_norm_eps, compute_stream);
+
+        if (use_spark) {
+            kernels::launch_attn_spark_wmma_qchunk(
+                ws.qkv_bf16, qkv_stride, kv_workspace, q_workspace, ws.attn_out_bf16,
+                c_len, S, H, D, attn_scale, spark_topk,
+                spark_sink_kv0, spark_sink_kv1, /*include_tail=*/true,
+                /*qb_diag_offset=*/r0 / 64, compute_stream);
+        } else {
+            kernels::launch_attn_dense_wmma_qchunk(
+                ws.qkv_bf16, qkv_stride, kv_workspace, q_workspace, ws.attn_out_bf16,
+                c_len, S, H, D, attn_scale, compute_stream);
+        }
+
+        kernels::launch_convrot_quant_i8(
+            ws.attn_out_bf16, ws.act_q_i8, ws.act_scale_f32,
+            c_len, inner, out_w_.convrot_group,
+            /*apply_silu=*/false, /*tiled_a=*/true, compute_stream);
+        const kernels::GemmFusedGatedResidualDesc out_res{
+            x_chunk, ws.gate_msa, segments_dev, n_segments, /*row_offset=*/r0
+        };
+        kernels::launch_gemm_i8_bf16(
+            ws.act_q_i8, out_w_, ws.act_scale_f32, nullptr,
+            c_len, /*a_tiled=*/true, compute_stream, &out_res);
+    }
+
+    // Chunked MLP across [q_row_start, S)
+    const int32_t S_act   = S - q_row_start;
+    const int32_t chunk_s = (ws.mlp_chunk_tokens <= 0 || ws.mlp_chunk_tokens >= S_act)
+                                ? S_act
+                                : ws.mlp_chunk_tokens;
+    for (int32_t r0 = q_row_start; r0 < S; r0 += chunk_s) {
+        const int32_t c_len = std::min(chunk_s, S - r0);
+        __hip_bfloat16* x_chunk = x_inout_bf16 + static_cast<int64_t>(r0) * hidden;
+
+        kernels::launch_fused_rmsnorm_mod_convrot_quant_i8(
+            x_chunk, norm2_w_, ws.shift_mlp, ws.scale_mlp,
+            segments_dev, n_segments,
+            ws.act_q_i8, ws.act_scale_f32,
+            c_len, hidden, fc1_w_.convrot_group, cfg_.norm_eps,
+            /*tiled_a=*/true, compute_stream, /*row_offset=*/r0);
+        kernels::launch_gemm_i8_bf16(
+            ws.act_q_i8, fc1_w_, ws.act_scale_f32, ws.fc1_bf16,
+            c_len, /*a_tiled=*/true, compute_stream);
+
+        kernels::launch_fused_swiglu_convrot_quant_i8(
+            ws.fc1_bf16, ws.act_q_i8, ws.act_scale_f32,
+            c_len, ffn, fc2_w_.convrot_group,
+            /*tiled_a=*/true, compute_stream);
+        const kernels::GemmFusedGatedResidualDesc mlp_res{
+            x_chunk, ws.gate_mlp, segments_dev, n_segments, /*row_offset=*/r0
+        };
+        kernels::launch_gemm_i8_bf16(
+            ws.act_q_i8, fc2_w_, ws.act_scale_f32, nullptr,
+            c_len, /*a_tiled=*/true, compute_stream, &mlp_res);
     }
 
     return true;
@@ -571,6 +847,12 @@ bool H3DiTBlock::forward_body(
     int32_t spark_sink_kv0,
     int32_t spark_sink_kv1) const
 {
+    if (ws.chunked_attn) {
+        return forward_body_chunked(
+            x_inout_bf16, segments_dev, n_segments, cos_f32, sin_f32,
+            S, ws, use_spark, spark_topk, compute_stream,
+            q_row_start, spark_sink_kv0, spark_sink_kv1);
+    }
     if (!forward_qkv_rope(x_inout_bf16, segments_dev, n_segments, cos_f32, sin_f32, S, ws, compute_stream, q_row_start)) {
         return false;
     }

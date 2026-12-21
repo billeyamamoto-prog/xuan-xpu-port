@@ -28,7 +28,7 @@ struct H3ModelLoadOptions {
     float lora_strength = 1.0f;
     bool reuse_kv = false; // Experimental approximate KV reuse (off by default; disabled when uncond CFG > 1 branch is active)
     bool lock_audio = false;
-    int32_t mlp_chunk_tokens = 8192;
+    int32_t mlp_chunk_tokens = 0; // 0 = auto (unchunked <= 84K tokens, 16384 for ultra-long sequences)
     std::vector<H3LoraSpec> loras = {};
     int32_t max_seq_len_hint = 0;
     int32_t max_text_len_hint = 0;
@@ -281,7 +281,7 @@ private:
     __hip_bfloat16* d_t_emb_all_ = nullptr;   // [M_all, time_embed_dim]
     float* d_cos_ = nullptr;                  // [S, rot_dim / 2]
     float* d_sin_ = nullptr;                  // [S, rot_dim / 2]
-    __hip_bfloat16* d_h_static_ = nullptr;    // [S, hidden_size] pre-populated text + cond_videos
+    __hip_bfloat16* d_h_static_ = nullptr;    // [static_end_row, hidden_size] pre-populated static conditioning prefix
     __hip_bfloat16* d_h_work_ = nullptr;      // [S, hidden_size] in-place 50-block buffer
     ModSegment* d_mod_segments_ = nullptr;    // [num_mod_segments]
 

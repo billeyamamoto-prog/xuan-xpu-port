@@ -402,13 +402,13 @@ bool run_perf_benchmarks(hipStream_t stream) {
             r9700::kernels::attn_detail::launch_attn_preprocess(desc, ws_s_ptrs, wl.S, H, D, true, stream);
         }, stream, 2, 5);
         TimingStats ts_prx = benchmark_op([&]() {
-            r9700::kernels::attn_detail::launch_attn_spark_proxy(ws_s_ptrs, wl.S, H, scale, stream);
+            r9700::kernels::attn_detail::launch_attn_spark_proxy(ws_s_ptrs, wl.S, wl.S, H, scale, stream);
         }, stream, 2, 5);
         TimingStats ts_sel = benchmark_op([&]() {
-            r9700::kernels::attn_detail::launch_attn_spark_select(ws_s_ptrs, wl.S, H, 0.2f, 0, 0, true, stream);
+            r9700::kernels::attn_detail::launch_attn_spark_select(ws_s_ptrs, wl.S, wl.S, H, 0.2f, 0, 0, true, stream);
         }, stream, 2, 5);
         TimingStats ts_main = benchmark_op([&]() {
-            r9700::kernels::attn_detail::launch_attn_spark_wmma_main(ws_s_ptrs, d_out, wl.S, H, scale, true, stream);
+            r9700::kernels::attn_detail::launch_attn_spark_wmma_main(ws_s_ptrs, d_out, wl.S, wl.S, H, scale, true, stream);
         }, stream, 2, 5);
 
         const double dense_flops = 4.0 * static_cast<double>(H) * wl.S * wl.S * D;

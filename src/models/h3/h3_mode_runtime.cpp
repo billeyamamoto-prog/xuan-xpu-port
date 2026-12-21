@@ -1550,6 +1550,10 @@ bool H3DualPassScheduler::build_schedule(
         set_err(err, "H3DualPassScheduleConfig shift_v / shift_a must be > 0");
         return false;
     }
+    if (cfg.dense_steps < 0) {
+        set_err(err, "H3DualPassScheduleConfig.dense_steps must be >= 0");
+        return false;
+    }
 
     static constexpr int32_t kDiscreteTimesteps = 1000;
     std::array<double, kDiscreteTimesteps> table_sigmas{};

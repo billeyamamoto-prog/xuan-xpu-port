@@ -71,8 +71,9 @@ struct H3ModulesWorkspace {
     __hip_bfloat16* ref_proj_bf16 = nullptr;   // [max_l_txt, hidden]
 
     // PatchEmbed / FinalLayer scratch
+    int32_t max_proj_chunk = 0;
     float* patch_buf_f32 = nullptr;            // [max(max_video_tokens*96, max_audio_tokens*32)]
-    float* proj_f32 = nullptr;                 // [max(max_video_tokens, max_audio_tokens), hidden]
+    float* proj_f32 = nullptr;                 // [min(max(max_video_tokens, max_audio_tokens), kMaxProjChunkTokens), hidden]
     __hip_bfloat16* final_tsilu_bf16 = nullptr;// [max_m, time_embed_dim]
     __hip_bfloat16* final_adaln_bf16 = nullptr;// [max_m * final_modalities, 2 * hidden]
 };
@@ -231,6 +232,9 @@ void launch_final_modulate_to_f32(
 
 class H3NonBlockModules {
 public:
+    // Chunk size for F32 patch projection / FinalLayer modulation to bound proj_f32 VRAM (~336 MiB max)
+    static constexpr int32_t kMaxProjChunkTokens = 16384;
+
     H3NonBlockModules() = default;
 
     // Dynamically probe all 35 non-block weights from safetensors and copy into weight_arena.

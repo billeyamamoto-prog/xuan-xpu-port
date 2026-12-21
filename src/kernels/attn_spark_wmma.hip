@@ -4,14 +4,14 @@ namespace r9700::kernels {
 
 namespace attn_detail {
 
-// Stage 1: Compute block proxy scores s_blk[h, qb, kb] = (Q_blk_mean · K_blk_mean^T) * (scale * log2e)
+// Stage 1: Compute block proxy scores s_blk[h, qb, kb] = (Q_blk_mean * K_blk_mean^T) * (scale * log2e)
+// and store directly as order-preserving FP16 uint16 (OPT-A6).
 // Grid: (ceil(NQ_act/64), ceil(NK/64), H), Block: 256 threads (16x16 thread grid, 4x4 register tile -> 64x64 block tile).
-// 16.9 KiB LDS, 4x global memory traffic reduction, bit-exact FP32 fmaf accumulation.
 __global__ __launch_bounds__(256)
-void spark_proxy_scores_f32_kernel(
+void spark_proxy_scores_u16_kernel(
     const float* __restrict__ q_blk_mean, // [H, NQ, 128]
     const float* __restrict__ k_blk_mean, // [H, NK, 128]
-    float* __restrict__ spark_scores,     // [H, NQ, NK]
+    uint16_t* __restrict__ spark_scores,  // [H, NQ, NK] (ordered FP16 uint16)
     int32_t NQ, int32_t NK,
     float scale_log2e,
     int32_t qb_start) {
@@ -97,23 +97,25 @@ void spark_proxy_scores_f32_kernel(
     for (int32_t i = 0; i < 4; ++i) {
         const int32_t qr = qb0 + ty * 4 + i;
         if (qr < NQ) {
-            float* dst_row = spark_scores + (static_cast<size_t>(h) * NQ + qr) * NK;
+            uint16_t* dst_row = spark_scores + (static_cast<size_t>(h) * NQ + qr) * NK;
             #pragma unroll
             for (int32_t j = 0; j < 4; ++j) {
                 const int32_t kr = kb0 + tx * 4 + j;
                 if (kr < NK) {
-                    dst_row[kr] = acc[i][j] * scale_log2e;
+                    const float sc = fminf(fmaxf(acc[i][j] * scale_log2e, -65504.0f), 65504.0f);
+                    dst_row[kr] = float_to_ordered_u16(sc);
                 }
             }
         }
     }
 }
 
-// Stage 2: Select exact blocks (top-k on non-sink unioned with |kb - qb| <= 1 and [sink_kv0, sink_kv1))
-// via 2-pass 256-bin radix histogram Top-K on float_to_ordered_u16 + parallel prefix compaction,
-// and pre-reduce pooled tail (m_tail, l_tail, o_tail[128]) per (h, qb).
-// Grid: (NQ, H, 1), Block: 256 threads. Supports up to NK <= 2048 (S <= 131,072).
-static constexpr int32_t kMaxSparkBlocks   = 2048;
+// Stage 2: Select exact blocks (top-k on non-sink unioned with |kb - (qb + qb_diag_offset)| <= 1
+// and [sink_kv0, sink_kv1)) via 2-pass 256-bin radix histogram Top-K on ordered FP16 uint16
+// + parallel prefix compaction, and pre-reduce pooled tail (m_tail, l_tail, o_tail[128]) per (h, qb).
+// Grid: (ceil(NQ_act/8), H, 1), Block: 256 threads. Supports NK up to 65535 (S_kv <= 4,194,240) in 32 KiB LDS.
+static constexpr int32_t kMaxSparkBlocks   = 65535;
+static constexpr int32_t kTailKTile        = 2048;
 static constexpr int32_t kSparkSelectQTile = 8;
 
 __device__ __forceinline__ float ordered_u16_to_float(uint16_t ou) {
@@ -153,27 +155,28 @@ __device__ __forceinline__ void wave32_hist_add(int32_t* __restrict__ hist, uint
     }
 }
 
-__global__ __launch_bounds__(256, 4)
+__global__ __launch_bounds__(256)
 void spark_select_and_tail_kernel(
-    const float*   __restrict__ spark_scores,    // [H, NQ, NK]
-    const float*   __restrict__ v_blk_sum,       // [H, NK, 128]
-    int32_t*       __restrict__ spark_exact_idx, // [H, NQ, NK]
-    int32_t*       __restrict__ spark_exact_cnt, // [H, NQ]
-    float*         __restrict__ spark_tail_ml,   // [H, NQ, 2]
-    float*         __restrict__ spark_tail_o,    // [H, NQ, 128]
-    int32_t S, int32_t NQ, int32_t NK,
+    const uint16_t* __restrict__ spark_scores,    // [H, NQ, NK] (ordered FP16 uint16)
+    const float*    __restrict__ v_blk_sum,       // [H, NK, 128]
+    uint16_t*       __restrict__ spark_exact_idx, // [H, NQ, NK] (NK <= 65535)
+    int32_t*        __restrict__ spark_exact_cnt, // [H, NQ]
+    float*          __restrict__ spark_tail_ml,   // [H, NQ, 2]
+    float*          __restrict__ spark_tail_o,    // [H, NQ, 128]
+    int32_t S_kv, int32_t NQ, int32_t NK,
     float topk_ratio,
     int32_t sink_kv0, int32_t sink_kv1,
     bool include_tail,
-    int32_t qb_start) {
-    // Exact 32 KiB union LDS -> 4 CTAs / WGP (32 waves / WGP) + 8x L2 V_blk_sum reuse
+    int32_t qb_start,
+    int32_t qb_diag_offset) {
+    // Exact 32 KiB union LDS -> 2 CTAs / WGP (4 waves / SIMD32) + tiled Phase-2 supporting NK <= 65535
     union alignas(16) SharedSelect32K {
         struct {
             int32_t hist[kSparkSelectQTile][256]; // 8192 B
             int32_t any_tail;
         } s;
-        _Float16 w16_t[kMaxSparkBlocks][kSparkSelectQTile]; // 32768 B (16B = uint4 per kb)
-        float4   s_o4[kSparkSelectQTile][8][32];            // 32768 B
+        _Float16 w16_t[kTailKTile][kSparkSelectQTile]; // 32768 B (16B = uint4 per kb)
+        float4   s_o4[kSparkSelectQTile][8][32];       // 32768 B
     };
     __shared__ SharedSelect32K sm;
 
@@ -198,22 +201,18 @@ void spark_select_and_tail_kernel(
     }
     const int32_t n_non_sink = max(0, NK - n_sink);
     const int32_t k_select   = min(topk, n_non_sink);
-    const int32_t n_iters    = (NK + 31) >> 5; // <= 64 for NK <= 2048
-
-    // Phase 1: All 8 waves independently select 1 query block (zero scratch / zero u16 array spill)
-    auto load_score_u16 = [](const float* __restrict__ row, int32_t idx) __attribute__((always_inline)) -> uint16_t {
-        const float sc = fminf(fmaxf(row[idx], -65504.0f), 65504.0f);
-        return float_to_ordered_u16(sc);
-    };
+    const int32_t n_iters    = (NK + 31) >> 5;
 
     uint16_t thr_u16  = 0xFFFFu;
     float    m_tail   = -1e30f;
     bool     has_tail = false;
 
+    // Phase 1: All 8 waves independently select 1 query block directly from global uint16 spark_scores
     if (w_grp < q_cnt) {
-        const int32_t qb     = qb_base + w_grp;
-        const size_t  hq_idx = static_cast<size_t>(h) * NQ + qb;
-        const float*  scores_row = spark_scores + hq_idx * NK;
+        const int32_t qb         = qb_base + w_grp;
+        const int32_t qb_diag    = qb + qb_diag_offset;
+        const size_t  hq_idx     = static_cast<size_t>(h) * NQ + qb;
+        const uint16_t* scores_row = spark_scores + hq_idx * NK;
         int32_t*      my_hist    = sm.s.hist[w_grp];
 
         if (k_select > 0 && k_select < n_non_sink) {
@@ -224,7 +223,7 @@ void spark_select_and_tail_kernel(
             for (int32_t it = 0; it < n_iters; ++it) {
                 const int32_t i = (it << 5) + d4;
                 if (i < NK && !(i >= sink0 && i < sink1)) {
-                    const uint16_t u = load_score_u16(scores_row, i);
+                    const uint16_t u = scores_row[i];
                     wave32_hist_add(my_hist, static_cast<uint32_t>(u >> 8), d4);
                 }
             }
@@ -270,7 +269,7 @@ void spark_select_and_tail_kernel(
             for (int32_t it = 0; it < n_iters; ++it) {
                 const int32_t i = (it << 5) + d4;
                 if (i < NK && !(i >= sink0 && i < sink1)) {
-                    const uint16_t u = load_score_u16(scores_row, i);
+                    const uint16_t u = scores_row[i];
                     if ((u >> 8) == thi_u16) {
                         wave32_hist_add(my_hist, static_cast<uint32_t>(u & 0xFFu), d4);
                     }
@@ -308,18 +307,18 @@ void spark_select_and_tail_kernel(
             thr_u16 = static_cast<uint16_t>((target_hi << 8) | target_lo);
         }
 
-        int32_t* exact_dst = spark_exact_idx + hq_idx * NK;
-        int32_t  exact_cnt = 0;
-        float    m_local   = -1e30f;
+        uint16_t* exact_dst = spark_exact_idx + hq_idx * NK;
+        int32_t   exact_cnt = 0;
+        float     m_local   = -1e30f;
         for (int32_t it = 0; it < n_iters; ++it) {
             const int32_t i = (it << 5) + d4;
             bool ex = false;
             if (i < NK) {
-                const uint16_t u = load_score_u16(scores_row, i);
+                const uint16_t u = scores_row[i];
                 if (k_select >= n_non_sink) {
                     ex = true;
                 } else {
-                    const bool is_diag = (i >= qb - 1) && (i <= qb + 1);
+                    const bool is_diag = (i >= qb_diag - 1) && (i <= qb_diag + 1);
                     const bool is_sink = (i >= sink0) && (i < sink1);
                     ex = is_diag || is_sink || (k_select > 0 && u >= thr_u16);
                 }
@@ -330,7 +329,7 @@ void spark_select_and_tail_kernel(
             const uint32_t mask = __builtin_amdgcn_ballot_w32(ex);
             if (ex) {
                 const uint32_t prefix = __builtin_amdgcn_mbcnt_lo(mask, 0u);
-                exact_dst[exact_cnt + static_cast<int32_t>(prefix)] = i;
+                exact_dst[exact_cnt + static_cast<int32_t>(prefix)] = static_cast<uint16_t>(i);
             }
             exact_cnt += __popc(mask);
         }
@@ -351,12 +350,12 @@ void spark_select_and_tail_kernel(
             for (int32_t it = 0; it < n_iters; ++it) {
                 const int32_t i = (it << 5) + d4;
                 if (i < NK) {
-                    const uint16_t u = load_score_u16(scores_row, i);
-                    const bool is_diag = (i >= qb - 1) && (i <= qb + 1);
+                    const uint16_t u = scores_row[i];
+                    const bool is_diag = (i >= qb_diag - 1) && (i <= qb_diag + 1);
                     const bool is_sink = (i >= sink0) && (i < sink1);
                     const bool ex = is_diag || is_sink || (k_select > 0 && u >= thr_u16);
                     if (!ex) {
-                        const int32_t len = min(64, S - i * 64);
+                        const int32_t len = min(64, S_kv - i * 64);
                         const float w = __builtin_amdgcn_exp2f(ordered_u16_to_float(u) - m_tail);
                         l_local += static_cast<float>(len) * w;
                     }
@@ -370,6 +369,8 @@ void spark_select_and_tail_kernel(
         }
     }
 
+    // WAR safety barrier: ensure all waves finish Phase-1 LDS reads before modifying sm.s.any_tail / union
+    lds_barrier_gfx12();
     if (tid == 0) sm.s.any_tail = 0;
     lds_barrier_gfx12();
     if (has_tail && d4 == 0) sm.s.any_tail = 1;
@@ -386,29 +387,8 @@ void spark_select_and_tail_kernel(
         return;
     }
 
-    // Write transposed w16_t[kb][w_grp] into the 32 KiB union LDS
-    if (has_tail) {
-        const int32_t qb         = qb_base + w_grp;
-        const float*  scores_row = spark_scores + (static_cast<size_t>(h) * NQ + qb) * NK;
-        for (int32_t it = 0; it < n_iters; ++it) {
-            const int32_t i = (it << 5) + d4;
-            if (i < NK) {
-                const uint16_t u = load_score_u16(scores_row, i);
-                const bool is_diag = (i >= qb - 1) && (i <= qb + 1);
-                const bool is_sink = (i >= sink0) && (i < sink1);
-                const bool ex = is_diag || is_sink || (k_select > 0 && u >= thr_u16);
-                const float w = ex ? 0.0f : __builtin_amdgcn_exp2f(ordered_u16_to_float(u) - m_tail);
-                sm.w16_t[i][w_grp] = static_cast<_Float16>(w);
-            }
-        }
-    } else {
-        for (int32_t i = d4; i < NK; i += 32) {
-            sm.w16_t[i][w_grp] = static_cast<_Float16>(0.0f);
-        }
-    }
-    lds_barrier_gfx12();
-
-    // Phase 2: All 8 waves sweep V_blk_sum once across Q_TILE=8 query blocks using 128-bit LDS weight loads
+    // Phase 2: Stream NK in tiles of kTailKTile (2048) through 32 KiB union LDS w16_t[kTailKTile][8]
+    // All 8 waves sweep V_blk_sum once per tile across Q_TILE=8 query blocks using 128-bit LDS weight loads
     const float4* v_sum_head4 = reinterpret_cast<const float4*>(
         v_blk_sum + static_cast<size_t>(h) * NK * kAttnD);
     const uint4* w16_vec = reinterpret_cast<const uint4*>(&sm.w16_t[0][0]);
@@ -439,27 +419,56 @@ void spark_select_and_tail_kernel(
         }
     };
 
-    int32_t kb = w_grp;
-    for (; kb + 24 < NK; kb += 32) {
-        const float4 v0  = v_sum_head4[static_cast<size_t>(kb + 0)  * 32 + d4];
-        const float4 v1  = v_sum_head4[static_cast<size_t>(kb + 8)  * 32 + d4];
-        const float4 v2  = v_sum_head4[static_cast<size_t>(kb + 16) * 32 + d4];
-        const float4 v3  = v_sum_head4[static_cast<size_t>(kb + 24) * 32 + d4];
-        const uint4  wp0 = w16_vec[kb + 0];
-        const uint4  wp1 = w16_vec[kb + 8];
-        const uint4  wp2 = w16_vec[kb + 16];
-        const uint4  wp3 = w16_vec[kb + 24];
-        accum_kb(v0, wp0);
-        accum_kb(v1, wp1);
-        accum_kb(v2, wp2);
-        accum_kb(v3, wp3);
+    for (int32_t kb_tile = 0; kb_tile < NK; kb_tile += kTailKTile) {
+        const int32_t tile_len   = min(kTailKTile, NK - kb_tile);
+        const int32_t tile_iters = (tile_len + 31) >> 5;
+
+        if (has_tail) {
+            const int32_t qb         = qb_base + w_grp;
+            const int32_t qb_diag    = qb + qb_diag_offset;
+            const uint16_t* scores_row = spark_scores + (static_cast<size_t>(h) * NQ + qb) * NK + kb_tile;
+            for (int32_t it = 0; it < tile_iters; ++it) {
+                const int32_t li = (it << 5) + d4;
+                if (li < tile_len) {
+                    const int32_t i = kb_tile + li;
+                    const uint16_t u = scores_row[li];
+                    const bool is_diag = (i >= qb_diag - 1) && (i <= qb_diag + 1);
+                    const bool is_sink = (i >= sink0) && (i < sink1);
+                    const bool ex = is_diag || is_sink || (k_select > 0 && u >= thr_u16);
+                    const float w = ex ? 0.0f : __builtin_amdgcn_exp2f(ordered_u16_to_float(u) - m_tail);
+                    sm.w16_t[li][w_grp] = static_cast<_Float16>(w);
+                }
+            }
+        } else {
+            for (int32_t li = d4; li < tile_len; li += 32) {
+                sm.w16_t[li][w_grp] = static_cast<_Float16>(0.0f);
+            }
+        }
+        lds_barrier_gfx12();
+
+        const float4* v_tile4 = v_sum_head4 + static_cast<size_t>(kb_tile) * 32;
+        int32_t li = w_grp;
+        for (; li + 24 < tile_len; li += 32) {
+            const float4 v0  = v_tile4[static_cast<size_t>(li + 0)  * 32 + d4];
+            const float4 v1  = v_tile4[static_cast<size_t>(li + 8)  * 32 + d4];
+            const float4 v2  = v_tile4[static_cast<size_t>(li + 16) * 32 + d4];
+            const float4 v3  = v_tile4[static_cast<size_t>(li + 24) * 32 + d4];
+            const uint4  wp0 = w16_vec[li + 0];
+            const uint4  wp1 = w16_vec[li + 8];
+            const uint4  wp2 = w16_vec[li + 16];
+            const uint4  wp3 = w16_vec[li + 24];
+            accum_kb(v0, wp0);
+            accum_kb(v1, wp1);
+            accum_kb(v2, wp2);
+            accum_kb(v3, wp3);
+        }
+        for (; li < tile_len; li += 8) {
+            const float4 v0  = v_tile4[static_cast<size_t>(li) * 32 + d4];
+            const uint4  wp0 = w16_vec[li];
+            accum_kb(v0, wp0);
+        }
+        lds_barrier_gfx12();
     }
-    for (; kb < NK; kb += 8) {
-        const float4 v0  = v_sum_head4[static_cast<size_t>(kb) * 32 + d4];
-        const uint4  wp0 = w16_vec[kb];
-        accum_kb(v0, wp0);
-    }
-    lds_barrier_gfx12();
 
     #pragma unroll
     for (int32_t qi = 0; qi < kSparkSelectQTile; ++qi) {
@@ -482,24 +491,24 @@ void spark_select_and_tail_kernel(
     }
 }
 
-// Stage 3: Main gfx1201 Wave32 WMMA Spark/Sol Attention Kernel
-// Whole-block (Bc=64) single Online Softmax + XOR-swizzled 8 KiB union LDS + VMEM register prefetch.
+// Stage 3: Main gfx1201 Wave32 WMMA Spark/Sol Attention Kernel (OPT-A2)
+// Branchless clamped-index dual K + V^T VMEM prefetch overlapped across Pair 0 / Pair 1 WMMAs.
 template <bool Aligned64>
 __global__
 __attribute__((amdgpu_flat_work_group_size(128, 128), amdgpu_waves_per_eu(9, 9)))
 void attn_spark_wmma_kernel(
-    const int8_t*  __restrict__ q_i8,
-    const float*   __restrict__ q_scale,
-    const int8_t*  __restrict__ k_i8,
-    const float*   __restrict__ k_scale,
-    const uint8_t* __restrict__ v_t_fp8,
-    const float*   __restrict__ v_scale,
-    const int32_t* __restrict__ spark_exact_idx,
-    const int32_t* __restrict__ spark_exact_cnt,
-    const float*   __restrict__ spark_tail_ml,
-    const float*   __restrict__ spark_tail_o,
+    const int8_t*   __restrict__ q_i8,
+    const float*    __restrict__ q_scale,
+    const int8_t*   __restrict__ k_i8,
+    const float*    __restrict__ k_scale,
+    const uint8_t*  __restrict__ v_t_fp8,
+    const float*    __restrict__ v_scale,
+    const uint16_t* __restrict__ spark_exact_idx,
+    const int32_t*  __restrict__ spark_exact_cnt,
+    const float*    __restrict__ spark_tail_ml,
+    const float*    __restrict__ spark_tail_o,
     __hip_bfloat16* __restrict__ out_bf16,
-    int32_t S, int32_t H, int32_t NQ, int32_t NK,
+    int32_t S_q, int32_t S_kv, int32_t H, int32_t NQ, int32_t NK,
     float attn_scale,
     bool include_tail,
     int32_t q_row_start) {
@@ -514,19 +523,20 @@ void attn_spark_wmma_kernel(
     const int32_t half    = lane >> 4;
     const int32_t idx16   = lane & 15;
 
-    const size_t s_pad  = static_cast<size_t>(NK) * 64;
-    const size_t hq_idx = static_cast<size_t>(h) * NQ + qb;
+    const size_t q_s_pad = static_cast<size_t>(NQ) * 64;
+    const size_t k_s_pad = static_cast<size_t>(NK) * 64;
+    const size_t hq_idx  = static_cast<size_t>(h) * NQ + qb;
     const int32_t q_global  = qb * 64 + wave_id * 16 + idx16;
-    const int32_t q_clamped = (q_global < S) ? q_global : (S - 1);
+    const int32_t q_clamped = (q_global < S_q) ? q_global : (S_q - 1);
 
     i32x2 q_reg[8];
-    const int8_t* q_row_ptr = q_i8 + (static_cast<size_t>(h) * s_pad + q_clamped) * kAttnD;
+    const int8_t* q_row_ptr = q_i8 + (static_cast<size_t>(h) * q_s_pad + q_clamped) * kAttnD;
     #pragma unroll
     for (int32_t ds = 0; ds < 8; ++ds) {
         q_reg[ds] = *reinterpret_cast<const i32x2*>(q_row_ptr + ds * 16 + half * 8);
     }
     const float q_row_scale_log2e =
-        q_scale[static_cast<size_t>(h) * s_pad + q_clamped] * attn_scale * kLog2E;
+        q_scale[static_cast<size_t>(h) * q_s_pad + q_clamped] * attn_scale * kLog2E;
 
     f32x8 o_acc[8];
     #pragma unroll
@@ -537,13 +547,13 @@ void attn_spark_wmma_kernel(
     float neg_m_shifted = 8.0f - (-1e20f);
     float l_i = 0.0f;
 
-    const int8_t*  k_head_base  = k_i8    + static_cast<size_t>(h) * s_pad * kAttnD;
+    const int8_t*  k_head_base  = k_i8    + static_cast<size_t>(h) * k_s_pad * kAttnD;
     const float*   ks_head_base = k_scale + static_cast<size_t>(h) * NK;
     const uint8_t* vt_head_base = v_t_fp8 + static_cast<size_t>(h) * NK * (kAttnD * kAttnBc);
 
-    const int32_t* exact_list = spark_exact_idx + hq_idx * NK;
-    const int32_t  n_exact    = spark_exact_cnt[hq_idx];
-    const int32_t  full_nk    = S >> 6;
+    const uint16_t* exact_list = spark_exact_idx + hq_idx * NK;
+    const int32_t   n_exact    = spark_exact_cnt[hq_idx];
+    const int32_t   full_nk    = S_kv >> 6;
 
     const uint8_t* smem_k_u8  = reinterpret_cast<const uint8_t*>(&smem_k[0][0]);
     const uint8_t* smem_vt_u8 = reinterpret_cast<const uint8_t*>(&smem_vt[0][0]);
@@ -554,7 +564,7 @@ void attn_spark_wmma_kernel(
     const uint32_t vt_row_off = static_cast<uint32_t>(idx16 * 64) + ph_k * 8u;
 
     if (n_exact > 0) {
-        int32_t kb = exact_list[0];
+        int32_t kb = static_cast<int32_t>(exact_list[0]);
         {
             const uint4* k_src4  = reinterpret_cast<const uint4*>(
                 k_head_base + static_cast<size_t>(kb) * (64 * kAttnD));
@@ -570,199 +580,204 @@ void attn_spark_wmma_kernel(
         float s_scale = q_row_scale_log2e * ks_head_base[kb];
         lds_barrier_gfx12();
 
+        auto run_pair = [&](int32_t kb_t0, bool is_full, int32_t ks_base) __attribute__((always_inline)) {
+            if constexpr (!Aligned64) {
+                if (kb_t0 + ks_base * 16 >= S_kv) {
+                    return;
+                }
+            }
+
+            i32x8 acc0 = {0, 0, 0, 0, 0, 0, 0, 0};
+            i32x8 acc1 = {0, 0, 0, 0, 0, 0, 0, 0};
+            const uint32_t k_base = k_row_off + static_cast<uint32_t>(ks_base * 2048);
+            #pragma unroll
+            for (int32_t ds = 0; ds < 8; ++ds) {
+                const uint32_t off = k_base + ((static_cast<uint32_t>(ds) ^ sw_k) << 4);
+                i32x2 a_k0 = lds_load_b64_off(smem_k_u8, off);
+                i32x2 a_k1 = lds_load_b64_off(smem_k_u8, off + 2048u);
+                acc0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+                    true, a_k0, true, q_reg[ds], acc0, false);
+                acc1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
+                    true, a_k1, true, q_reg[ds], acc1, false);
+            }
+
+            float m_pair;
+            if (Aligned64 || is_full) {
+                int32_t m_i32 = acc0[0];
+                #pragma unroll
+                for (int32_t r = 1; r < 8; ++r) m_i32 = max(m_i32, acc0[r]);
+                #pragma unroll
+                for (int32_t r = 0; r < 8; ++r) m_i32 = max(m_i32, acc1[r]);
+                const int32_t m_i32_wave = max(m_i32, swap_half_wave32_i32(m_i32));
+                m_pair = static_cast<float>(m_i32_wave) * s_scale;
+            } else {
+                const int32_t rem0 = S_kv - (kb_t0 + ks_base * 16 + half * 8);
+                float m_local = -1e30f;
+                #pragma unroll
+                for (int32_t r = 0; r < 8; ++r) {
+                    if (r < rem0) m_local = fmaxf(m_local, static_cast<float>(acc0[r]) * s_scale);
+                    if (r + 16 < rem0) m_local = fmaxf(m_local, static_cast<float>(acc1[r]) * s_scale);
+                }
+                m_pair = fmaxf(m_local, swap_half_wave32(m_local));
+            }
+
+            if (!wave32_any(m_pair > m_i + kPvTauLog2)) {
+                return;
+            }
+            if (m_pair > m_i) {
+                const float alpha = __builtin_amdgcn_exp2f(m_i - m_pair);
+                l_i *= alpha;
+                #pragma unroll
+                for (int32_t dt = 0; dt < 8; ++dt) {
+                    o_acc[dt] *= alpha;
+                }
+                m_i = m_pair;
+                neg_m_shifted = 8.0f - fmaxf(m_i, -1e20f);
+            }
+
+            __builtin_amdgcn_sched_barrier(0);
+            float p0 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[0]), s_scale, neg_m_shifted));
+            float p1 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[1]), s_scale, neg_m_shifted));
+            float p2 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[2]), s_scale, neg_m_shifted));
+            float p3 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[3]), s_scale, neg_m_shifted));
+            if constexpr (!Aligned64) {
+                if (!is_full) {
+                    const int32_t rem = S_kv - (kb_t0 + ks_base * 16 + half * 8);
+                    if (0 >= rem) p0 = 0.0f;
+                    if (1 >= rem) p1 = 0.0f;
+                    if (2 >= rem) p2 = 0.0f;
+                    if (3 >= rem) p3 = 0.0f;
+                }
+            }
+            float p_sum_local = (p0 + p1) + (p2 + p3);
+            i32x2 p_fp8_0;
+            p_fp8_0[0] = pack_4xf32_prob_to_fp8_e4m3(p0, p1, p2, p3);
+
+            float p4 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[4]), s_scale, neg_m_shifted));
+            float p5 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[5]), s_scale, neg_m_shifted));
+            float p6 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[6]), s_scale, neg_m_shifted));
+            float p7 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[7]), s_scale, neg_m_shifted));
+            if constexpr (!Aligned64) {
+                if (!is_full) {
+                    const int32_t rem = S_kv - (kb_t0 + ks_base * 16 + half * 8);
+                    if (4 >= rem) p4 = 0.0f;
+                    if (5 >= rem) p5 = 0.0f;
+                    if (6 >= rem) p6 = 0.0f;
+                    if (7 >= rem) p7 = 0.0f;
+                }
+            }
+            p_sum_local += (p4 + p5) + (p6 + p7);
+            p_fp8_0[1] = pack_4xf32_prob_to_fp8_e4m3(p4, p5, p6, p7);
+            __builtin_amdgcn_sched_barrier(0);
+
+            const uint32_t vt_off0 = vt_row_off + ((static_cast<uint32_t>(ks_base + 0) ^ sw_vt) << 4);
+            #pragma unroll
+            for (int32_t dt = 0; dt < 4; ++dt) {
+                i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off0 + static_cast<uint32_t>(dt * 1024));
+                o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
+                    a_vt, p_fp8_0, o_acc[dt]);
+            }
+
+            float q0 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[0]), s_scale, neg_m_shifted));
+            float q1 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[1]), s_scale, neg_m_shifted));
+            float q2 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[2]), s_scale, neg_m_shifted));
+            float q3 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[3]), s_scale, neg_m_shifted));
+            if constexpr (!Aligned64) {
+                if (!is_full) {
+                    const int32_t rem = S_kv - (kb_t0 + (ks_base + 1) * 16 + half * 8);
+                    if (0 >= rem) q0 = 0.0f;
+                    if (1 >= rem) q1 = 0.0f;
+                    if (2 >= rem) q2 = 0.0f;
+                    if (3 >= rem) q3 = 0.0f;
+                }
+            }
+            p_sum_local += (q0 + q1) + (q2 + q3);
+            i32x2 p_fp8_1;
+            p_fp8_1[0] = pack_4xf32_prob_to_fp8_e4m3(q0, q1, q2, q3);
+
+            #pragma unroll
+            for (int32_t dt = 4; dt < 8; ++dt) {
+                i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off0 + static_cast<uint32_t>(dt * 1024));
+                o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
+                    a_vt, p_fp8_0, o_acc[dt]);
+            }
+
+            float q4 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[4]), s_scale, neg_m_shifted));
+            float q5 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[5]), s_scale, neg_m_shifted));
+            float q6 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[6]), s_scale, neg_m_shifted));
+            float q7 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[7]), s_scale, neg_m_shifted));
+            if constexpr (!Aligned64) {
+                if (!is_full) {
+                    const int32_t rem = S_kv - (kb_t0 + (ks_base + 1) * 16 + half * 8);
+                    if (4 >= rem) q4 = 0.0f;
+                    if (5 >= rem) q5 = 0.0f;
+                    if (6 >= rem) q6 = 0.0f;
+                    if (7 >= rem) q7 = 0.0f;
+                }
+            }
+            p_sum_local += (q4 + q5) + (q6 + q7);
+            p_fp8_1[1] = pack_4xf32_prob_to_fp8_e4m3(q4, q5, q6, q7);
+            l_i += p_sum_local + swap_half_wave32(p_sum_local);
+
+            const uint32_t vt_off1 = vt_row_off + ((static_cast<uint32_t>(ks_base + 1) ^ sw_vt) << 4);
+            __builtin_amdgcn_sched_barrier(0);
+            #pragma unroll
+            for (int32_t dt = 0; dt < 4; ++dt) {
+                i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off1 + static_cast<uint32_t>(dt * 1024));
+                o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
+                    a_vt, p_fp8_1, o_acc[dt]);
+            }
+            __builtin_amdgcn_sched_barrier(0);
+            #pragma unroll
+            for (int32_t dt = 4; dt < 8; ++dt) {
+                i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off1 + static_cast<uint32_t>(dt * 1024));
+                o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
+                    a_vt, p_fp8_1, o_acc[dt]);
+            }
+        };
+
         for (int32_t ei = 0; ei < n_exact; ++ei) {
             const int32_t kb_t0   = kb * 64;
             const bool    is_full = Aligned64 ? true : (kb < full_nk);
             const bool    has_nxt = (ei + 1 < n_exact);
+            const int32_t next_ei = has_nxt ? (ei + 1) : ei;
+            const int32_t next_kb = static_cast<int32_t>(exact_list[next_ei]);
 
-            int32_t next_kb = 0;
-            uint4 pf0{}, pf1{}, pf2{}, pf3{};
-            if (has_nxt) {
-                next_kb = exact_list[ei + 1];
-                const uint4* next_k4 = reinterpret_cast<const uint4*>(
-                    k_head_base + static_cast<size_t>(next_kb) * (64 * kAttnD));
-                pf0 = next_k4[tid];
-                pf1 = next_k4[tid + 128];
-                pf2 = next_k4[tid + 256];
-                pf3 = next_k4[tid + 384];
-            }
+            // Branchless clamped K prefetch overlapped with Pair 0 (32 WMMAs)
+            const uint4* next_k4 = reinterpret_cast<const uint4*>(
+                k_head_base + static_cast<size_t>(next_kb) * (64 * kAttnD));
+            const uint4 pf_k0 = next_k4[tid];
+            const uint4 pf_k1 = next_k4[tid + 128];
+            const uint4 pf_k2 = next_k4[tid + 256];
+            const uint4 pf_k3 = next_k4[tid + 384];
             __builtin_amdgcn_sched_barrier(0);
 
-            #pragma unroll
-            for (int32_t pair = 0; pair < 2; ++pair) {
-                const int32_t ks_base = pair * 2;
-                if constexpr (!Aligned64) {
-                    if (kb_t0 + ks_base * 16 >= S) {
-                        break;
-                    }
-                }
+            run_pair(kb_t0, is_full, 0);
 
-                i32x8 acc0 = {0, 0, 0, 0, 0, 0, 0, 0};
-                i32x8 acc1 = {0, 0, 0, 0, 0, 0, 0, 0};
-                const uint32_t k_base = k_row_off + static_cast<uint32_t>(ks_base * 2048);
-                #pragma unroll
-                for (int32_t ds = 0; ds < 8; ++ds) {
-                    const uint32_t off = k_base + ((static_cast<uint32_t>(ds) ^ sw_k) << 4);
-                    i32x2 a_k0 = lds_load_b64_off(smem_k_u8, off);
-                    i32x2 a_k1 = lds_load_b64_off(smem_k_u8, off + 2048u);
-                    acc0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
-                        true, a_k0, true, q_reg[ds], acc0, false);
-                    acc1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(
-                        true, a_k1, true, q_reg[ds], acc1, false);
-                }
+            // Branchless clamped V^T + k_scale prefetch overlapped with Pair 1 (32 WMMAs)
+            __builtin_amdgcn_sched_barrier(0);
+            const uint4* next_vt4 = reinterpret_cast<const uint4*>(
+                vt_head_base + static_cast<size_t>(next_kb) * (kAttnD * kAttnBc));
+            const uint4 pf_vt0  = next_vt4[tid];
+            const uint4 pf_vt1  = next_vt4[tid + 128];
+            const uint4 pf_vt2  = next_vt4[tid + 256];
+            const uint4 pf_vt3  = next_vt4[tid + 384];
+            const float next_ks = ks_head_base[next_kb];
+            __builtin_amdgcn_sched_barrier(0);
 
-                float m_pair;
-                if (Aligned64 || is_full) {
-                    int32_t m_i32 = acc0[0];
-                    #pragma unroll
-                    for (int32_t r = 1; r < 8; ++r) m_i32 = max(m_i32, acc0[r]);
-                    #pragma unroll
-                    for (int32_t r = 0; r < 8; ++r) m_i32 = max(m_i32, acc1[r]);
-                    const int32_t m_i32_wave = max(m_i32, swap_half_wave32_i32(m_i32));
-                    m_pair = static_cast<float>(m_i32_wave) * s_scale;
-                } else {
-                    const int32_t rem0 = S - (kb_t0 + ks_base * 16 + half * 8);
-                    float m_local = -1e30f;
-                    #pragma unroll
-                    for (int32_t r = 0; r < 8; ++r) {
-                        if (r < rem0) m_local = fmaxf(m_local, static_cast<float>(acc0[r]) * s_scale);
-                        if (r + 16 < rem0) m_local = fmaxf(m_local, static_cast<float>(acc1[r]) * s_scale);
-                    }
-                    m_pair = fmaxf(m_local, swap_half_wave32(m_local));
-                }
+            run_pair(kb_t0, is_full, 2);
 
-                if (!wave32_any(m_pair > m_i + kPvTauLog2)) {
-                    continue;
-                }
-                if (m_pair > m_i) {
-                    const float alpha = __builtin_amdgcn_exp2f(m_i - m_pair);
-                    l_i *= alpha;
-                    #pragma unroll
-                    for (int32_t dt = 0; dt < 8; ++dt) {
-                        o_acc[dt] *= alpha;
-                    }
-                    m_i = m_pair;
-                    neg_m_shifted = 8.0f - fmaxf(m_i, -1e20f);
-                }
-
-                __builtin_amdgcn_sched_barrier(0);
-                float p0 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[0]), s_scale, neg_m_shifted));
-                float p1 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[1]), s_scale, neg_m_shifted));
-                float p2 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[2]), s_scale, neg_m_shifted));
-                float p3 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[3]), s_scale, neg_m_shifted));
-                if constexpr (!Aligned64) {
-                    if (!is_full) {
-                        const int32_t rem = S - (kb_t0 + ks_base * 16 + half * 8);
-                        if (0 >= rem) p0 = 0.0f;
-                        if (1 >= rem) p1 = 0.0f;
-                        if (2 >= rem) p2 = 0.0f;
-                        if (3 >= rem) p3 = 0.0f;
-                    }
-                }
-                float p_sum_local = (p0 + p1) + (p2 + p3);
-                i32x2 p_fp8_0;
-                p_fp8_0[0] = pack_4xf32_prob_to_fp8_e4m3(p0, p1, p2, p3);
-
-                float p4 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[4]), s_scale, neg_m_shifted));
-                float p5 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[5]), s_scale, neg_m_shifted));
-                float p6 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[6]), s_scale, neg_m_shifted));
-                float p7 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc0[7]), s_scale, neg_m_shifted));
-                if constexpr (!Aligned64) {
-                    if (!is_full) {
-                        const int32_t rem = S - (kb_t0 + ks_base * 16 + half * 8);
-                        if (4 >= rem) p4 = 0.0f;
-                        if (5 >= rem) p5 = 0.0f;
-                        if (6 >= rem) p6 = 0.0f;
-                        if (7 >= rem) p7 = 0.0f;
-                    }
-                }
-                p_sum_local += (p4 + p5) + (p6 + p7);
-                p_fp8_0[1] = pack_4xf32_prob_to_fp8_e4m3(p4, p5, p6, p7);
-                __builtin_amdgcn_sched_barrier(0);
-
-                const uint32_t vt_off0 = vt_row_off + ((static_cast<uint32_t>(ks_base + 0) ^ sw_vt) << 4);
-                #pragma unroll
-                for (int32_t dt = 0; dt < 4; ++dt) {
-                    i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off0 + static_cast<uint32_t>(dt * 1024));
-                    o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
-                        a_vt, p_fp8_0, o_acc[dt]);
-                }
-
-                float q0 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[0]), s_scale, neg_m_shifted));
-                float q1 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[1]), s_scale, neg_m_shifted));
-                float q2 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[2]), s_scale, neg_m_shifted));
-                float q3 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[3]), s_scale, neg_m_shifted));
-                if constexpr (!Aligned64) {
-                    if (!is_full) {
-                        const int32_t rem = S - (kb_t0 + (ks_base + 1) * 16 + half * 8);
-                        if (0 >= rem) q0 = 0.0f;
-                        if (1 >= rem) q1 = 0.0f;
-                        if (2 >= rem) q2 = 0.0f;
-                        if (3 >= rem) q3 = 0.0f;
-                    }
-                }
-                p_sum_local += (q0 + q1) + (q2 + q3);
-                i32x2 p_fp8_1;
-                p_fp8_1[0] = pack_4xf32_prob_to_fp8_e4m3(q0, q1, q2, q3);
-
-                #pragma unroll
-                for (int32_t dt = 4; dt < 8; ++dt) {
-                    i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off0 + static_cast<uint32_t>(dt * 1024));
-                    o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
-                        a_vt, p_fp8_0, o_acc[dt]);
-                }
-
-                float q4 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[4]), s_scale, neg_m_shifted));
-                float q5 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[5]), s_scale, neg_m_shifted));
-                float q6 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[6]), s_scale, neg_m_shifted));
-                float q7 = __builtin_amdgcn_exp2f(__builtin_fmaf(static_cast<float>(acc1[7]), s_scale, neg_m_shifted));
-                if constexpr (!Aligned64) {
-                    if (!is_full) {
-                        const int32_t rem = S - (kb_t0 + (ks_base + 1) * 16 + half * 8);
-                        if (4 >= rem) q4 = 0.0f;
-                        if (5 >= rem) q5 = 0.0f;
-                        if (6 >= rem) q6 = 0.0f;
-                        if (7 >= rem) q7 = 0.0f;
-                    }
-                }
-                p_sum_local += (q4 + q5) + (q6 + q7);
-                p_fp8_1[1] = pack_4xf32_prob_to_fp8_e4m3(q4, q5, q6, q7);
-                l_i += p_sum_local + swap_half_wave32(p_sum_local);
-
-                const uint32_t vt_off1 = vt_row_off + ((static_cast<uint32_t>(ks_base + 1) ^ sw_vt) << 4);
-                __builtin_amdgcn_sched_barrier(0);
-                #pragma unroll
-                for (int32_t dt = 0; dt < 4; ++dt) {
-                    i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off1 + static_cast<uint32_t>(dt * 1024));
-                    o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
-                        a_vt, p_fp8_1, o_acc[dt]);
-                }
-                __builtin_amdgcn_sched_barrier(0);
-                #pragma unroll
-                for (int32_t dt = 4; dt < 8; ++dt) {
-                    i32x2 a_vt = lds_load_b64_off(smem_vt_u8, vt_off1 + static_cast<uint32_t>(dt * 1024));
-                    o_acc[dt] = __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(
-                        a_vt, p_fp8_1, o_acc[dt]);
-                }
-            }
-
+            __builtin_amdgcn_sched_barrier(0);
             if (has_nxt) {
-                const uint4* next_vt4 = reinterpret_cast<const uint4*>(
-                    vt_head_base + static_cast<size_t>(next_kb) * (kAttnD * kAttnBc));
-                float next_ks = ks_head_base[next_kb];
-                uint4 vt0 = next_vt4[tid];
-                uint4 vt1 = next_vt4[tid + 128];
-                uint4 vt2 = next_vt4[tid + 256];
-                uint4 vt3 = next_vt4[tid + 384];
                 lds_barrier_gfx12();
-                store_k_lds(smem_k,  tid >> 3,        tid & 7, pf0);
-                store_k_lds(smem_k, (tid + 128) >> 3, tid & 7, pf1);
-                store_k_lds(smem_k, (tid + 256) >> 3, tid & 7, pf2);
-                store_k_lds(smem_k, (tid + 384) >> 3, tid & 7, pf3);
-                store_vt_lds(smem_vt,  tid >> 2,        tid & 3, vt0);
-                store_vt_lds(smem_vt, (tid + 128) >> 2, tid & 3, vt1);
-                store_vt_lds(smem_vt, (tid + 256) >> 2, tid & 3, vt2);
-                store_vt_lds(smem_vt, (tid + 384) >> 2, tid & 3, vt3);
+                store_k_lds(smem_k,  tid >> 3,        tid & 7, pf_k0);
+                store_k_lds(smem_k, (tid + 128) >> 3, tid & 7, pf_k1);
+                store_k_lds(smem_k, (tid + 256) >> 3, tid & 7, pf_k2);
+                store_k_lds(smem_k, (tid + 384) >> 3, tid & 7, pf_k3);
+                store_vt_lds(smem_vt,  tid >> 2,        tid & 3, pf_vt0);
+                store_vt_lds(smem_vt, (tid + 128) >> 2, tid & 3, pf_vt1);
+                store_vt_lds(smem_vt, (tid + 256) >> 2, tid & 3, pf_vt2);
+                store_vt_lds(smem_vt, (tid + 384) >> 2, tid & 3, pf_vt3);
                 s_scale = q_row_scale_log2e * next_ks;
                 kb = next_kb;
                 lds_barrier_gfx12();
@@ -771,7 +786,7 @@ void attn_spark_wmma_kernel(
     }
 
     // Epilogue: merge pooled tail (m_tail, l_tail, o_tail) into online softmax and write BF16
-    if (q_global >= q_row_start && q_global < S) {
+    if (q_global >= q_row_start && q_global < S_q) {
         const float* vs_ptr = v_scale + static_cast<size_t>(h) * kAttnD;
         __hip_bfloat16* out_row = out_bf16 +
             (static_cast<size_t>(q_global) * H + h) * kAttnD;
@@ -826,31 +841,34 @@ void attn_spark_wmma_kernel(
 
 void launch_attn_spark_proxy(
     const AttnWorkspacePtrs& ws,
-    int32_t S, int32_t H, float scale,
+    int32_t S_q, int32_t S_kv, int32_t H, float scale,
     hipStream_t stream,
     int32_t q_row_start) {
-    const int32_t nq = (S + kAttnBr - 1) / kAttnBr;
-    const int32_t nk = nq;
-    const int32_t qb_start = q_row_start / kAttnBr;
+    if (S_q <= 0 || S_kv <= 0 || H <= 0) return;
+    const int32_t nq = (S_q + kAttnBr - 1) / kAttnBr;
+    const int32_t nk = (S_kv + kAttnBc - 1) / kAttnBc;
+    const int32_t qb_start = ((q_row_start > 0) ? q_row_start : 0) / kAttnBr;
     const int32_t nq_act = nq - qb_start;
-    if (nq_act <= 0) return;
+    if (nq_act <= 0 || nk <= 0) return;
     dim3 score_grid(
         static_cast<uint32_t>((nq_act + 63) / 64),
         static_cast<uint32_t>((nk + 63) / 64),
         static_cast<uint32_t>(H));
-    spark_proxy_scores_f32_kernel<<<score_grid, 256, 0, stream>>>(
+    spark_proxy_scores_u16_kernel<<<score_grid, 256, 0, stream>>>(
         ws.q_blk_mean, ws.k_blk_mean, ws.spark_scores,
         nq, nk, scale * kLog2E, qb_start);
 }
 
 void launch_attn_spark_select(
     const AttnWorkspacePtrs& ws,
-    int32_t S, int32_t H, float topk_ratio,
+    int32_t S_q, int32_t S_kv, int32_t H, float topk_ratio,
     int32_t sink_kv0, int32_t sink_kv1,
     bool include_tail, hipStream_t stream,
-    int32_t q_row_start) {
-    const int32_t nq = (S + kAttnBr - 1) / kAttnBr;
-    const int32_t nk = nq;
+    int32_t q_row_start,
+    int32_t qb_diag_offset) {
+    if (S_q <= 0 || S_kv <= 0 || H <= 0) return;
+    const int32_t nq = (S_q + kAttnBr - 1) / kAttnBr;
+    const int32_t nk = (S_kv + kAttnBc - 1) / kAttnBc;
     if (nk <= 0 || nk > kMaxSparkBlocks) return;
     const int32_t qb_start = ((q_row_start > 0) ? q_row_start : 0) / kAttnBr;
     const int32_t nq_act = nq - qb_start;
@@ -864,33 +882,33 @@ void launch_attn_spark_select(
         ws.spark_scores, ws.v_blk_sum,
         ws.spark_exact_idx, ws.spark_exact_cnt,
         ws.spark_tail_ml, ws.spark_tail_o,
-        S, nq, nk, safe_ratio, sink_kv0, sink_kv1, include_tail, qb_start);
+        S_kv, nq, nk, safe_ratio, sink_kv0, sink_kv1, include_tail, qb_start, qb_diag_offset);
 }
 
 void launch_attn_spark_wmma_main(
     const AttnWorkspacePtrs& ws,
     __hip_bfloat16* out_bf16,
-    int32_t S, int32_t H, float scale,
+    int32_t S_q, int32_t S_kv, int32_t H, float scale,
     bool include_tail, hipStream_t stream,
     int32_t q_row_start) {
     const int32_t q_start = (q_row_start > 0) ? q_row_start : 0;
-    if (q_start >= S) return;
-    const int32_t nq = (S + kAttnBr - 1) / kAttnBr;
-    const int32_t nk = nq;
+    if (q_start >= S_q || S_kv <= 0 || H <= 0) return;
+    const int32_t nq = (S_q + kAttnBr - 1) / kAttnBr;
+    const int32_t nk = (S_kv + kAttnBc - 1) / kAttnBc;
     const int32_t qb_start = q_start / kAttnBr;
     const int32_t nq_act = nq - qb_start;
-    if (nq_act <= 0) return;
+    if (nq_act <= 0 || nk <= 0) return;
     dim3 sel_grid(static_cast<uint32_t>(nq_act), static_cast<uint32_t>(H), 1);
-    if ((S & 63) == 0) {
+    if ((S_kv & 63) == 0) {
         attn_spark_wmma_kernel<true><<<sel_grid, 128, 0, stream>>>(
             ws.q_i8, ws.q_scale, ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.v_scale,
             ws.spark_exact_idx, ws.spark_exact_cnt, ws.spark_tail_ml, ws.spark_tail_o,
-            out_bf16, S, H, nq, nk, scale, include_tail, q_start);
+            out_bf16, S_q, S_kv, H, nq, nk, scale, include_tail, q_start);
     } else {
         attn_spark_wmma_kernel<false><<<sel_grid, 128, 0, stream>>>(
             ws.q_i8, ws.q_scale, ws.k_i8, ws.k_scale, ws.v_t_fp8, ws.v_scale,
             ws.spark_exact_idx, ws.spark_exact_cnt, ws.spark_tail_ml, ws.spark_tail_o,
-            out_bf16, S, H, nq, nk, scale, include_tail, q_start);
+            out_bf16, S_q, S_kv, H, nq, nk, scale, include_tail, q_start);
     }
 }
 
@@ -926,9 +944,51 @@ void launch_attn_spark_wmma(
     auto ws = attn_detail::bind_attn_workspace(workspace, S, H, D, true);
 
     attn_detail::launch_attn_preprocess(qkv, ws, S, H, D, true, stream, q_prep_start);
-    attn_detail::launch_attn_spark_proxy(ws, S, H, scale, stream, q_prep_start);
-    attn_detail::launch_attn_spark_select(ws, S, H, topk_ratio, sink_kv0, sink_kv1, include_tail, stream, q_prep_start);
-    attn_detail::launch_attn_spark_wmma_main(ws, out_bf16, S, H, scale, include_tail, stream, q_start);
+    attn_detail::launch_attn_spark_proxy(ws, S, S, H, scale, stream, q_prep_start);
+    attn_detail::launch_attn_spark_select(
+        ws, S, S, H, topk_ratio, sink_kv0, sink_kv1, include_tail, stream, q_prep_start, 0);
+    attn_detail::launch_attn_spark_wmma_main(ws, out_bf16, S, S, H, scale, include_tail, stream, q_start);
+}
+
+void launch_attn_spark_wmma_qchunk(
+    const __hip_bfloat16* q_bf16,
+    int64_t q_row_stride_elems,
+    const void* kv_workspace,
+    void* q_workspace,
+    __hip_bfloat16* out_chunk_bf16,
+    int32_t S_q, int32_t S_kv, int32_t H, int32_t D,
+    float scale, float topk_ratio,
+    int32_t sink_kv0, int32_t sink_kv1,
+    bool include_tail, int32_t qb_diag_offset,
+    hipStream_t stream) {
+    if (S_q <= 0 || S_kv <= 0 || H <= 0 || D != attn_detail::kAttnD) return;
+    if (!q_bf16 || !kv_workspace || !q_workspace || !out_chunk_bf16) return;
+    if (q_row_stride_elems < static_cast<int64_t>(H) * D || (q_row_stride_elems & 3) != 0) return;
+    if (((reinterpret_cast<uintptr_t>(kv_workspace) |
+          reinterpret_cast<uintptr_t>(q_workspace) |
+          reinterpret_cast<uintptr_t>(out_chunk_bf16)) & 15ULL) != 0ULL ||
+        (reinterpret_cast<uintptr_t>(q_bf16) & 7ULL) != 0ULL) {
+        return;
+    }
+    const int32_t nk = (S_kv + attn_detail::kAttnBc - 1) / attn_detail::kAttnBc;
+    if (nk > attn_detail::kMaxSparkBlocks) {
+        launch_attn_dense_wmma_qchunk(
+            q_bf16, q_row_stride_elems, kv_workspace, q_workspace, out_chunk_bf16,
+            S_q, S_kv, H, D, scale, stream);
+        return;
+    }
+    auto kv_ws = attn_detail::bind_attn_kv_workspace(
+        const_cast<void*>(kv_workspace), S_kv, H, D, true);
+    auto ws = attn_detail::bind_attn_q_chunk_workspace(
+        q_workspace, kv_ws, S_q, S_kv, H, D, true);
+
+    attn_detail::launch_attn_preprocess_q_only(
+        q_bf16, q_row_stride_elems, ws, S_q, H, true, stream);
+    attn_detail::launch_attn_spark_proxy(ws, S_q, S_kv, H, scale, stream, 0);
+    attn_detail::launch_attn_spark_select(
+        ws, S_q, S_kv, H, topk_ratio, sink_kv0, sink_kv1, include_tail, stream, 0, qb_diag_offset);
+    attn_detail::launch_attn_spark_wmma_main(
+        ws, out_chunk_bf16, S_q, S_kv, H, scale, include_tail, stream, 0);
 }
 
 } // namespace r9700::kernels

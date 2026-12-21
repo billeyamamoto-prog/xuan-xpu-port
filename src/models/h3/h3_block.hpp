@@ -29,7 +29,8 @@ struct H3AdaLNPacketLayout {
 struct H3BlockWorkspace {
     int32_t max_s = 0;
     int32_t max_m = 0;
-    int32_t mlp_chunk_tokens = 8192;
+    int32_t mlp_chunk_tokens = 0;
+    bool    chunked_attn = false;
 
     int8_t*         t_q_i8         = nullptr; // [max_m, adaln_in_dim]
     float*          t_scale_f32    = nullptr; // [max_m]
@@ -83,7 +84,26 @@ void launch_unpack_kv_prefix_bf16(
 
 class H3DiTBlock {
 public:
+    static constexpr int32_t kLongSeqAttnThreshold = 96000;
+    static constexpr int32_t kLongSeqAttnChunkRows = 16384;
+
     H3DiTBlock() = default;
+
+    static int32_t resolve_mlp_chunk_tokens(int32_t max_s, int32_t mlp_chunk_tokens) noexcept;
+
+    static size_t workspace_bytes(
+        const H3Config& cfg,
+        int32_t max_s,
+        int32_t max_m,
+        int32_t mlp_chunk_tokens = 0,
+        bool alloc_adaln_ws = true,
+        int32_t n_modalities = 3);
+
+    size_t workspace_bytes(
+        int32_t max_s,
+        int32_t max_m,
+        int32_t mlp_chunk_tokens = 0,
+        bool alloc_adaln_ws = true) const;
 
     static H3AdaLNPacketLayout compute_adaln_packet_layout(const H3Config& cfg);
 
@@ -127,7 +147,7 @@ public:
         int32_t max_m,
         H3BlockWorkspace& out_ws,
         std::string* err = nullptr,
-        int32_t mlp_chunk_tokens = 8192) const {
+        int32_t mlp_chunk_tokens = 0) const {
         return allocate_workspace(act_arena, max_s, max_m, out_ws, err, mlp_chunk_tokens, true);
     }
 
@@ -139,6 +159,17 @@ public:
         std::string* err,
         int32_t mlp_chunk_tokens,
         bool alloc_adaln_ws) const;
+
+    bool init_workspace(
+        StaticArena& act_arena,
+        int32_t max_s,
+        int32_t max_m,
+        H3BlockWorkspace& out_ws,
+        std::string* err = nullptr,
+        int32_t mlp_chunk_tokens = 0,
+        bool alloc_adaln_ws = true) const {
+        return allocate_workspace(act_arena, max_s, max_m, out_ws, err, mlp_chunk_tokens, alloc_adaln_ws);
+    }
 
     // Async H2D prefetch of a packed pinned AdaLN host buffer into device slot (0 or 1).
     bool prefetch_adaln_async(
@@ -226,6 +257,21 @@ public:
         hipStream_t compute_stream) const;
 
 private:
+    bool forward_body_chunked(
+        __hip_bfloat16* x_inout_bf16,
+        const ModSegment* segments_dev,
+        int32_t n_segments,
+        const float* cos_f32,
+        const float* sin_f32,
+        int32_t S,
+        const H3BlockWorkspace& ws,
+        bool use_spark,
+        float spark_topk,
+        hipStream_t compute_stream,
+        int32_t q_row_start,
+        int32_t spark_sink_kv0,
+        int32_t spark_sink_kv1) const;
+
     H3Config cfg_{};
     int layer_idx_ = 0;
     int32_t n_modalities_ = 3;

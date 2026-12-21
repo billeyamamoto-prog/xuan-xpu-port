@@ -200,6 +200,8 @@ bool H3NonBlockModules::allocate_workspace(
 
     const int32_t inner = dims_.num_heads * dims_.head_dim;
     const int32_t max_patch_tok = std::max(max_video_tokens, max_audio_tokens);
+    const int32_t proj_chunk = std::max<int32_t>(1, std::min<int32_t>(max_patch_tok, kMaxProjChunkTokens));
+    out_ws.max_proj_chunk = proj_chunk;
 
     out_ws.te_sinusoid_f32 = static_cast<float*>(act_arena.alloc(static_cast<size_t>(max_m) * dims_.time_freq_dim * sizeof(float), 256));
     out_ws.te_hidden_f32   = static_cast<float*>(act_arena.alloc(static_cast<size_t>(max_m) * dims_.time_hidden_dim * sizeof(float), 256));
@@ -216,7 +218,7 @@ bool H3NonBlockModules::allocate_workspace(
         static_cast<size_t>(max_video_tokens) * dims_.video_patch_dim,
         static_cast<size_t>(max_audio_tokens) * std::max(1, dims_.audio_patch_dim));
     out_ws.patch_buf_f32    = static_cast<float*>(act_arena.alloc(patch_elems * sizeof(float), 256));
-    out_ws.proj_f32         = static_cast<float*>(act_arena.alloc(static_cast<size_t>(max_patch_tok) * dims_.hidden_size * sizeof(float), 256));
+    out_ws.proj_f32         = static_cast<float*>(act_arena.alloc(static_cast<size_t>(proj_chunk) * dims_.hidden_size * sizeof(float), 256));
     out_ws.final_tsilu_bf16 = static_cast<__hip_bfloat16*>(act_arena.alloc(static_cast<size_t>(max_m) * dims_.time_embed_dim * sizeof(__hip_bfloat16), 256));
     out_ws.final_adaln_bf16 = static_cast<__hip_bfloat16*>(act_arena.alloc(static_cast<size_t>(max_m) * dims_.final_modalities * 2 * dims_.hidden_size * sizeof(__hip_bfloat16), 256));
 
@@ -363,18 +365,34 @@ bool H3NonBlockModules::forward_video_patch_embed(
     }
 
     float* patches_buf = out_patches_f32_opt ? out_patches_f32_opt : ws.patch_buf_f32;
-    float* proj_buf    = out_proj_f32_opt    ? out_proj_f32_opt    : ws.proj_f32;
 
     launch_patchify_video_f32(
         video_ncthw_f32, patches_buf,
         dims_.video_channels, T, H, W, H_pad, W_pad, pt, ph, pw, stream);
 
-    if (!blas.linear_f32(
-            patches_buf, video_patch_w_, video_patch_b_, proj_buf,
-            n_tok, dims_.hidden_size, dims_.video_patch_dim, stream, err)) {
-        return false;
+    if (out_proj_f32_opt) {
+        if (!blas.linear_f32(
+                patches_buf, video_patch_w_, video_patch_b_, out_proj_f32_opt,
+                n_tok, dims_.hidden_size, dims_.video_patch_dim, stream, err)) {
+            return false;
+        }
+        launch_f32_to_bf16(out_proj_f32_opt, out_tokens_bf16, static_cast<int64_t>(n_tok) * dims_.hidden_size, stream);
+    } else {
+        const int32_t chunk = (ws.max_proj_chunk > 0) ? ws.max_proj_chunk : n_tok;
+        for (int32_t r0 = 0; r0 < n_tok; r0 += chunk) {
+            const int32_t c_len = std::min(chunk, n_tok - r0);
+            if (!blas.linear_f32(
+                    patches_buf + static_cast<int64_t>(r0) * dims_.video_patch_dim,
+                    video_patch_w_, video_patch_b_, ws.proj_f32,
+                    c_len, dims_.hidden_size, dims_.video_patch_dim, stream, err)) {
+                return false;
+            }
+            launch_f32_to_bf16(
+                ws.proj_f32,
+                out_tokens_bf16 + static_cast<int64_t>(r0) * dims_.hidden_size,
+                static_cast<int64_t>(c_len) * dims_.hidden_size, stream);
+        }
     }
-    launch_f32_to_bf16(proj_buf, out_tokens_bf16, static_cast<int64_t>(n_tok) * dims_.hidden_size, stream);
     return true;
 }
 
@@ -400,15 +418,31 @@ bool H3NonBlockModules::forward_audio_patch_embed(
     }
 
     float* packed_buf = out_packed_f32_opt ? out_packed_f32_opt : ws.patch_buf_f32;
-    float* proj_buf   = out_proj_f32_opt   ? out_proj_f32_opt   : ws.proj_f32;
 
     launch_pack_audio_f32(audio_f32, packed_buf, dims_.audio_patch_dim, dims_.audio_channels, Ta, stream);
-    if (!blas.linear_f32(
-            packed_buf, audio_patch_w_, audio_patch_b_, proj_buf,
-            n_tok, dims_.hidden_size, dims_.audio_patch_dim, stream, err)) {
-        return false;
+    if (out_proj_f32_opt) {
+        if (!blas.linear_f32(
+                packed_buf, audio_patch_w_, audio_patch_b_, out_proj_f32_opt,
+                n_tok, dims_.hidden_size, dims_.audio_patch_dim, stream, err)) {
+            return false;
+        }
+        launch_f32_to_bf16(out_proj_f32_opt, out_tokens_bf16, static_cast<int64_t>(n_tok) * dims_.hidden_size, stream);
+    } else {
+        const int32_t chunk = (ws.max_proj_chunk > 0) ? ws.max_proj_chunk : n_tok;
+        for (int32_t r0 = 0; r0 < n_tok; r0 += chunk) {
+            const int32_t c_len = std::min(chunk, n_tok - r0);
+            if (!blas.linear_f32(
+                    packed_buf + static_cast<int64_t>(r0) * dims_.audio_patch_dim,
+                    audio_patch_w_, audio_patch_b_, ws.proj_f32,
+                    c_len, dims_.hidden_size, dims_.audio_patch_dim, stream, err)) {
+                return false;
+            }
+            launch_f32_to_bf16(
+                ws.proj_f32,
+                out_tokens_bf16 + static_cast<int64_t>(r0) * dims_.hidden_size,
+                static_cast<int64_t>(c_len) * dims_.hidden_size, stream);
+        }
     }
-    launch_f32_to_bf16(proj_buf, out_tokens_bf16, static_cast<int64_t>(n_tok) * dims_.hidden_size, stream);
     return true;
 }
 
@@ -466,24 +500,29 @@ bool H3NonBlockModules::forward_final_layer(
         return false;
     }
 
-    // 2. Video segment modulate -> FP32 -> video_out (FP32)
+    // 2. Video segment modulate -> FP32 -> video_out (FP32, chunked to cap proj_f32 VRAM)
     const int32_t v_len = video_seg.stop - video_seg.start;
     if (v_len > 0 && out_video_rows_f32) {
         if (v_len > std::max(ws.max_video_tokens, ws.max_audio_tokens)) {
             if (err) *err = "video_seg length exceeds workspace max_video_tokens";
             return false;
         }
-        launch_final_modulate_to_f32(
-            x_bf16, final_norm_w_, ws.final_adaln_bf16, ws.proj_f32,
-            video_seg.start, v_len, video_seg.mod_row, hidden, dims_.final_norm_eps, stream);
-        if (!blas.linear_f32(
-                ws.proj_f32, final_video_w_, final_video_b_, out_video_rows_f32,
-                v_len, dims_.video_patch_dim, hidden, stream, err)) {
-            return false;
+        const int32_t chunk = (ws.max_proj_chunk > 0) ? ws.max_proj_chunk : v_len;
+        for (int32_t r0 = 0; r0 < v_len; r0 += chunk) {
+            const int32_t c_len = std::min(chunk, v_len - r0);
+            launch_final_modulate_to_f32(
+                x_bf16, final_norm_w_, ws.final_adaln_bf16, ws.proj_f32,
+                video_seg.start + r0, c_len, video_seg.mod_row, hidden, dims_.final_norm_eps, stream);
+            if (!blas.linear_f32(
+                    ws.proj_f32, final_video_w_, final_video_b_,
+                    out_video_rows_f32 + static_cast<int64_t>(r0) * dims_.video_patch_dim,
+                    c_len, dims_.video_patch_dim, hidden, stream, err)) {
+                return false;
+            }
         }
     }
 
-    // 3. Optional Audio segment modulate -> FP32 -> audio_out (FP32)
+    // 3. Optional Audio segment modulate -> FP32 -> audio_out (FP32, chunked to cap proj_f32 VRAM)
     if (audio_seg_opt && out_audio_rows_f32_opt && final_audio_w_) {
         const int32_t a_len = audio_seg_opt->stop - audio_seg_opt->start;
         if (a_len > std::max(ws.max_video_tokens, ws.max_audio_tokens)) {
@@ -491,13 +530,18 @@ bool H3NonBlockModules::forward_final_layer(
             return false;
         }
         if (a_len > 0) {
-            launch_final_modulate_to_f32(
-                x_bf16, final_norm_w_, ws.final_adaln_bf16, ws.proj_f32,
-                audio_seg_opt->start, a_len, audio_seg_opt->mod_row, hidden, dims_.final_norm_eps, stream);
-            if (!blas.linear_f32(
-                    ws.proj_f32, final_audio_w_, final_audio_b_, out_audio_rows_f32_opt,
-                    a_len, dims_.audio_patch_dim, hidden, stream, err)) {
-                return false;
+            const int32_t chunk = (ws.max_proj_chunk > 0) ? ws.max_proj_chunk : a_len;
+            for (int32_t r0 = 0; r0 < a_len; r0 += chunk) {
+                const int32_t c_len = std::min(chunk, a_len - r0);
+                launch_final_modulate_to_f32(
+                    x_bf16, final_norm_w_, ws.final_adaln_bf16, ws.proj_f32,
+                    audio_seg_opt->start + r0, c_len, audio_seg_opt->mod_row, hidden, dims_.final_norm_eps, stream);
+                if (!blas.linear_f32(
+                        ws.proj_f32, final_audio_w_, final_audio_b_,
+                        out_audio_rows_f32_opt + static_cast<int64_t>(r0) * dims_.audio_patch_dim,
+                        c_len, dims_.audio_patch_dim, hidden, stream, err)) {
+                    return false;
+                }
             }
         }
     }

@@ -458,7 +458,12 @@ bool build_h3_twopass_plan(const H3FullModeSpec& bs, const H3ValidatedModePlan& 
     out.stage2_schedule = calc_sched(out.stage2_sigmas_v, tp.stage2_shift_v, tp.stage2_shift_a, tp.stage2_lock_audio, !s1.keyframes.empty() || !s1.ref_blocks.empty(), true);
     out.stage2_sigmas_a = out.stage2_schedule.sigmas_a;
     out.handoff_cfg = {tp.stage2_seed_override, tp.stage2_seed_offset, tp.stage2_steps, tp.stage2_denoise, tp.stage2_shift_v, tp.stage2_shift_a, tp.stage2_dense_steps, tp.stage2_spark_topk, tp.stage2_lock_audio, std::to_string(std::min(w2, h2)) + "p", true, bs.layout_cfg};
-    double b2_act = 1024.0 + double(s1.temporal.video_latent_t) * (h2 / 32) * (w2 / 32) * 0.08;
+    const double s2_tokens = double(s1.temporal.video_latent_t) * (h2 / 32) * (w2 / 32);
+    // Long sequences (>96k tokens) use Q-chunked attention (16384-row chunks) + chunked MLP,
+    // bounding activation workspace growth to ~0.026 MiB/token instead of unchunked 0.08 MiB/token.
+    const double b2_act = (s2_tokens > 96000.0)
+        ? (1800.0 + s2_tokens * 0.026)
+        : (1024.0 + s2_tokens * 0.08);
     out.vram_stages = {
         {H3PipelineStageId::StageA_EncodeCond, "StageA_EncodeCond", {"qwen3_vl", "vae_enc"}, {"qwen3_vl", "vae_enc"}, {"qwen3_vl", "vae_enc"}, 9200.0, 2200.0, 11400.0},
         {H3PipelineStageId::StageB1_Pass1DiT, "StageB1_Pass1DiT", {"h3_dit_int8"}, {"h3_dit_int8"}, {"h3_dit_int8"}, 20500.0, 2400.0, 22900.0},

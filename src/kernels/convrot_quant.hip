@@ -75,10 +75,18 @@ __device__ __forceinline__ float wave32_max(float v) {
     return v;
 }
 
+__device__ __forceinline__ void lds_barrier_gfx12() {
+#if defined(__gfx1201__) || defined(__gfx1200__)
+    asm volatile("s_wait_dscnt 0x0\n\ts_barrier_signal -1\n\ts_barrier_wait -1" ::: "memory");
+#else
+    __syncthreads();
+#endif
+}
+
 __device__ __forceinline__ float block256_sum(float v, float* s_red, int32_t wave_id, int32_t lane) {
     v = wave32_sum(v);
     if (lane == 0) s_red[wave_id] = v;
-    __syncthreads();
+    lds_barrier_gfx12();
     float wv = (lane < 8) ? s_red[lane] : 0.0f;
     wv += lane_xor1(wv);
     wv += lane_xor2(wv);
@@ -89,7 +97,7 @@ __device__ __forceinline__ float block256_sum(float v, float* s_red, int32_t wav
 __device__ __forceinline__ float block256_max(float v, float* s_red, int32_t wave_id, int32_t lane) {
     v = wave32_max(v);
     if (lane == 0) s_red[wave_id] = v;
-    __syncthreads();
+    lds_barrier_gfx12();
     float wv = (lane < 8) ? s_red[lane] : 0.0f;
     wv = fmaxf(wv, lane_xor1(wv));
     wv = fmaxf(wv, lane_xor2(wv));
@@ -188,14 +196,14 @@ __device__ __forceinline__ void store_q_vec8(
     bool tiled_a,
     const I8x8& pack)
 {
-    if (tiled_a && (K % kTileK == 0)) {
-        const int32_t m_blk = row / kTileM;
-        const int32_t m_in  = row % kTileM;
-        const int32_t k_blk = col / kTileK;
-        const int32_t k_in  = col % kTileK;
-        const int32_t num_k_tiles = K / kTileK;
-        const int64_t tile_base = (static_cast<int64_t>(m_blk) * num_k_tiles + k_blk) * (kTileM * kTileK);
-        *reinterpret_cast<I8x8*>(out_q_i8 + tile_base + m_in * kTileK + k_in) = pack;
+    if (tiled_a && ((K & (kTileK - 1)) == 0)) {
+        const int32_t m_blk = row >> 7;
+        const int32_t m_in  = row & 127;
+        const int32_t k_blk = col >> 6;
+        const int32_t k_in  = col & 63;
+        const int32_t num_k_tiles = K >> 6;
+        const int64_t tile_base = (static_cast<int64_t>(m_blk) * num_k_tiles + k_blk) << 13;
+        *reinterpret_cast<I8x8*>(out_q_i8 + tile_base + (m_in << 6) + k_in) = pack;
     } else {
         *reinterpret_cast<I8x8*>(out_q_i8 + static_cast<int64_t>(row) * K + col) = pack;
     }
@@ -511,7 +519,8 @@ void dispatch_convrot(
                      M, K, group_size);
         return;
     }
-    const int32_t grid_rows = tiled_a ? (((M + kTileM - 1) / kTileM) * kTileM) : M;
+    const bool use_tiled_a = tiled_a && ((K & (kTileK - 1)) == 0);
+    const int32_t grid_rows = use_tiled_a ? ((M + kTileM - 1) & ~(kTileM - 1)) : M;
     const dim3 grid(static_cast<uint32_t>(grid_rows));
     const dim3 block(256);
 

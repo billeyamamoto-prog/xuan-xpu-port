@@ -45,7 +45,6 @@ endif()
 set(R9700_HIP_FLAGS
     --offload-arch=gfx1201
     -O3
-    -ffp-contract=off
     -mno-wavefrontsize64
     -std=c++20
     -Wall
@@ -60,6 +59,13 @@ if(R9700_ENABLE_LTO)
     list(APPEND R9700_CXX_LTO_LINK_FLAGS -flto -fuse-ld=lld)
 endif()
 
+# Scope -ffp-contract=off strictly to specific parity reference TUs
+set_source_files_properties(
+    src/models/h3/h3_modules.hip
+    src/codecs/qwen3vl/qwen3vl_cpu_ref.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off"
+)
+
 # Runtime base library (CPU + HIP runtime API, model-agnostic)
 add_library(r9700_runtime STATIC
     src/runtime/safetensors.cpp
@@ -73,7 +79,7 @@ target_include_directories(r9700_runtime PUBLIC
     "${ROCM_PATH}/include"
 )
 target_compile_options(r9700_runtime PRIVATE
-    -O3 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
+    -O3 -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
     ${R9700_CXX_LTO_COMPILE_FLAGS}
 )
 target_link_libraries(r9700_runtime PUBLIC ${R9700_AMDHIP64_LIB})
@@ -104,7 +110,7 @@ target_include_directories(r9700_tier1_parity PUBLIC
     "${ROCM_PATH}/include"
 )
 target_compile_options(r9700_tier1_parity PRIVATE
-    -O3 -ffp-contract=off -pthread -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__=1
+    -O3 -pthread -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__=1
     ${R9700_CXX_LTO_COMPILE_FLAGS}
 )
 target_link_options(r9700_tier1_parity PUBLIC -pthread ${R9700_CXX_LTO_LINK_FLAGS})
@@ -114,6 +120,10 @@ target_link_libraries(r9700_tier1_parity PUBLIC r9700_runtime)
 # and emit an unbundled gfx1201 .co for llvm-objdump auditing.
 function(r9700_compile_hip_obj OUT_OBJ_VAR SRC_REL)
     set(SRC_ABS "${CMAKE_CURRENT_SOURCE_DIR}/${SRC_REL}")
+    get_source_file_property(_SRC_COMPILE_OPTS "${SRC_ABS}" COMPILE_OPTIONS)
+    if(NOT _SRC_COMPILE_OPTS)
+        set(_SRC_COMPILE_OPTS "")
+    endif()
     string(REPLACE "/" "_" FLAT_NAME "${SRC_REL}")
     set(OBJ_OUT "${CMAKE_CURRENT_BINARY_DIR}/hip_objs/${FLAT_NAME}.o")
     set(CO_OUT  "${CMAKE_CURRENT_BINARY_DIR}/hip_objs/${FLAT_NAME}.co")
@@ -122,13 +132,13 @@ function(r9700_compile_hip_obj OUT_OBJ_VAR SRC_REL)
 
     add_custom_command(
         OUTPUT "${OBJ_OUT}" "${CO_OUT}"
-        COMMAND "${HIPCC_EXECUTABLE}" ${R9700_HIP_FLAGS}
+        COMMAND "${HIPCC_EXECUTABLE}" ${R9700_HIP_FLAGS} ${_SRC_COMPILE_OPTS}
                 "-I${CMAKE_CURRENT_SOURCE_DIR}/include"
                 "-I${CMAKE_CURRENT_SOURCE_DIR}/src"
                 "-I${ROCM_PATH}/include"
                 -MD -MF "${OBJ_OUT}.d"
                 -c "${SRC_ABS}" -o "${OBJ_OUT}"
-        COMMAND "${HIPCC_EXECUTABLE}" ${R9700_HIP_FLAGS}
+        COMMAND "${HIPCC_EXECUTABLE}" ${R9700_HIP_FLAGS} ${_SRC_COMPILE_OPTS}
                 --cuda-device-only --no-gpu-bundle-output
                 "-I${CMAKE_CURRENT_SOURCE_DIR}/include"
                 "-I${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -179,7 +189,7 @@ function(r9700_add_hip_executable TARGET_NAME)
         "${ROCM_PATH}/include"
     )
     target_compile_options(${TARGET_NAME} PRIVATE
-        -O3 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
+        -O3 -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
         ${R9700_CXX_LTO_COMPILE_FLAGS}
     )
     target_link_options(${TARGET_NAME} PRIVATE ${R9700_CXX_LTO_LINK_FLAGS})
@@ -190,7 +200,7 @@ endfunction()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cpu.cpp")
     add_executable(test_runtime_cpu tests/test_runtime_cpu.cpp)
     target_compile_options(test_runtime_cpu PRIVATE
-        -O3 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
+        -O3 -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
         ${R9700_CXX_LTO_COMPILE_FLAGS}
     )
     target_link_options(test_runtime_cpu PRIVATE ${R9700_CXX_LTO_LINK_FLAGS})
@@ -284,7 +294,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sampler_cpu.cpp")
         "${ROCM_PATH}/include"
     )
     target_compile_options(test_sampler_cpu PRIVATE
-        -O3 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
+        -O3 -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
         ${R9700_CXX_LTO_COMPILE_FLAGS}
     )
     target_link_options(test_sampler_cpu PRIVATE ${R9700_CXX_LTO_LINK_FLAGS})
@@ -354,7 +364,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio_vae_cpu.cpp")
         "${ROCM_PATH}/include"
     )
     target_compile_options(test_audio_vae_cpu PRIVATE
-        -O3 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
+        -O3 -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
         ${R9700_CXX_LTO_COMPILE_FLAGS}
     )
     target_link_options(test_audio_vae_cpu PRIVATE ${R9700_CXX_LTO_LINK_FLAGS})
@@ -380,7 +390,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_video_codecs_cpu.cpp")
         "${ROCM_PATH}/include"
     )
     target_compile_options(test_video_codecs_cpu PRIVATE
-        -O3 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
+        -O3 -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__
         ${R9700_CXX_LTO_COMPILE_FLAGS}
     )
     target_link_options(test_video_codecs_cpu PRIVATE ${R9700_CXX_LTO_LINK_FLAGS})
@@ -457,7 +467,7 @@ function(r9700_add_cpu_exe TARGET_NAME)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         "${ROCM_PATH}/include")
     target_compile_options(${TARGET_NAME} PRIVATE
-        -O2 -ffp-contract=off -pthread -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__=1
+        -O2 -pthread -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__=1
         ${R9700_CXX_LTO_COMPILE_FLAGS}
     )
     target_link_options(${TARGET_NAME} PRIVATE -pthread ${R9700_CXX_LTO_LINK_FLAGS})
@@ -556,7 +566,7 @@ target_include_directories(test_schema_compat_cpu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     "${ROCM_PATH}/include")
 target_compile_options(test_schema_compat_cpu PRIVATE
-    -O2 -ffp-contract=off -pthread -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__=1
+    -O2 -pthread -Wall -Wextra -Wno-unused-parameter -D__HIP_PLATFORM_AMD__=1
     ${R9700_CXX_LTO_COMPILE_FLAGS}
 )
 target_link_options(test_schema_compat_cpu PRIVATE -pthread ${R9700_CXX_LTO_LINK_FLAGS})
