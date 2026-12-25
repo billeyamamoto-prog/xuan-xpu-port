@@ -1,0 +1,59 @@
+--- samples/p78_fused_bf16/tree/p10_long_dit_p78.cpp	2026-12-25 14:58:58.000863553 +0000
++++ samples/p79_fused_rne/tree/p10_long_dit_p79.cpp	2026-12-25 16:29:27.273854003 +0000
+@@ -301,8 +301,34 @@
+         } else {
+             xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
+         }
++        // PHASE79 diagnostic (P10_FUSED_KV_DIAG=<dir>; default OFF): dump the
++        // dense prologue quant rows + qkv GEMM rows (pre-rope, chunk 0) and
++        // the post-rope qkv so the fused intermediates can be compared.
++        const char* ddir0 = std::getenv("P10_FUSED_KV_DIAG");
++        if (ddir0 && ddir0[0] && r0 == 0) {
++            std::vector<int8_t> hq((size_t)rows * HIDDEN);
++            std::vector<float> hs((size_t)rows);
++            std::vector<uint16_t> hb((size_t)rows * 3 * INNER);
++            q.memcpy(hq.data(), w.qi8, hq.size()).wait();
++            q.memcpy(hs.data(), w.qscale, hs.size() * 4).wait();
++            q.memcpy(hb.data(), w.qkv, hb.size() * 2).wait();
++            char fn[1200];
++            std::snprintf(fn, sizeof(fn), "%s/dense_prologue_qi8_rows%lld.bin", ddir0, (long long)rows);
++            if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hq.data(), 1, hq.size(), f); std::fclose(f); }
++            std::snprintf(fn, sizeof(fn), "%s/dense_prologue_qscale.bin", ddir0);
++            if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hs.data(), 4, hs.size(), f); std::fclose(f); }
++            std::snprintf(fn, sizeof(fn), "%s/dense_qkv_gemm_rows%lld.bf16", ddir0, (long long)rows);
++            if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hb.data(), 2, hb.size(), f); std::fclose(f); }
++        }
+         launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
+                                        rows, HEADS, HDIM, ROT_DIM, EPS, q);
++        if (ddir0 && ddir0[0] && r0 == 0) {
++            std::vector<uint16_t> hb((size_t)rows * 3 * INNER);
++            q.memcpy(hb.data(), w.qkv, hb.size() * 2).wait();
++            char fn[1200];
++            std::snprintf(fn, sizeof(fn), "%s/dense_qkv_postrope_rows%lld.bf16", ddir0, (long long)rows);
++            if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hb.data(), 2, hb.size(), f); std::fclose(f); }
++        }
+         gather_qkv_f16_rows(w.qkv, w.qf, dk, dv, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
+                             HEADS, HDIM, vscale, q);
+     }
+@@ -404,6 +430,21 @@
+     const P10Cmp cv = p10_buf_relL2(q, w.vf, dv, (size_t)S * INNER, 0);
+     int64_t padm = 0;
+     if (w.Sp > S) { const P10Cmp cp = p10_buf_relL2(q, w.kf + S * INNER, dk + S * INNER, (size_t)(w.Sp - S) * INNER, 0); padm = cp.mismatch; }
++    // PHASE79 diagnostic (P10_FUSED_KV_DIAG=<dir>; default OFF): dump the
++    // validated dense reference dk/dv (in-process, host memcpy) so the fused
++    // intermediate dump from dit_perf_opt.cpp can be compared offline.
++    if (const char* ddir = std::getenv("P10_FUSED_KV_DIAG"); ddir && ddir[0]) {
++        const size_t n = (size_t)S * INNER;
++        std::vector<uint16_t> hk(n), hv(n);
++        q.memcpy(hk.data(), dk, n * 2).wait();
++        q.memcpy(hv.data(), dv, n * 2).wait();
++        char fn[1200];
++        std::snprintf(fn, sizeof(fn), "%s/dense_k_f16_rows%lld.bin", ddir, (long long)S);
++        if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hk.data(), 2, n, f); std::fclose(f); }
++        std::snprintf(fn, sizeof(fn), "%s/dense_v_f16_rows%lld.bin", ddir, (long long)S);
++        if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hv.data(), 2, n, f); std::fclose(f); }
++        std::fprintf(stderr, "[p10][kv-diag] dumped dense reference k/v rows=%lld -> %s\n", (long long)S, ddir);
++    }
+     sycl::free(dk, q); sycl::free(dv, q);
+     const double gate = 3e-3;
+     const bool ok = ck.relL2 <= gate && cv.relL2 <= gate && ck.nonfinite_a == 0 && ck.nonfinite_b == 0 &&

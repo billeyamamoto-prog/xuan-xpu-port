@@ -20,7 +20,7 @@
 - 執行環境：Ubuntu / B70，owner 的 ComfyUI / model / venv 保持唯讀；新工具與建置放在 `/tmp`
 - 安全限制：保持 B70 開機、單 process / 單 queue / 單 handle、VRAM < 28 GiB、單一 kernel launch ≤ 98,304 work-items、SLM ≤ 131,072 B、device pointer only、event chain、fail-closed；遇 segfault / timeout / engine reset / Oops / OOM / zombie / SSH 無反應立即停手，不重試、不自行 reboot/poweroff。
 
-## 目前已完成（截至 2026-12-25，Phase 78）
+## 目前已完成（截至 2026-12-25，Phase 79）
 
 - **完整 XPU 移植**：xuan 的 MiniMax-H3 流程（DiT、text refiner、video/audio VAE、tokenizer、mux 等）已移植並在 B70 上跑通；相關 API / ABI 修復、精確 rounding、記憶體與 SLM 限制對齊都記錄在各 Phase 報告與 `xpu/phase*/patches/`。
 - **品質 parity（video gold parity MET）**：
@@ -36,15 +36,13 @@
   - omni 官方 image（`llm-scaler-omni:0.2.0-b3-comfyui-bmg`）cold first job 267.57 s，8-step progress bar 約 **23.0–23.6 s/step**。
   - 我們 Phase 75：old 慢約 **+13.1%**、micro=3 慢約 **+8.78%**（若以 23.045 s/step 計）；Phase 52 舊全流程 warm port 總計 292.65 s（DiT 223.61 s + VAE 69.05 s）vs omni cold 267.57 s。
   - **尚未反超 omni**；目前主要剩下 attention sidecar 封閉二進位與 fused KV/MLP 尚未完成/未證明 full p10 效能。
-- **Fused KV/MLP 研究進度**（Phase 62–78；獨立 mini harness 與 p10 整合）：
+- **Fused KV/MLP 研究進度**（Phase 62–79；獨立 mini harness 與 p10 整合）：
   - 已用 oneDNN XMX INT8 GEMM（`xpu_i8_gemm_bf16/f32`）取代 scalar dot，並保留 row-tiling / fast epilogue / compact prologue / WG-parallel / GEMM warm-up；mini harness parity 與 B70 安全驗證完整。
   - Phase 72/73 發現 **cold vs warm**：first-launch cold 成本佔 KV 97.5%、MLP 99.3%；warm steady-state 下 WG-parallel 比 serial 快 **4.56×**（KV 6.72 vs 11.61 ms、MLP 2.49 vs 30.37 ms、合計 9.21 vs 41.98 ms @R64）。
   - 但接上真正 p10 forward 後發現 fused module 的 ConvRot 原本是 **radix-2**，而 p10 validated dense ESIMD prologue 是 **radix-4 Kronecker H4^d**；現已修正為 radix-4 + 內層 m-loop（CPU parity 對 ESIMD = 0.0）並對齊 bf16 intermediate rounding。
-  - Phase 78 tiny parity gate（p10 fused toggles on，default off 保持 bit-identical）：
-    - KV v：**2.069e-4 PASS**
-    - MLP delta：**6.30e-4 PASS**（Option A `P10_FUSED_FC1_F32=0` → bf16 fc1）
-    - KV k：**3.451e-3 FAIL**（gate 要求 ≤3.0e-3；已由 Phase 76 的 1.396 大幅改善；目前懷疑 QK RMSNorm/RoPE bf16 intermediate rounding 仍差一個 rounding 步驟；Phase 79 正在處理 RNE/output rounding）
-  - fused-on p10 **尚未**跑 1-step/8-step full-cell，所以**尚未證明** fused 路徑在 p10 上比 dense 快。
+  - Phase 78 tiny parity gate：KV v **2.069e-4 PASS**、MLP delta **6.30e-4 PASS**（Option A `P10_FUSED_FC1_F32=0` → bf16 fc1）、KV k **3.451e-3 FAIL**（gate 要求 ≤3.0e-3）。
+  - **Phase 79（最新）**：修正 RNE `bf16_round` 與 SYCL `bfloat16` operand float-cast 後，tiny parity gate **PASS**：KV k **1.071776e-3**、v **2.069456e-4**、MLP delta **2.842292e-4**；**50 layers 全 PASS、zero fail-closed**，resets 0→0，VRAM peak 21,019 MiB。
+  - **但 Phase 79 conditional 1-step fused-on cell（fused KV+MLP on）出現異常**：harness gate rc=0/resets 0→0，但 forward **192,265.4 ms** vs old **26,069.7 ms**（**7.4× slower**；kv 131,685.9 / mlp 42,076.4 / attn 16,149.0 ms），且 video latents **non-finite**（524,352 / 3,584,256 個 NaN；audio finite 但 relL2 4.06 vs anchor）。已停手：沒有 8-step / R=8192 / retry；fused toggles 保持 default off；待 Phase 80 診斷 full-shape fused NaN 與 `rt=32` weight-reread slowdown。
 - **其他**：聲學/影像 VAE、LoRA、checkpoint loader、Stage C/E、model-compat 等子模組已有 compile/host tests 與 Phase 報告；部分仍待 B70 GPU parity（見各 Phase 報告）。
 
 ## 目前遇到的主要問題（需要雲端強模型指路）
@@ -53,10 +51,10 @@
    - 我們的 attention 仍用 validated old sidecar（約 16.8 s/step）；之前嘗試 flash 重寫在 B70 上慢 14.9×（memory-bound），已擱置。`P11_ATTN_MICRO=3` 的純 copy scatter kernels 只能省約 1.0 s/step，剩下的 softmax/score 運算在封閉的 sidecar binary 內。
    - 是否有其他可以在不改 sidecar 內部的情況下，從 attention 調度、K/V layout、chunk 排程、L2 重用或呼叫介面拿到更多？還是應該投放時間在 fused KV/MLP 或 VAE/其他 stage？
 
-2. **KV k parity 3.45e-3 該如何修到 ≤3e-3？**
-   - ConvRot radix-4 已確認正確（v = 2.07e-4 PASS）；MLP delta 在 bf16 fc1 Option A 下也 PASS（6.30e-4）。
-   - 目前懷疑 QK RMSNorm / RoPE 的 bf16 intermediate rounding（p10 dense phase-13d vendor-matching：norm output、cos/sin、x*c、p0+x1*(-sn)、V 都要 bf16 round）。目前 `bf16_round` 使用 half-up，Phase 79 正在改 RNE + output rounding；但還需要更精確的 IR/device dump 或 rounding 模型來確認 k 殘差來源。
-   - 想請教：這類情況下應如何定位最後一個 rounding/IR 差異？是否有建議的 bf16/FP16 cast 模擬方式或 IR dump 方法？
+2. **Fused-on 1-step full-shape 為何出現 NaN 與 7.4× 慢？該如何診斷？**
+   - tiny-shape parity 已 PASS：KV k 1.071776e-3、v 2.069456e-4、MLP delta 2.842292e-4，50 layers PASS、zero fail-closed；但 full-shape 1-step fused-on cell 卻出現 forward 192,265.4 ms（old 26,069.7 ms；kv 131,685.9 / mlp 42,076.4 ms）與 video latents 524,352/3,584,256 NaN。
+   - 懷疑方向：(a) tiny-shape gate 未覆蓋 full sequence/`rt=32` 路徑的 buffer/offset/stage 邊界或 NaN 傳播；(b) fused full-shape 的 `rt=32` weight-reread / stage call overhead；(c) fused 與 p10 block 介面/同步/scratch 邊界在真實 shape 才出現。
+   - 想請教：應該用什麼 device dump / 分段檢查 / 小型 shape 擴張策略來定位 first NaN 與重量讀取成本？是否應先退回 p10 dense path（或 mixed path）而停止 full fused？
 
 3. **Fused KV/MLP 能否在 p10 full sequence 上真正快過 dense？**
    - mini harness warm 數字好（KV 6.72 ms / MLP 2.49 ms @R64），但 cold overhead 97–99%；p10 full shape 的實際效益未量測。
@@ -93,7 +91,7 @@
 ## 想請雲端強模型協助的重點（摘要）
 
 1. 剩餘 ~8.8% 效能差距：在 attention sidecar 封閉二進位限制下，下一步最值得投入哪個方向？fused KV/MLP、mixed path、VAE/其他 stage，還是 sidecar 外部重排？
-2. KV k 3.45e-3 的 parity 修法：bf16 RNE / output rounding、IR dump 或 rounding 模型的建議。
+2. Fused-on full-shape 1-step 的 NaN 與 7.4× 慢：診斷策略、是否值得繼續 full fused，或應退回 dense/mixed path。
 3. fused KV/MLP 在 full p10 / R=8192 的效能驗證設計，以及是否值得繼續。
 4. `P11_ATTN_MICRO=3` 預設化的 VRAM 風險與建議。
 5. 如何在 32GB B70 與 31GB host RAM 的安全限制下，達成更接近甚至反超 omni 的 per-step / end-to-end 速度。

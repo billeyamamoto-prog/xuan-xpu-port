@@ -1,0 +1,7 @@
+prologue qi8 mismatch 1 / 172032
+prologue qscale maxabs 9.313225746154785e-10 relL2 6.096007609812659e-08
+gemm q relL2 0.0001487326226197183 mismatch 1037 / 229376
+gemm k relL2 0.00013763511378783733 mismatch 1064 / 229376
+gemm v relL2 0.0002158401330234483 mismatch 1221 / 229376
+(note: out4/dense_k dump was overwritten by later layers; the gate line is the authoritative number: layer-0 k_relL2 1.071776e-03, max over 50 layers 1.701743e-03)
+note: p78 (half-up bf16_round, no float-cast of qrow): k 3.451051e-03; p79 RNE-only: 3.189835e-03; p79 RNE+float-cast: 1.071776e-03; Python dense-formula on fused gemm: residual 7481/229376 mismatches (~3%)

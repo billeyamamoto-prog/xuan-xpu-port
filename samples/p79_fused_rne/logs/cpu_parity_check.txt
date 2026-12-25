@@ -1,0 +1,4 @@
+bf16_round(RNE) vs RNE cast: random n=4000000 mismatch=0 | ties n=1992303 mismatch=0
+edge: +0 -> 00000000  -0 -> 80000000  inf -> 7f800000 (same=1)  nan -> 7fc00000 (same=1)  subnormal 1e-40 -> 00010000
+rope k (f16-store domain, n=512000): p79 RNE mismatch=0 relL2=0.000000e+00 | p78 half-up mismatch=5542 relL2=4.487143e-04
+V path 1e6: p79 RNE mismatch=0 | p78 half-up mismatch=9

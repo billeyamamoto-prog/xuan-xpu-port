@@ -1,0 +1,61 @@
+{
+  "phase": 79,
+  "date_utc": "2026-12-25T16:30Z",
+  "tree": "/tmp/xuan-xpu-p79 (cp -a of /tmp/xuan-xpu-p78; p78/p77/p76/p75 untouched; no commit)",
+  "lib_md5": {
+    "p79_final_fbee47e19b0d22d812b2c0e4438be76e": "/tmp/xuan-xpu-p79/build/libp10dit.so (2,088,504 B) RNE bf16_round + float-cast + diag hooks (default off)",
+    "p79_b0197a1beee595214343ca878435c443": "RNE bf16_round only (pre float-cast fix) = build/libp10dit_p79_RNE.so",
+    "p78_c3303bcaaf765e2c227e53c16e79d412": "build/libp10dit_p78.so.bak (restored from /tmp/xuan-xpu-p78/build/libp10dit.so)"
+  },
+  "src_md5": {
+    "dit_perf_opt_p79.cpp": "a479952bd1da08df6b5c872227af62b9",
+    "p10_long_dit_p79.cpp": "ef906d29146247b0b3adb9c3d3725062",
+    "dit_perf_opt.hpp": "e50d9d3d9b5d97cb3b5848506920c46f (p78 header, unchanged)",
+    "p11_attn_micro.cpp": "f75886aa53f09892fa452e851b2110f0",
+    "p11_attn_micro.hpp": "a3bd3f3cb787360d262cdd0ae1c5abc1",
+    "xpu_i8_gemm.cpp": "6bbea47fa37c8d86cf7b27d06ea023ab"
+  },
+  "build": {"rc": 0, "errors": 0, "warnings": 4, "warnings_kind": ["'main' macro redefined x2", "self-comparison always evaluates to true x2"]},
+  "cpu_parity": {
+    "bf16_round_RNE_vs_RNE_cast_random_4M_mismatch": 0,
+    "bf16_round_RNE_vs_RNE_cast_ties_1.99M_mismatch": 0,
+    "edge_cases": "+0 -> 00000000, -0 -> 80000000, inf -> 7f800000 (unchanged), nan -> 7fc00000 (unchanged), subnormal 1e-40 -> 00010000",
+    "rope_k_f16_store_domain_512000": {"p79_RNE_mismatch": 0, "p79_relL2": 0.0, "p78_half_up_mismatch": 5542, "p78_half_up_relL2": 4.487143e-04},
+    "V_path_1e6": {"p79_RNE_mismatch": 0, "p78_half_up_mismatch": 9}
+  },
+  "tiny_gate_p79_gate_floatfix": {
+    "lib": "fbee47e19b0d22d812b2c0e4438be76e", "rc": 0, "wall_s": 10.86,
+    "gate": "PASS", "resets": "0->0", "oops": "0->0", "oom": "0->0", "zombies": "0->0",
+    "kv_gate_first_layer": {"result": "PASS", "k_relL2": 1.071776e-03, "k_maxabs": 6.25e-02, "k_mismatch": 31340, "v_relL2": 2.069456e-04, "v_maxabs": 3.90625e-03, "v_mismatch": 4394, "pad_mismatch": 0, "n": 917504},
+    "mlp_gate_first_layer": {"result": "PASS", "delta_relL2": 2.842292e-04, "delta_maxabs": 0.5, "mismatch": 19765, "n": 688128},
+    "all_50_layers": {"kv_gate_pass": 50, "mlp_gate_pass": 50, "fail_closed_messages": 0,
+      "max_k_relL2": 1.701743e-03, "min_k_relL2": 9.832940e-04, "max_v_relL2": 2.530652e-04, "max_delta_relL2": 1.721010e-03},
+    "smoke_forward": {"rc": 0, "wall_ms": 2.18, "ms": [2174.0, 2.0, 7.6, 1304.7, 813.9], "finite": [true, true], "absmax_vo": 2.032365560531616, "absmax_ao": 0.8212616443634033},
+    "monitor": {"vram_peak_mib": 21019, "host_avail_min_mib": 28500, "power_peak_w": 105, "temp_core_peak_c": 44, "temp_mem_peak_c": 44, "util_peak_pct": 100}
+  },
+  "one_step_p79_fused_step1": {
+    "lib": "fbee47e19b0d22d812b2c0e4438be76e", "rc": 0, "gate": "PASS", "resets": "0->0", "oops": "0->0", "oom": "0->0", "zombies": "0->0",
+    "wall_s": 203.25, "forward_ms": 192265.4, "final_ms": 79.0,
+    "breakdown_ms": {"attn": 16149.0, "kv": 131685.9, "mlp": 42076.4, "upload": 88.3},
+    "latents": {"video_nan": 524352, "video_total": 3584256, "video_finite": false, "audio_finite": true, "audio_absmax": 3.835687637329108, "video_absmax_finite_part": 103.599},
+    "vs_anchor_p76_off_step1_be08db94": {"video_relL2": "NaN", "video_cos": "NaN", "audio_relL2": 4.064896268, "audio_cos": -0.076382948},
+    "monitor": {"vram_peak_mib": 25176, "host_avail_min_mib": 27392, "power_peak_w": 378, "temp_core_peak_c": 57, "temp_mem_peak_c": 54, "util_peak_pct": 100}
+  },
+  "comparisons": {
+    "gate_k_relL2": {"p77": 3.242595e-03, "p78": 3.451051e-03, "p79": 1.071776e-03},
+    "gate_v_relL2": {"p77": 2.069456e-04, "p78": 2.069456e-04, "p79": 2.069456e-04},
+    "gate_delta_relL2": {"p77": 6.133860e-03, "p78": 6.300955e-04, "p79": 2.842292e-04},
+    "old_1step_ms": 26069.7, "micro3_ms": 25068.9, "p76_default_off_1step_ms": 26083.7, "p79_fused_1step_ms": 192265.4
+  },
+  "anomalies": ["1-step fused-on: forward 7.4x slower than old (192,265 vs 26,070 ms; kv 131,686 vs 3,607; mlp 42,076 vs 3,432)", "1-step fused-on latents video non-finite (524,352 NaN; audio finite but far from anchor: relL2 4.06)", "stop-on-anomaly: no retry, no 8-step, no R=8192"],
+  "gpu_runs": 11,
+  "gpu_runs_detail": {
+    "p79_gate_diag": "rc=1 dlopen undefined symbol (diag call to anonymous-namespace kernel from another TU)",
+    "p79_gate_abort_getmultiptr": "rc=134 local_accessor::get_multi_ptr on host (my hoist bug in parallel rope refactor)",
+    "p79_gate_diag2": "rc=134 UR_RESULT_ERROR_OUT_OF_RESOURCES with per-kernel diag wrappers",
+    "p79_gate_rne2": "rc=0 gate FAIL k=3.189835e-03 (RNE-only lib b0197a1b)",
+    "p79_gate_diag3/4/5/6": "rc=0 gate PASS/Fail k=3.189835e-03 diagnostic dumps",
+    "p79_gate_floatfix": "rc=0 gate PASS k=1.071776e-03 (lib fbee47e1, float-cast fix)",
+    "p79_fused_step1": "rc=0 gate PASS, forward 192,265 ms, latents video NaN"
+  }
+}

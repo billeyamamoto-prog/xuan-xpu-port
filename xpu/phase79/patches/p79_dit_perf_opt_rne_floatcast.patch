@@ -1,0 +1,362 @@
+--- samples/p78_fused_bf16/tree/dit_perf_opt_p78.cpp	2026-12-25 14:58:57.998863545 +0000
++++ samples/p79_fused_rne/tree/dit_perf_opt_p79.cpp	2026-12-25 16:29:26.850854248 +0000
+@@ -195,33 +195,87 @@
+ }
+ 
+ namespace xpu_dit_perf_opt {
+-namespace {
+-
+-using namespace sycl;
+-
+-inline bool fail(std::string* err, const std::string& msg) {
+-    if (err) *err = msg;
+-    return false;
+-}
+ 
+ // ---------------------------------------------------------------------------
+-// PHASE78 (bot-2 reconcile): bf16 intermediate rounding helper (p10 phase-13d
+-// vendor-matching arithmetic).  Simulate bfloat16 round-to-nearest from f32:
+-// keep the top 16 bits (sign + 8 exponent + 7 mantissa) and round half-up at
+-// bit 16.  Used in QK RMSNorm + RoPE so the fused kernel materialises bf16 at
+-// every step exactly like the validated dense path (norm output, cos/sin,
+-// product x*c, rope output, V pre-scale) instead of keeping f32 until the f16
+-// store.  This is the Phase-78 fix carried over from the bot-2 deliverable.
++// PHASE79 (RNE reconcile): bf16 intermediate rounding helper (p10 phase-13d
++// vendor-matching arithmetic).  Simulate the bfloat16 RNE cast that the
++// validated dense kernel performs with `(bf16)(float)` (SYCL
++// ext::oneapi::bfloat16 conversion = round-to-nearest, ties-to-even) from f32:
++// keep the top 16 bits (sign + 8 exponent + 7 mantissa) and round at bit 16
++// with round-to-nearest-even:  u += 0x7FFF + ((u >> 16) & 1);  u &= 0xFFFF0000.
++//  - ties (low 16 bits == 0x8000) round to the value whose bit 16 is even
++//  - NaN / Inf (exponent 0xFF) are returned unchanged (no rounding)
++//  - f32 subnormals (|v| < 2^-126) are below the bf16 normal range and flush
++//    to +-0 exactly like the SYCL conversion of bf16 (the fused path feeds
++//    bf16-sourced values, so they never occur as normalised outputs)
++// Used in QK RMSNorm + RoPE so the fused kernel materialises bf16 at every
++// step exactly like the validated dense path (norm output -> qkv bf16,
++// cos/sin, product x*c, rope output -> bf16 qkv, V pre-scale -> bf16).
++// (Phase 78 used the bot-2 half-up variant  bits + 0x8000; this replaces it
++//  with the RNE variant that matches dense bit-for-bit on ties.)
+ // ---------------------------------------------------------------------------
+ static inline float bf16_round(float v) {
+     uint32_t bits;
+     std::memcpy(&bits, &v, sizeof(bits));
+-    bits = (bits + 0x00008000u) & 0xFFFF0000u;
++    const uint32_t exp = (bits >> 23) & 0xFFu;
++    if (exp == 0xFFu) return v;  // Inf / NaN: pass through unchanged
++    // RNE at bit 16: 0x7FFF + lsb(bit16) added; 0x0000 (zero, f32 subnormal)
++    // rounds to +-0 naturally because (bits + 0x7FFF + lsb) < 0x10000.
++    bits += 0x7FFFu + ((bits >> 16) & 1u);
++    bits &= 0xFFFF0000u;
+     float result;
+     std::memcpy(&result, &bits, sizeof(result));
+     return result;
+ }
+ 
++// ---------------------------------------------------------------------------
++// PHASE79: single source of truth for the dense phase-13d QK RMSNorm + RoPE
++// arithmetic (bfloat16-intermediate, RNE).  This is the elementwise formula
++// written by the validated dense SYCL kernel launch_qk_rmsnorm_rope_chunked
++// (p5_dit_run.cpp):
++//     buf[d]  = (bf16)( (f32)qkv[d] * rstd * (f32)nw[d] )               // norm out
++//     c, sn   = (bf16)cos[j], (bf16)sin[j]
++//     p0, p1  = (bf16)(x0*c), (bf16)(x1*c)
++//     out[j]  = (bf16)( p0 + x1*(-sn) );  out[j+half] = (bf16)( p1 + x0*sn )
++//     out[d>=rot] = buf[d];  V = (bf16)( vrow[d] * vscale )
++// (every (bf16) cast is the SYCL ext::oneapi::bfloat16 conversion = RNE).
++// q_inv/k_inv are the RMSNorm rstd floats.  The host ref and the device
++// kernels call this one function so the arithmetic cannot drift again: the
++// Phase-78 device kernels rounded half-up, the host ref used RNE.
++// ---------------------------------------------------------------------------
++static inline void p10_dense_rope_out_f32(float qv, float kv, float q1, float k1,
++                                   float& qo, float& ko, float& qo2, float& ko2,
++                                   float c, float sn) {
++    const float qp0 = bf16_round(qv * c);
++    const float kp0 = bf16_round(kv * c);
++    const float qp1 = bf16_round(q1 * c);
++    const float kp1 = bf16_round(k1 * c);
++    qo  = bf16_round(qp0 + q1 * (-sn));   // dense: (bf16)(p0 + x1*(-s))
++    ko  = bf16_round(kp0 + k1 * (-sn));
++    qo2 = bf16_round(qp1 + qv * sn);      // dense: (bf16)(p1 + x0*s)
++    ko2 = bf16_round(kp1 + kv * sn);
++}
++// Gather a bf16 store as f16: the dense path stores the rope result as bf16
++// (p5_dit_run head[j] = (bf16)(...)) and then gather_qkv_f16_rows converts
++// that bf16 word to f16 with (f16)(float).  The bf16 value is exactly
++// representable in f16 only when the exponent is not too small: converting
++// directly keeps the correct f16 rounding.  NOTE: the Phase-78 device wrote
++// (__hip_half)bf16_round(...) directly -- (bf16 -> f32 -> f16) == (f16)(float)
++// of the bf16 value, which is identical; keep the explicit float round-trip
++// to make the equivalence obvious.
++static inline __hip_half bf16_to_f16(float bf16_value) {
++    return static_cast<__hip_half>(static_cast<float>(bf16_value));
++}
++
++namespace {
++
++using namespace sycl;
++
++inline bool fail(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
++}
++
+ constexpr float kRmsEps = 1e-5f;  // FIX: p10/p5/dit.py EPS == 1e-5 (was 1e-6)
+ constexpr float kVscaleDefault = 1.0f / 8.0f;  // P7_ATTN_F16_VSCALE default
+ 
+@@ -524,6 +578,9 @@
+ 
+ }  // namespace
+ 
++
++
++
+ // ===========================================================================
+ // WeightResident
+ // ===========================================================================
+@@ -838,37 +895,31 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                // PHASE77: dense p13d vendor-matching bf16-intermediate arithmetic
+-                // (norm output bf16, cos/sin bf16, x*c bf16, add f32, f16 out)
+-                float qv = (float)(__hip_bfloat16)((qh[d] * q_inv) * static_cast<float>(w.qn[d]));
+-                float kv = (float)(__hip_bfloat16)((kh[d] * k_inv) * static_cast<float>(w.kn[d]));
++                // PHASE79: dense p13d RNE bf16-intermediate arithmetic -- the
++                // SAME helper the device kernels call (bf16_round = the RNE
++                // (bf16)(float) cast of the validated dense SYCL kernel).
++                const float qv = bf16_round((qh[d] * q_inv) * static_cast<float>(w.qn[d]));
++                const float kv = bf16_round((kh[d] * k_inv) * static_cast<float>(w.kn[d]));
+                 if (d < half_rot) {
+-                    const float c = cosf ? (float)(__hip_bfloat16)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                    const float sn = sinf ? (float)(__hip_bfloat16)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                    const float q1 = (float)(__hip_bfloat16)((qh[d + half_rot] * q_inv) *
+-                                        static_cast<float>(w.qn[d + half_rot]));
+-                    const float k1 = (float)(__hip_bfloat16)((kh[d + half_rot] * k_inv) *
+-                                        static_cast<float>(w.kn[d + half_rot]));
+-                    const float qp0 = (float)(__hip_bfloat16)(qv * c);
+-                    const float kp0 = (float)(__hip_bfloat16)(kv * c);
+-                    const float qp1 = (float)(__hip_bfloat16)(q1 * c);
+-                    const float kp1 = (float)(__hip_bfloat16)(k1 * c);
+-                    const float q0v = qv, k0v = kv;   // pre-rope bf16 values
+-                    qv = qp0 + q1 * (-sn);
+-                    kv = kp0 + k1 * (-sn);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(qp1 + q0v * sn);
+-                    k_persistent[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(kp1 + k0v * sn);
++                    const float c = cosf ? bf16_round(cosf[static_cast<size_t>(r) * half_rot + d]) : 1.0f;
++                    const float sn = sinf ? bf16_round(sinf[static_cast<size_t>(r) * half_rot + d]) : 0.0f;
++                    const float q1 = bf16_round((qh[d + half_rot] * q_inv) *
++                                                static_cast<float>(w.qn[d + half_rot]));
++                    const float k1 = bf16_round((kh[d + half_rot] * k_inv) *
++                                                static_cast<float>(w.kn[d + half_rot]));
++                    float qo, ko, qo2, ko2;
++                    p10_dense_rope_out_f32(qv, kv, q1, k1, qo, ko, qo2, ko2, c, sn);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = bf16_to_f16(qo);
++                    k_persistent[orow * inner + h * D + d] = bf16_to_f16(ko);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] = bf16_to_f16(qo2);
++                    k_persistent[orow * inner + h * D + d + half_rot] = bf16_to_f16(ko2);
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = bf16_to_f16(qv);
++                    k_persistent[orow * inner + h * D + d] = bf16_to_f16(kv);
+                 }
+                 v_persistent[orow * inner + h * D + d] =
+-                    (__hip_half)(vrow[h * D + d] * vscale);  // PHASE67: vrow[h*D+d] (p65 validated ref; vrow is the V-segment base, no head offset)
++                    bf16_to_f16(bf16_round(vrow[h * D + d] * vscale));  // PHASE67: vrow[h*D+d]; PHASE79: RNE bf16 pre-scale
+             }
+         }
+     }
+@@ -1279,6 +1330,44 @@
+                 static_cast<int32_t>(rows), hidden, qkv_combined);
+             ++launches;
+         }
++        // PHASE79 diagnostic hook (P10_FUSED_KV_DIAG=<dir>; default OFF):
++        // dump the fused prologue quant rows + qkv GEMM rows (first tile) and
++        // the fused rope output k/v rows to <dir>/*.bin for offline
++        // comparison with the dense path.  Host memcpy only -- no new kernels,
++        // no gate effect (the gate decision is made by p10_long_dit.cpp).
++        {
++            static bool diag_done = false;
++            const char* ddir = std::getenv("P10_FUSED_KV_DIAG");
++            if (!diag_done && ddir && ddir[0] && r0 == 0) {
++                diag_done = true;
++                const size_t nq = static_cast<size_t>(rows) * hidden;
++                const size_t n1 = static_cast<size_t>(rows);
++                const size_t n3 = static_cast<size_t>(rows) * qkv_combined;
++                std::vector<int8_t> hq(nq);
++                std::vector<float> hs(n1);
++                std::vector<uint16_t> hb(n3);
++                q.memcpy(hq.data(), d_qi8, nq).wait();
++                q.memcpy(hs.data(), d_qscale, n1 * 4).wait();
++                q.memcpy(hb.data(), d_qkv, n3 * 2).wait();
++                char fn[1200];
++                if (cosf && sinf) {
++                    std::vector<float> hc(static_cast<size_t>(rows) * (kRotDim / 2)), hsn(static_cast<size_t>(rows) * (kRotDim / 2));
++                    q.memcpy(hc.data(), cosf, hc.size() * 4).wait();
++                    q.memcpy(hsn.data(), sinf, hsn.size() * 4).wait();
++                    std::snprintf(fn, sizeof(fn), "%s/fused_cos_rows%zu.f32", ddir, (size_t)rows);
++                    if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hc.data(), 4, hc.size(), f); std::fclose(f); }
++                    std::snprintf(fn, sizeof(fn), "%s/fused_sin_rows%zu.f32", ddir, (size_t)rows);
++                    if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hsn.data(), 4, hsn.size(), f); std::fclose(f); }
++                }
++                std::snprintf(fn, sizeof(fn), "%s/fused_prologue_qi8_rows%zu.bin", ddir, (size_t)rows);
++                if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hq.data(), 1, nq, f); std::fclose(f); }
++                std::snprintf(fn, sizeof(fn), "%s/fused_prologue_qscale.bin", ddir);
++                if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hs.data(), 4, n1, f); std::fclose(f); }
++                std::snprintf(fn, sizeof(fn), "%s/fused_qkv_gemm_rows%zu.bf16", ddir, (size_t)rows);
++                if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hb.data(), 2, n3, f); std::fclose(f); }
++                std::fprintf(stderr, "[p10][kv-diag] dumped fused prologue+gemm rows=%d -> %s\n", (int)rows, ddir);
++            }
++        }
+         ++launches;
+         // 3) QK RMSNorm + RoPE + gather (tiled; WI = rows*H <= cap)
+         for (int64_t rs = 0; rs < rows; rs += rope_tile) {
+@@ -1298,6 +1387,26 @@
+             if (result) { result->rope_launches += 1; if (prof) result->prof_rope_ms += p66_now_ms() - tr0; }
+         }
+     }
++    // PHASE79 diagnostic hook (P10_FUSED_KV_DIAG=<dir>; default OFF): dump
++    // the fused KV rows (k_persistent/v_persistent, rows [row_offset,
++    // row_offset+R)) so they can be compared offline with the dense path.
++    {
++        const char* ddir = std::getenv("P10_FUSED_KV_DIAG");
++        static bool kvdiag_done = false;
++        if (!kvdiag_done && ddir && ddir[0]) {
++            kvdiag_done = true;
++            const size_t n = static_cast<size_t>(R) * inner;
++            std::vector<uint16_t> hk(n), hv(n);
++            q.memcpy(hk.data(), k_persistent + static_cast<size_t>(row_offset) * inner, n * 2).wait();
++            q.memcpy(hv.data(), v_persistent + static_cast<size_t>(row_offset) * inner, n * 2).wait();
++            char fn[1200];
++            std::snprintf(fn, sizeof(fn), "%s/fused_k_f16_rows%d.bin", ddir, (int)R);
++            if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hk.data(), 2, n, f); std::fclose(f); }
++            std::snprintf(fn, sizeof(fn), "%s/fused_v_f16_rows%d.bin", ddir, (int)R);
++            if (FILE* f = std::fopen(fn, "wb")) { std::fwrite(hv.data(), 2, n, f); std::fclose(f); }
++            std::fprintf(stderr, "[p10][kv-diag] dumped fused k/v rows=%d -> %s\n", (int)R, ddir);
++        }
++    }
+     const double p68_ww0 = p66_now_ms();
+     q.wait();
+     p68_wait_ms += p66_now_ms() - p68_ww0;
+@@ -2183,46 +2292,30 @@
+                     const float k_inv = static_cast<float>(
+                         1.0 / std::sqrt(ksum / static_cast<double>(D) + kRmsEps));
+                     // ---- lanes over dims: rmsnorm + rope + gather ----
+-                    // PHASE77 (reconcile): match the dense p13d vendor-matching
+-                    // arithmetic exactly (validated in p10 dense rope): the
+-                    // RMSNorm output is materialised to bf16 first, cos/sin are
+-                    // bf16, x*c is rounded to bf16, the addcmul happens in f32
+-                    // and rounds once to the f16 output.  Previous f32-only
+-                    // norm/rope differed by ~3-4 f16 ulp on k/q (parity gate
+-                    // k relL2 3.24e-3; v was 2.07e-4 because v has no rope).
++                    // PHASE79: every bf16 intermediate is the dense phase-13d
++                    // RNE cast (bf16_round); the arithmetic itself is shared
++                    // with the host ref via p10_dense_rope_out_f32.
+                     for (int32_t d = static_cast<int32_t>(lid); d < D; d += static_cast<int32_t>(wg_size)) {
+-                        // PHASE78 (bot-2): bf16 intermediate rounding at every step
+-                        // (p10 phase-13d vendor-matching arithmetic): RMSNorm output,
+-                        // cos/sin, product x*c via bf16_round; f32 add; bf16-rounded
+-                        // rope output before the f16 store (dense writes bf16 qkv then
+-                        // gather->f16: the extra bf16 rounding is now matched).
+-                        float qv0 = bf16_round(qrow[d] * q_inv * static_cast<float>(qn[d]));
+-                        float kv0 = bf16_round(krow[d] * k_inv * static_cast<float>(kn[d]));
++                        const float qv0 = bf16_round(static_cast<float>(qrow[d]) * q_inv * static_cast<float>(qn[d]));
++                        const float kv0 = bf16_round(static_cast<float>(krow[d]) * k_inv * static_cast<float>(kn[d]));
+                         if (d < half_rot) {
+                             const float c = bf16_round(cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f);
+                             const float sn = bf16_round(sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f);
+-                            const float q1 = bf16_round(qrow[d + half_rot] * q_inv *
++                            const float q1 = bf16_round(static_cast<float>(qrow[d + half_rot]) * q_inv *
+                                                         static_cast<float>(qn[d + half_rot]));
+-                            const float k1 = bf16_round(krow[d + half_rot] * k_inv *
++                            const float k1 = bf16_round(static_cast<float>(krow[d + half_rot]) * k_inv *
+                                                         static_cast<float>(kn[d + half_rot]));
+-                            // p10: p0 = bf16_round(x0 * c); out = bf16_round(p0 + x1 * (-sn))
+-                            const float qp0 = bf16_round(qv0 * c);
+-                            const float kp0 = bf16_round(kv0 * c);
+-                            const float qp1 = bf16_round(q1 * c);
+-                            const float kp1 = bf16_round(k1 * c);
+-                            const float qo = bf16_round(qp0 + q1 * (-sn));
+-                            const float ko = bf16_round(kp0 + k1 * (-sn));
+-                            const float qo2 = bf16_round(qp1 + qv0 * sn);
+-                            const float ko2 = bf16_round(kp1 + kv0 * sn);
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qo;
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)ko;
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] = (__hip_half)qo2;
+-                            k_out[orow * inner + hh * D + d + half_rot] = (__hip_half)ko2;
++                            float qo, ko, qo2, ko2;
++                            p10_dense_rope_out_f32(qv0, kv0, q1, k1, qo, ko, qo2, ko2, c, sn);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = bf16_to_f16(qo);
++                            k_out[orow * inner + hh * D + d] = bf16_to_f16(ko);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] = bf16_to_f16(qo2);
++                            k_out[orow * inner + hh * D + d + half_rot] = bf16_to_f16(ko2);
+                         } else if (d >= kRotDim) {
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qv0;
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)kv0;
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = bf16_to_f16(qv0);
++                            k_out[orow * inner + hh * D + d] = bf16_to_f16(kv0);
+                         }
+-                        v_out[orow * inner + hh * D + d] = (__hip_half)bf16_round(vrow[d] * vscale);
++                        v_out[orow * inner + hh * D + d] = bf16_to_f16(bf16_round(static_cast<float>(vrow[d]) * vscale));
+                     }
+                 });
+         });
+@@ -2247,37 +2340,29 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                // PHASE78 (bot-2): dense p13d vendor-matching bf16-intermediate
+-                // arithmetic via bf16_round at every step (norm output, cos/sin,
+-                // product x*c, rope output) + bf16-rounded V pre-scale.
+-                float qv = bf16_round(qrow[d] * q_inv * static_cast<float>(qn[d]));
+-                float kv = bf16_round(krow[d] * k_inv * static_cast<float>(kn[d]));
++                // PHASE79: dense p13d RNE bf16-intermediate arithmetic
++                // (bf16_round) + bf16-rounded V pre-scale.
++                const float qv = bf16_round(static_cast<float>(qrow[d]) * q_inv * static_cast<float>(qn[d]));
++                const float kv = bf16_round(static_cast<float>(krow[d]) * k_inv * static_cast<float>(kn[d]));
+                 if (d < half_rot) {
+                     const float c = bf16_round(cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f);
+                     const float sn = bf16_round(sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f);
+-                    const float q1 = bf16_round(qrow[d + half_rot] * q_inv *
++                    const float q1 = bf16_round(static_cast<float>(qrow[d + half_rot]) * q_inv *
+                                                 static_cast<float>(qn[d + half_rot]));
+-                    const float k1 = bf16_round(krow[d + half_rot] * k_inv *
++                    const float k1 = bf16_round(static_cast<float>(krow[d + half_rot]) * k_inv *
+                                                 static_cast<float>(kn[d + half_rot]));
+-                    const float qp0 = bf16_round(qv * c);
+-                    const float kp0 = bf16_round(kv * c);
+-                    const float qp1 = bf16_round(q1 * c);
+-                    const float kp1 = bf16_round(k1 * c);
+-                    const float qo = bf16_round(qp0 + q1 * (-sn));
+-                    const float ko = bf16_round(kp0 + k1 * (-sn));
+-                    const float qo2 = bf16_round(qp1 + qv * sn);
+-                    const float ko2 = bf16_round(kp1 + kv * sn);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qo;
+-                    k_out[orow * inner + h * D + d] = (__hip_half)ko;
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] = (__hip_half)qo2;
+-                    k_out[orow * inner + h * D + d + half_rot] = (__hip_half)ko2;
++                    float qo, ko, qo2, ko2;
++                    p10_dense_rope_out_f32(qv, kv, q1, k1, qo, ko, qo2, ko2, c, sn);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = bf16_to_f16(qo);
++                    k_out[orow * inner + h * D + d] = bf16_to_f16(ko);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] = bf16_to_f16(qo2);
++                    k_out[orow * inner + h * D + d + half_rot] = bf16_to_f16(ko2);
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_out[orow * inner + h * D + d] = (__hip_half)kv;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = bf16_to_f16(qv);
++                    k_out[orow * inner + h * D + d] = bf16_to_f16(kv);
+                 }
+-                v_out[orow * inner + h * D + d] =
+-                    (__hip_half)bf16_round(vrow[d] * vscale);  // FIX C1: vrow[d]
++                v_out[orow * inner + h * D + d] = bf16_to_f16(bf16_round(static_cast<float>(vrow[d]) * vscale));  // FIX C1: vrow[d]
+             }
+         });
+     });

@@ -1,0 +1,9 @@
+2026-12-26T00:23:49+08:00
+tag=p79_fused_step1 steps=1 sampler=res_multistep chunk=0 timeout=600
+P11_ATTN_MICRO=0 P10_VSCALE=0.000244140625 P10_DUMP_QKVROPE=<unset> P10_DUMP_ATTN=<unset> P10_DBG_LAYER=<unset>
+lib md5: fbee47e19b0d22d812b2c0e4438be76e  /tmp/xuan-xpu-p79/build/libp10dit.so
+src md5: ef906d29146247b0b3adb9c3d3725062  /tmp/xuan-xpu-p79/src/p10_long_dit.cpp
+f75886aa53f09892fa452e851b2110f0  /tmp/xuan-xpu-p79/src/p11_attn_micro.cpp
+a3bd3f3cb787360d262cdd0ae1c5abc1  /tmp/xuan-xpu-p79/src/p11_attn_micro.hpp
+python: 2.15.0+xpu
+icpx: 
