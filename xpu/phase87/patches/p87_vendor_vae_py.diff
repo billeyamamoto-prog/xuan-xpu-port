@@ -1,0 +1,53 @@
+--- vendor_snapshot/ComfyUI/comfy/ldm/minimax/vae.py.p87.orig	2026-12-26 04:29:01.655797872 +0800
++++ vendor_snapshot/ComfyUI/comfy/ldm/minimax/vae.py	2026-12-26 04:29:01.672567684 +0800
+@@ -897,7 +897,7 @@
+                 output_buffer[i:i + 1, :, f0:f0 + part.shape[2]].copy_(self._finalize_pixels(part))
+         return output_buffer
+ 
+-    def decode_temporal(self, z, output_buffer=None):
++    def decode_temporal(self, z, output_buffer=None, on_chunk_finalize=None):
+         chunk_dec = self.tokens_chunk_size * self.vae_ratio_t
+         split_count = int(self.token_drop > 0) + 1
+ 
+@@ -927,6 +927,11 @@
+                     part[:, :, :copy_frames, :, :]
+                 )
+                 write_pos += copy_frames
++            if on_chunk_finalize is not None:
++                # P87 (draft): optional per-chunk hook, called after this part's XPU->CPU copy is
++                # ENQUEUED (not completed); receives (output_buffer, frames_finalized_so_far).
++                # Default None -> byte-identical legacy behavior.
++                on_chunk_finalize(dec, write_pos)
+ 
+         for i in range(num_chunks):
+             t_start_idx = i * self.tokens_chunk_size
+@@ -987,15 +992,19 @@
+         # tiling is always on internally (the Sol decoder cannot tile at all); ignore tiling fallbacks
+         return self.decode(z)
+ 
+-    def decode(self, z, output_buffer=None):
++    def decode(self, z, output_buffer=None, on_chunk_finalize=None):
+         # z: [B, 24, T_lat, H_lat, W_lat] normalized latents -> float32 pixels [B, 3, T, H, W] in [0, 1]
+         latents_mean = self.latents_mean.view(1, -1, 1, 1, 1).to(z)
+         latents_std = self.latents_std.view(1, -1, 1, 1, 1).to(z)
+         z = z * latents_std + latents_mean
+ 
+         if self.noncausal:
++            if on_chunk_finalize is not None:
++                raise NotImplementedError("on_chunk_finalize is only supported on the stock temporal decoder")
+             return self.decode_noncausal(z, output_buffer)
+         if z.shape[2] == 1:
++            if on_chunk_finalize is not None:
++                raise NotImplementedError("on_chunk_finalize is only supported on the stock temporal decoder")
+             if self.still_frame is not None:
+                 dec = self._adaptive_decode(z, slice(self.still_frame, self.still_frame + 1))
+             else:
+@@ -1008,7 +1017,7 @@
+                 return dec
+             output_buffer.copy_(dec)
+             return output_buffer
+-        return self.decode_temporal(z, output_buffer)
++        return self.decode_temporal(z, output_buffer, on_chunk_finalize)
+ 
+ 
+ class PH3ImageVAE(MiniMaxH3VideoVAE):

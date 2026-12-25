@@ -1,0 +1,365 @@
+--- work/xpu/phase11/p11_run.py.p87.orig	2026-12-26 04:28:32.886724876 +0800
++++ work/xpu/phase11/p11_run.py	2026-12-26 04:28:49.120671807 +0800
+@@ -30,9 +30,11 @@
+ """
+ import argparse
+ import ctypes
++import inspect
+ import json
+ import math
+ import os
++import queue
+ import sys
+ import threading
+ import time
+@@ -61,7 +63,7 @@
+         "minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+ VIDEO_VAE = "/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors"
+ AUDIO_VAE = "/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_audio_vae_fp32.safetensors"
+-VENDOR = "/home/imbelliz/h3-intel/vendor/ComfyUI"
++VENDOR = os.environ.get("P87_VENDOR") or "/home/imbelliz/h3-intel/vendor/ComfyUI"  # P87: tree vendor snapshot (patched vae.py) override
+ 
+ HIDDEN, TEXT_DIM, HEADS, HDIM, INNER, FFN = 5376, 5120, 56, 128, 7168, 14336
+ VIDEO_OUT, AUDIO_OUT = 96, 32
+@@ -176,7 +178,10 @@
+     _timers = os.environ.get("P11_VAE_TIMERS") == "1"              # per-segment timers (measurement)
+     _async_io = os.environ.get("P11_VAE_ASYNC_IO") == "1"          # npy+previews on a worker thread
+     _audio_thread = os.environ.get("P11_VAE_AUDIO_THREAD") == "1"  # audio load+decode on a worker thread
++    _stream_req = os.environ.get("P11_VAE_STREAM_MUX") == "1"      # P87: streaming chunked mux (needs the vendor on_chunk_finalize kwarg)
+     _seg = {}
++    fps = 24
++    out_mp4 = os.path.join(args.out_dir, out_name + ".mp4")  # defined early: the stream consumer (started pre-decode) closes over it
+ 
+     def _mark(key, t0):
+         dt = time.time() - t0
+@@ -201,10 +206,168 @@
+     _mark("t_video_load_s", t0)
+     print(f"[orch] video VAE loaded {timings['video_vae_load_s']:.1f}s", flush=True)
+ 
++    # ---- P87 streaming chunked mux (default OFF; fail-closed to the legacy whole-file path) ----
++    # When enabled AND the vendored MiniMaxH3VideoVAE.decode_temporal accepts on_chunk_finalize
++    # (vendor snapshot patch), each chunk's XPU->CPU output copy is followed by a queue-progress
++    # event; a consumer thread converts the chunk to uint8, h264-encodes and muxes it WHILE the
++    # decode is still running. The container/stream/packet order matches the legacy single-pass
++    # mux, so the mp4 is expected byte-identical; any failure discards the partial file and re-muxes
++    # with the exact legacy path (no broken output). No new GPU kernels; single in-order queue.
++    _stream = False
++    _stream_state = {"err": [], "result": None}
++    _parts_q = _audio_q = _fr_all_ready = None
++    _fr_all = None
++    _on_chunk = None
++    _stream_thread = None
++    _stream_timeout_s = float(os.environ.get("P11_VAE_STREAM_TIMEOUT_S", "600"))
++    if _stream_req:
++        try:
++            _fsm = vvae.first_stage_model
++            if "on_chunk_finalize" not in inspect.signature(_fsm.decode_temporal).parameters:
++                raise RuntimeError("vendored decode_temporal has no on_chunk_finalize kwarg (vendor snapshot patch missing)")
++            _out_shape = tuple(int(v) for v in _fsm.decode_output_shape(tuple(x_v.shape)))
++            _t_frames, _h, _w = _out_shape[2], _out_shape[3], _out_shape[4]
++            import av  # fail-closed: streaming needs PyAV; import before the decode starts
++            _fr_all = np.empty((_t_frames, _h, _w, 3), dtype=np.uint8)
++            _parts_q = queue.Queue()
++            _audio_q = queue.Queue()
++            _fr_all_ready = threading.Event()
++
++            def _on_chunk_finalize(dec, write_pos):
++                # Runs on the decode (main) thread inside decode_temporal right after the chunk's
++                # XPU->CPU copy is enqueued; must stay O(microseconds): record a queue-progress
++                # event (completes when the queue reaches this copy, NOT later chunks) and hand
++                # (event, buffer, end_frame) to the consumer thread.
++                ev = torch.xpu.Event() if torch.xpu.is_available() else None
++                if ev is None:
++                    raise RuntimeError("torch.xpu.Event unavailable; cannot track chunk progress")
++                ev.record()
++                _parts_q.put((ev, dec, int(write_pos)))
++
++            def _mux_legacy_whole(fr_src, wav_src):
++                # Exact copy of the legacy whole-file mux (p85 path), used only as the streaming
++                # fallback so a failed stream never emits a broken file. fr_src: (T,H,W,3) uint8.
++                t_mux = time.time()
++                container = av.open(out_mp4, mode="w")
++                vstream = container.add_stream("libx264", rate=24)
++                vstream.width = fr_src.shape[2]
++                vstream.height = fr_src.shape[1]
++                vstream.pix_fmt = "yuv420p"
++                vstream.options = {"crf": "20", "preset": "fast"}
++                astream = None
++                if wav_src is not None:
++                    astream = container.add_stream("aac", rate=32000)
++                    astream.layout = "stereo"
++                for i in range(fr_src.shape[0]):
++                    frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(fr_src[i]), format="rgb24")
++                    for pkt in vstream.encode(frame):
++                        container.mux(pkt)
++                for pkt in vstream.encode():
++                    container.mux(pkt)
++                if wav_src is not None:
++                    a = wav_src[0].float().clamp(-1, 1)
++                    if a.ndim == 1:
++                        a = a[:, None]
++                    pcm = (a.numpy() * 32767).astype(np.int16)
++                    af = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout="stereo")
++                    af.sample_rate = 32000
++                    af.pts = 0
++                    for pkt in astream.encode(af):
++                        container.mux(pkt)
++                    for pkt in astream.encode():
++                        container.mux(pkt)
++                container.close()
++                return time.time() - t_mux
++
++            def _stream_mux_job():
++                # Consumer thread: owns the PyAV container; converts finalized chunks to uint8 and
++                # encodes+muxes them while the decode runs; encodes audio at the end; closes.
++                try:
++                    _t_sm = time.time()
++                    container = av.open(out_mp4, mode="w")
++                    vstream = container.add_stream("libx264", rate=24)
++                    vstream.width = _w
++                    vstream.height = _h
++                    vstream.pix_fmt = "yuv420p"
++                    vstream.options = {"crf": "20", "preset": "fast"}
++                    # added upfront in the same order as the legacy mux (video, then audio); if the
++                    # audio later fails, the fallback discards this file and re-muxes without audio
++                    astream = container.add_stream("aac", rate=32000)
++                    astream.layout = "stereo"
++                    s = 0
++                    while s < _t_frames:
++                        ev, dec, pos = _parts_q.get(timeout=_stream_timeout_s)
++                        if ev is None:
++                            raise RuntimeError("no xpu event for chunk progress")
++                        ev.synchronize()  # waits only until the queue reaches THIS chunk's copy
++                        if dec.device.type != "cpu":
++                            raise RuntimeError(f"stream mux expects the output buffer on cpu, got {dec.device}")
++                        if pos <= s:
++                            continue
++                        part = dec[:, :, s:pos].movedim(1, -1)
++                        fr_chunk = (part.clamp(0, 1) * 255).round().to(torch.uint8).numpy()[0]
++                        _fr_all[s:pos] = fr_chunk
++                        for i in range(s, pos):
++                            frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(_fr_all[i]), format="rgb24")
++                            for pkt in vstream.encode(frame):
++                                container.mux(pkt)
++                        s = pos
++                    _fr_all_ready.set()
++                    for pkt in vstream.encode():
++                        container.mux(pkt)
++                    wav = _audio_q.get(timeout=_stream_timeout_s)
++                    if wav is None:
++                        raise RuntimeError("audio decode failed; fallback re-muxes without audio")
++                    a = wav[0].float().clamp(-1, 1)
++                    if a.ndim == 1:
++                        a = a[:, None]
++                    pcm = (a.numpy() * 32767).astype(np.int16)
++                    af = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout="stereo")
++                    af.sample_rate = 32000
++                    af.pts = 0
++                    for pkt in astream.encode(af):
++                        container.mux(pkt)
++                    for pkt in astream.encode():
++                        container.mux(pkt)
++                    container.close()
++                    _stream_state["result"] = {"mux_s": round(time.time() - _t_sm, 4), "frames": s}
++                except Exception as e:  # main thread decides: fallback to the legacy whole-file path
++                    import traceback; traceback.print_exc()
++                    _stream_state["err"].append(e)
++
++            _stream_thread = threading.Thread(target=_stream_mux_job, name="vae-stream-mux", daemon=True)
++            _stream_thread.start()
++            _stream = True
++            print(f"[orch] stream mux: enabled (frames={_t_frames}, {_w}x{_h}, chunks via on_chunk_finalize)", flush=True)
++        except Exception as e:
++            _stream = False
++            print(f"[orch] stream mux: DISABLED (fail-closed -> legacy whole-file mux): {e!r}", flush=True)
++
+     t0 = time.time()
+-    with torch.no_grad():
+-        vlat = x_v.to(device=mm.vae_device(), dtype=torch.float32)
+-        frames = vvae.decode(vlat)
++    _stream_shadow = None
++    if _stream:
++        # Bind the callback through an instance-level decode wrapper (p86 monkeypatch pattern);
++        # sd.py's chunked-io prealloc path calls first_stage_model.decode(output_buffer=...) and
++        # decode_output_shape() separately, so vae_options={} must stay empty (decode_output_shape
++        # does not accept the callback).
++        _fsm = vvae.first_stage_model
++        _orig_fsm_decode = _fsm.decode
++
++        def _decode_with_cb(z, output_buffer=None, **kw):
++            return _orig_fsm_decode(z, output_buffer=output_buffer, on_chunk_finalize=_on_chunk)
++
++        _fsm.decode = _decode_with_cb
++        _stream_shadow = _fsm
++    try:
++        with torch.no_grad():
++            vlat = x_v.to(device=mm.vae_device(), dtype=torch.float32)
++            frames = vvae.decode(vlat)
++    finally:
++        if _stream_shadow is not None:
++            try:
++                del _stream_shadow.decode  # remove the instance attribute; class method visible again
++            except AttributeError:
++                pass
+     if _timers and torch.xpu.is_available():
+         torch.xpu.synchronize()  # measurement only: include the async queue drain in the decode timer
+     timings["video_vae_decode_s"] = time.time() - t0
+@@ -213,23 +376,43 @@
+           f"range=[{frames.min():.3f},{frames.max():.3f}]", flush=True)
+ 
+     t0 = time.time()
+-    fr = (frames.clamp(0, 1) * 255).round().to(torch.uint8).cpu()
+-    if fr.ndim == 5:
+-        fr = fr[0]
+-    _mark("t_uint8_d2h_s", t0)
++    if _stream:
++        # fr_all completes when the consumer syncs the final part (its event fires near the decode
++        # tail); the whole-tensor uint8 conversion is replaced by the per-chunk conversion that the
++        # consumer already performed inside the decode window. Fail fast if the consumer errored.
++        _deadline = time.time() + _stream_timeout_s
++        while not _fr_all_ready.is_set():
++            if _stream_state["err"] or time.time() > _deadline:
++                break
++            _fr_all_ready.wait(0.5)
++        if not _fr_all_ready.is_set():
++            _stream_state["err"].append(RuntimeError("fr_all not complete (consumer error or timeout)"))
++    if _stream and not _stream_state["err"]:
++        fr = _fr_all  # numpy (T,H,W,3) uint8, byte-identical to the legacy conversion
++        _mark("t_uint8_d2h_s", t0)
++    else:
++        if _stream:
++            print(f"[orch] stream mux FAILED -> legacy whole-file fallback: {_stream_state['err'][0]!r}", flush=True)
++            timings["stream_mux_fell_back"] = True
++            _stream = False
++        fr = (frames.clamp(0, 1) * 255).round().to(torch.uint8).cpu()
++        if fr.ndim == 5:
++            fr = fr[0]
++        _mark("t_uint8_d2h_s", t0)
+ 
+     art_err = []
+ 
+     def _write_artifacts():
+         try:
++            arr = fr if isinstance(fr, np.ndarray) else fr.numpy()  # streaming: fr is already numpy
+             t = time.time()
+-            np.save(os.path.join(args.out_dir, "frames_uint8.npy"), fr.numpy())
++            np.save(os.path.join(args.out_dir, "frames_uint8.npy"), arr)
+             _mark("t_np_save_s", t)
+             t = time.time()
+             try:
+                 from PIL import Image
+-                for idx in sorted(set((0, fr.shape[0] // 4, fr.shape[0] // 2, 3 * fr.shape[0] // 4, fr.shape[0] - 1))):
+-                    Image.fromarray(fr[idx].numpy(), "RGB").save(os.path.join(args.out_dir, f"preview_{idx:03d}.png"))
++                for idx in sorted(set((0, arr.shape[0] // 4, arr.shape[0] // 2, 3 * arr.shape[0] // 4, arr.shape[0] - 1))):
++                    Image.fromarray(arr[idx], "RGB").save(os.path.join(args.out_dir, f"preview_{idx:03d}.png"))
+             except Exception as e:
+                 print("[orch] PIL preview skipped:", e)
+             _mark("t_previews_s", t)
+@@ -280,46 +463,69 @@
+         if not audio_err:
+             audio_wav = _audio_job.wav
+ 
+-    t_av0 = time.time()
+-    import av
+-    _mark("t_av_import_s", t_av0)
+-    fps = 24
+-    out_mp4 = os.path.join(args.out_dir, out_name + ".mp4")
++    if not _stream:
++        t_av0 = time.time()
++        import av
++        _mark("t_av_import_s", t_av0)
+     shape = fr.shape
+-    t0 = time.time()
+-    container = av.open(out_mp4, mode="w")
+-    vstream = container.add_stream("libx264", rate=fps)
+-    vstream.width = shape[2]
+-    vstream.height = shape[1]
+-    vstream.pix_fmt = "yuv420p"
+-    vstream.options = {"crf": "20", "preset": "fast"}
+-    astream = None
+-    if audio_wav is not None:
+-        sr = 32000
+-        astream = container.add_stream("aac", rate=sr)
+-        astream.layout = "stereo"
+-    for i in range(shape[0]):
+-        frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(fr[i].numpy()), format="rgb24")
+-        for pkt in vstream.encode(frame):
+-            container.mux(pkt)
+-    for pkt in vstream.encode():
+-        container.mux(pkt)
+-    if audio_wav is not None:
+-        a = audio_wav[0].float().clamp(-1, 1)
+-        if a.ndim == 1:
+-            a = a[:, None]
+-        pcm = (a.numpy() * 32767).astype(np.int16)
+-        layout = "stereo" if a.shape[-1] == 2 else "mono"
+-        af = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout=layout)
+-        af.sample_rate = sr
+-        af.pts = 0
+-        for pkt in astream.encode(af):
+-            container.mux(pkt)
+-        for pkt in astream.encode():
++    if _stream:
++        # hand the audio result to the consumer; it encodes aac and closes the container
++        t0 = time.time()
++        _audio_q.put(audio_wav)
++        _stream_thread.join(timeout=_stream_timeout_s)
++        if _stream_thread.is_alive():
++            _stream_state["err"].append(RuntimeError("stream consumer did not finish (join timeout)"))
++        if _stream_state["err"]:
++            # FAIL-CLOSED: discard the partial streamed file and re-mux with the exact legacy path
++            print(f"[orch] stream mux FAILED -> legacy whole-file fallback: {_stream_state['err'][0]!r}", flush=True)
++            timings["stream_mux_fell_back"] = True
++            try:
++                os.remove(out_mp4)
++            except OSError:
++                pass
++            timings["mux_s"] = _mux_legacy_whole(fr, audio_wav)
++        else:
++            timings["mux_s"] = _stream_state["result"]["mux_s"]
++        _mark("t_mux_s", t0)
++        if _timers:
++            _seg["t_stream_mux_consumer_s"] = None if _stream_state["err"] else _stream_state["result"]["mux_s"]
++        timings["stream_mux"] = {"enabled": True, "fell_back": bool(_stream_state["err"]),
++                                 "frames": _stream_state["result"]["frames"] if _stream_state["result"] else None}
++    else:
++        t0 = time.time()
++        container = av.open(out_mp4, mode="w")
++        vstream = container.add_stream("libx264", rate=fps)
++        vstream.width = shape[2]
++        vstream.height = shape[1]
++        vstream.pix_fmt = "yuv420p"
++        vstream.options = {"crf": "20", "preset": "fast"}
++        astream = None
++        if audio_wav is not None:
++            sr = 32000
++            astream = container.add_stream("aac", rate=sr)
++            astream.layout = "stereo"
++        for i in range(shape[0]):
++            frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(fr[i].numpy()), format="rgb24")
++            for pkt in vstream.encode(frame):
++                container.mux(pkt)
++        for pkt in vstream.encode():
+             container.mux(pkt)
+-    container.close()
+-    timings["mux_s"] = time.time() - t0
+-    _mark("t_mux_s", t0)
++        if audio_wav is not None:
++            a = audio_wav[0].float().clamp(-1, 1)
++            if a.ndim == 1:
++                a = a[:, None]
++            pcm = (a.numpy() * 32767).astype(np.int16)
++            layout = "stereo" if a.shape[-1] == 2 else "mono"
++            af = av.AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout=layout)
++            af.sample_rate = sr
++            af.pts = 0
++            for pkt in astream.encode(af):
++                container.mux(pkt)
++            for pkt in astream.encode():
++                container.mux(pkt)
++        container.close()
++        timings["mux_s"] = time.time() - t0
++        _mark("t_mux_s", t0)
+     timings["total_s"] = time.time() - t_total0
+     if art_thread is not None:
+         art_thread.join()
