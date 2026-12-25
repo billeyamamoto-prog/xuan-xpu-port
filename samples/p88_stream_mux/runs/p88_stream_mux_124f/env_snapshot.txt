@@ -1,0 +1,19 @@
+2026-12-26T05:18:54+08:00
+tag=p88_stream_mux_124f timeout=900
+P87_VENDOR=/tmp/xuan-xpu-p88/vendor_snapshot/ComfyUI P11_VAE_STREAM_MUX=1 P11_VAE_STREAM_TIMEOUT_S=<unset>
+P11_VAE_TIMERS=1 P11_VAE_ASYNC_IO=1 P11_VAE_AUDIO_THREAD=1
+P86_VAE_DECODE_PROF=<unset> P11_ATTN_MICRO=<unset> P10_VSCALE=<unset>
+lib md5: 7451dda597980f80c4d8cfe64706d4e7  /tmp/xuan-xpu-p88/build/libp10dit.so
+src md5:
+a9289b8cedf028956419b3f2d5db4818  /tmp/xuan-xpu-p88/work/xpu/phase11/p11_run.py
+07ac259e50e7f8f739468d8f73232c74  /tmp/xuan-xpu-p88/work/xpu/phase11/p11_run.py.p87.1.orig
+3b70db9420bedbac4c39e2bf6071e28a  /tmp/xuan-xpu-p88/work/xpu/phase11/p11_run.py.p87.orig
+5e63083b56c395d4cbbd0c160a875b31  /tmp/xuan-xpu-p88/work/xpu/phase11/p11_run.py.p85.orig
+vendor snapshot md5:
+b30098d1b6886cc6f4f1fd6f7d34a04f  /tmp/xuan-xpu-p88/vendor_snapshot/ComfyUI/comfy/ldm/minimax/vae.py
+46834758bfc58a95c89706249fbc77ca  /tmp/xuan-xpu-p88/vendor_snapshot/ComfyUI/comfy/ldm/minimax/vae.py.p87.orig
+fb5879f9f71a9d4ba4ceac0322e1bbe0  /tmp/xuan-xpu-p88/vendor_snapshot/ComfyUI/comfy/sd.py
+096aeacedb7e12ff07d1c856c3d9a4d0  /tmp/xuan-xpu-p88/vendor_snapshot/ComfyUI/comfy/ops.py
+latents: a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0  /tmp/xuan-xpu-p88/runs/p82_default_res8/out/final_latents.pt
+python: 2.15.0+xpu
+icpx: 

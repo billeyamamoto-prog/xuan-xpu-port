@@ -1,0 +1,25 @@
+{
+ "vae_stage": true,
+ "video_vae_load_s": 0.10281562805175781,
+ "video_vae_decode_s": 55.46652674674988,
+ "mux_s": 57.9201,
+ "stream_mux": {
+  "enabled": true,
+  "fell_back": false,
+  "frames": 124
+ },
+ "total_s": 60.34512543678284,
+ "p84_segments": {
+  "t_load_latents_s": 0.0824,
+  "t_comfy_import_s": 2.2918,
+  "t_video_load_s": 0.1028,
+  "t_decode_s": 55.4665,
+  "t_uint8_d2h_s": 0.1726,
+  "t_np_save_s": 0.1096,
+  "t_audio_load_s": 0.1296,
+  "t_previews_s": 1.1027,
+  "t_audio_decode_s": 1.8153,
+  "t_mux_s": 0.0452,
+  "t_stream_mux_consumer_s": 57.9201
+ }
+}

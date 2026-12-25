@@ -1,0 +1,10 @@
+--- work/xpu/phase11/p11_run.py.p87.1.orig	2026-12-26 05:16:41.449784954 +0800
++++ work/xpu/phase11/p11_run.py	2026-12-26 05:16:45.032693297 +0800
+@@ -352,6 +352,7 @@
+         # does not accept the callback).
+         _fsm = vvae.first_stage_model
+         _orig_fsm_decode = _fsm.decode
++        _on_chunk = _on_chunk_finalize  # P87.1 fix: the callback must be bound (was left None -> hook never fired)
+ 
+         def _decode_with_cb(z, output_buffer=None, **kw):
+             return _orig_fsm_decode(z, output_buffer=output_buffer, on_chunk_finalize=_on_chunk)
