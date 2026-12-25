@@ -21,7 +21,7 @@
 - 執行環境：Ubuntu / B70，owner 的 ComfyUI / model / venv 保持唯讀；新工具與建置放在 `/tmp`
 - 安全限制：保持 B70 開機、單 process / 單 queue / 單 handle、VRAM < 28 GiB、單一 kernel launch ≤ 98,304 work-items、SLM ≤ 131,072 B、device pointer only、event chain、fail-closed；遇 segfault / timeout / engine reset / Oops / OOM / zombie / SSH 無反應立即停手，不重試、不自行 reboot/poweroff。
 
-## 目前已完成（截至 2026-12-25，Phase 82）
+## 目前已完成（截至 2026-12-25，Phase 83）
 
 - **完整 XPU 移植**：xuan 的 MiniMax-H3 流程（DiT、text refiner、video/audio VAE、tokenizer、mux 等）已移植並在 B70 上跑通；相關 API / ABI 修復、精確 rounding、記憶體與 SLM 限制對齊都記錄在各 Phase 報告與 `xpu/phase*/patches/`。
 - **品質 parity（video gold parity MET）**：
@@ -47,6 +47,7 @@
 - **Phase 80（Roadmap M1.2 結果）**：找到 Phase 79 video NaN 根因並修正（`w.delta + r0*HIDDEN` chunk 邊界 OOB，只改 fused_mlp 分支；patch `p80_p10_long_dit_mlp_delta_fix.patch`）。MLP-only full p10 1-step（KV=0）GATE PASS、latents 全 finite（video 0 NaN；vs old video relL2 1.51e-2/cos 0.99992、audio 2.57e-2），但 MLP **44.14 s vs dense 3.43 s（12.86× 慢）**：P68PROF 證實 `rt=64` 行瓦片每層重讀 148 GB 權重（7,398.8 GB/forward），oneDNN cache 只有 2 miss；依 Roadmap M1.2 止損線（需 ≥1.2 s/step 節省）**結案，不收割**；fused toggles 保持 default 0。若要做 MLP 加速，需改為 large M=8192 GEMM + fused epilogue，不再用 rt=64/32 行瓦片。
 - **Phase 81（Roadmap M1.3 結果）**：NIMNIM `P11_ATTN_MICRO_ALIAS`/chunk patch 原樣 apply、build rc=0、host mirror 8/8 PASS；B70 B1 1-step（micro0 / micro1+alias / micro3+alias）全 bit-identical（sha256 相同）：VRAM 峰值 23,795 / 24,094 / 25,145 MiB；B2 8-step micro1+alias GATE PASS、L2 bit-identical（sha256 `a211c114…`）、forward avg **25,165.5 ms/step（−904.2 ms/step、−3.47%）**、VRAM peak **24,491 MiB（≤25.0 GiB ✓）**、host avail min 27,298 MiB、power 403 W、core 69°C；resets 0→0、0 事故、0 retry。p75 文件 VRAM 舊值 24,318/26,022 是 current 單點；Phase 81 以 mon_summary max 重算為 **24,507/26,295 MiB**。建議正式 default 用 `P11_ATTN_MICRO=1`（8-step；micro3+alias 之 8-step B3 與 chunk=8192 待測）。
 - **Phase 82（Roadmap M1.3 預設化）**：p10 預設正式改為 `P11_ATTN_MICRO=1`（`kMicroDefault=1`，alias default1；env 0/1/2/3 與 CHUNK/ALIAS override 不變），`libp10dit.so` build rc=0（md5 `7451dda5…`）。Run1（完全不設 env，8-step）GATE PASS、rc=0、wall 214.41s、forward avg **25,137.2 ms/step（−932.5 ms/step、−3.58% vs old 26,069.7）**、ws 2,808.2 MiB、VRAM peak **24,491 MiB（≤25.0 GiB ✓）**、latents sha256 `a211c114…` bit-identical。Run2（B3 micro3 + chunk8192，8-step）GATE PASS、wall 214.73s、25,177.2 ms/step（+40 ms 噪音）、VRAM 24,491 MiB、同 sha256。resets 0→0、0 事故、0 retry。目前 default 已切 micro1；micro3+chunk16384 的 8-step VRAM（預期 ~25.6 GiB）未驗，micro3 目前無證實速度好處。
+- **Phase 83（Roadmap M1.4 VAE baseline）**：p83 tree 用 p11_run.py `--stage vae`（vendored ComfyUI VAE）跑唯一一次 gated 124f/1344×768 baseline：rc=0、wall **70.968 s**、video decode **55.526 s**、audio 1.833 s、mux 1.747 s、timings total 69.624 s、VRAM peak 6,296 MiB、host avail min 24,796 MiB、power 253 W、core 57°C/mem 66°C、resets 0→0、healthy 3。10.09s gap 重現為 **10.518 s**（loads 0.526 + stage wall−timings 1.343；最大候選為 p11_run.py 的 frames→uint8→np.save(384MB)→previews 段，Phase 84 需內部計時確認）。`R9700_VAE_PROFILE` 只在 xuan HIP VAE lib，不在 vendor ComfyUI path；外鄉人 M1.4 C++ patch（conv3d any/tile env）與此路徑未整合，需 Phase 84 profiling 後再判斷。
 - **其他**：聲學/影像 VAE、LoRA、checkpoint loader、Stage C/E、model-compat 等子模組已有 compile/host tests 與 Phase 報告；部分仍待 B70 GPU parity（見各 Phase 報告）。
 
 ## 目前遇到的主要問題（需要雲端強模型指路）
