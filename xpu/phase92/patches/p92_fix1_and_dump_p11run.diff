@@ -1,0 +1,164 @@
+--- a/xpu/phase11/p11_run.py
++++ b/xpu/phase11/p11_run.py
+@@ -591,7 +591,24 @@
+     out_name = args.name or "xuan_xpu_p11"
+     # M3.1 spectral mode: default off (byte-identical path); env fallback.
+     spectral_mode = args.spectral or os.environ.get("P11_SPECTRAL", "off").lower()
+-    assert spectral_mode in ("off", "on", "speed"), spectral_mode
++    assert spectral_mode in ("off", "on", "speed", "step0"), spectral_mode
++    # Phase 91 diagnostics/fixes knobs:
++    #   P11_SPECTRAL_DUMP=<dir>  dump per-step velocity tensors for the A/B
++    #     (full-res runs: mv_full_s<i>.f32; spectral runs: vrows_low_s<i>.f32
++    #     pre-upsample + mv_low_s<i>.f32 post-upsample, all f32)
++    #   P11_SPECTRAL_COMP=<lambda>  high-frequency compensation (default 0):
++    #     mv += lambda * (x - up(down(x))) -- restores the input's hf residual
++    #     in the returned velocity; signed, measured in the trial.
++    #   P11_SPECTRAL_DOWN=bilinear|area  downsample filter (default bilinear;
++    #     'area' = true box average, less aliasing of the carried hf noise).
++    spectral_dump = os.environ.get("P11_SPECTRAL_DUMP", "").rstrip("/")
++    try:
++        spectral_comp = float(os.environ.get("P11_SPECTRAL_COMP", "0") or 0)
++    except ValueError:
++        spectral_comp = 0.0
++    spectral_down = os.environ.get("P11_SPECTRAL_DOWN", "bilinear").lower()
++    if spectral_down not in ("bilinear", "area"):
++        spectral_down = "bilinear"
+ 
+     if args.stage == "vae":
+         return run_vae_stage(args, t_total0)
+@@ -642,13 +659,27 @@
+     # ---------------------------------------------------------------
+     spectral_states = {}
+     if spectral_mode != "off":
+-        _plan = {"on": [(0, 2, 2.0 / 3.0)], "speed": [(0, 3, 0.5)]}[spectral_mode]
++        _plan = {"on": [(0, 2, 2.0 / 3.0)], "speed": [(0, 3, 0.5)],
++                 "step0": [(0, 1, 2.0 / 3.0)]}[spectral_mode]
+         for (s0, s1, f) in _plan:
+             hl = max(2, int(lat_h * f) // 2 * 2)
+             wl = max(2, int(lat_w * f) // 2 * 2)
+             lay = L.PackedLayout(Ltext, latent_t, hl, wl, audio_t)
+-            cs_l = L.rope_cos_sin(lay.position_ids, inv_freq)
++            # Phase 91 fix (probe D): the reduced PackedLayout derives the audio
++            # tokens' w anchors (target_w) from ITS OWN video grid, silently
++            # shifting every audio token's RoPE w phase (~0.5 rad on the lowest
++            # frequency vs the trained layout; probe D measured audio-row cos
++            # diff 0.486 / sin diff 0.110). The audio does not move with the
++            # video grid: pin the audio rows' w column to the FULL layout's
++            # values before building the tables. Text/audio offsets are
++            # identical in both layouts (video is the last segment).
+             seg_l = {k: (a, b) for a, b, k in lay.segments}
++            aa_l, ab_l = seg_l["audio"]
++            seg_f = {k: (a, b) for a, b, k in layout.segments}
++            aa_f, ab_f = seg_f["audio"]
++            assert (aa_l, ab_l) == (aa_f, ab_f), "audio offset mismatch"
++            lay.position_ids[aa_l:ab_l, 2] = layout.position_ids[aa_f:ab_f, 2]
++            cs_l = L.rope_cos_sin(lay.position_ids, inv_freq)
+             spectral_states[s1] = {          # keyed by LAST spectral step idx
+                 "steps": (s0, s1), "S": lay.seq_len, "layout": lay,
+                 "cosf": cs_l[0].contiguous().numpy().astype(np.float32),
+@@ -790,7 +821,7 @@
+     timings["mlp_ms"] = []
+     timings["upload_ms"] = []
+ 
+-    def model_step(x_v_c, x_a_c, sigma_v):
++    def model_step(x_v_c, x_a_c, sigma_v, si=-1):
+         ts = max(float(sigma_v), 1e-6)
+         sigma_a = L.time_shift_sigma(ts, SHIFT_V, SHIFT_A)
+         carry = sigma_a / ts
+@@ -815,9 +846,17 @@
+         carry_term = (1.0 - audio_scale) * (x_a_c * carry)
+         coef = 1.0 + (audio_scale - 1.0) * sigma_a
+         out_a = carry_term + coef * raw_a
++        if spectral_dump:   # Phase 92: read-only A/B dumps (off path unchanged otherwise)
++            os.makedirs(spectral_dump, exist_ok=True)
++            raw_v[0].to(torch.float32).contiguous().numpy().tofile(
++                f"{spectral_dump}/mv_full_s{si}.f32")
++            x_v_c[0].to(torch.float32).contiguous().numpy().tofile(
++                f"{spectral_dump}/xv_full_s{si}.f32")
++            out_a[0].to(torch.float32).contiguous().numpy().tofile(
++                f"{spectral_dump}/ma_full_s{si}.f32")
+         return raw_v, out_a
+ 
+-    def model_step_spectral(x_v_c, x_a_c, sigma_v, st):
++    def model_step_spectral(x_v_c, x_a_c, sigma_v, st, si=-1):
+         """M3.1 spectral variant: video forward at the reduced grid; the
+         velocity is upsampled (per-frame bilinear, out-of-place) to the full
+         grid BEFORE the scheduler sees it. Audio/text paths and all scheduler
+@@ -830,10 +869,13 @@
+             if cur_reset["S"] != st["S"]:
+                 lib.reset(st["S"], M_FIXED, args.chunk)
+                 cur_reset["S"] = st["S"]
++            _ikw = {"mode": spectral_down}
++            if spectral_down == "bilinear":
++                _ikw["align_corners"] = False
+             x_v_low = torch.nn.functional.interpolate(
+                 x_v_c[0].reshape(24 * latent_t, 1, lat_h, lat_w),
+-                size=(st["hl"], st["wl"]), mode="bilinear",
+-                align_corners=False).reshape(1, 24, latent_t, st["hl"], st["wl"])
++                size=(st["hl"], st["wl"]), **_ikw).reshape(
++                1, 24, latent_t, st["hl"], st["wl"])
+             vrows_l = patchify_video(x_v_low).contiguous().numpy()
+             arows = pack_audio(x_a_c * carry).contiguous().numpy()
+             ve, msv = lib.embed(0, torch.from_numpy(vrows_l), torch.bfloat16)
+@@ -857,19 +899,47 @@
+             timings["kv_ms"].append(mkv)
+             timings["mlp_ms"].append(mmlp)
+             raw_v_low = -unpatchify_video(vrows, latent_t, st["hl"] // 2, st["wl"] // 2, 24)
++            _ukw = {"mode": "bilinear", "align_corners": False}
+             raw_v = -torch.nn.functional.interpolate(
+                 raw_v_low[0].reshape(24 * latent_t, 1, st["hl"], st["wl"]),
+-                size=(lat_h, lat_w), mode="bilinear",
+-                align_corners=False).reshape(1, 24, latent_t, lat_h, lat_w).to(raw_v_low.dtype)
++                size=(lat_h, lat_w), **_ukw).reshape(
++                1, 24, latent_t, lat_h, lat_w).to(raw_v_low.dtype)
++            if spectral_dump:
++                os.makedirs(spectral_dump, exist_ok=True)
++                # Phase 92 fix: vrows is a torch tensor here (np.ndarray only
++                # under the mock-lib self-test) -> astype would raise and trip
++                # the fail-closed fallback inside the dump branch.
++                (vrows.numpy() if hasattr(vrows, "numpy") and not isinstance(vrows, np.ndarray)
++                 else vrows).astype(np.float32).tofile(
++                    f"{spectral_dump}/vrows_low_s{si}.f32")
++                raw_v[0].to(torch.float32).contiguous().numpy().tofile(
++                    f"{spectral_dump}/mv_low_s{si}.f32")
++            if spectral_comp:
++                # hf compensation: the input's high-frequency residual is
++                # invisible to the low-res pass; add it back into the returned
++                # velocity (signed lambda, default 0 = off, measured in trial).
++                x_back = torch.nn.functional.interpolate(
++                    torch.nn.functional.interpolate(
++                        x_v_c[0].reshape(24 * latent_t, 1, lat_h, lat_w),
++                        size=(st["hl"], st["wl"]), **_ikw),
++                    size=(lat_h, lat_w), **_ukw).reshape(
++                    1, 24, latent_t, lat_h, lat_w)
++                raw_v = raw_v + spectral_comp * (x_v_c - x_back.to(x_v_c.dtype))
+             raw_a = -unpack_audio(arows)
+             carry_term = (1.0 - audio_scale) * (x_a_c * carry)
+             coef = 1.0 + (audio_scale - 1.0) * sigma_a
+             out_a = carry_term + coef * raw_a
++            if spectral_dump:   # Phase 92: read-only A/B dumps (s0 only = one step in A/B)
++                os.makedirs(spectral_dump, exist_ok=True)
++                x_v_c[0].to(torch.float32).contiguous().numpy().tofile(
++                    f"{spectral_dump}/xv_low_s{si}.f32")
++                out_a[0].to(torch.float32).contiguous().numpy().tofile(
++                    f"{spectral_dump}/ma_low_s{si}.f32")
+             return raw_v, out_a
+         except Exception as e:   # fail-closed: full-res step instead
+             print(f"[orch] spectral step failed ({e!r}) -> full-res fallback",
+                   flush=True)
+-            return model_step(x_v_c, x_a_c, sigma_v)
++            return model_step(x_v_c, x_a_c, sigma_v, si)
+ 
+     def model_step_auto(x_v_c, x_a_c, sigma_v, si):
+         st = spectral_for(si)
+@@ -877,8 +947,8 @@
+             if cur_reset["S"] != S:
+                 lib.reset(S, M_FIXED, args.chunk)
+                 cur_reset["S"] = S
+-            return model_step(x_v_c, x_a_c, sigma_v)
+-        return model_step_spectral(x_v_c, x_a_c, sigma_v, st)
++            return model_step(x_v_c, x_a_c, sigma_v, si)
++        return model_step_spectral(x_v_c, x_a_c, sigma_v, st, si)
+ 
+     t0 = time.time()
+     if args.sampler == "euler":

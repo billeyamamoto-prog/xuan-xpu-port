@@ -1,0 +1,14 @@
+2026-12-25T23:28:49Z
+resets=0
+oops=0
+oom=0
+zombies=0
+healthy=3
+avail_mib=29360
+  GPU Utilization (%)          Tile 0: 0                                                             
+  GPU Power (W)                Tile 0: avg: 58, min: 58, max: 59, current: 58                        
+  GPU Core Temperature         Tile 0: avg: 42, min: 42, max: 42, current: 42                        
+  GPU Memory Temperature       Tile 0: avg: 42, min: 42, max: 42, current: 42                        
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228                    
+leftover=0
+ 07:28:50 up 18:34,  1 user,  load average: 0.14, 0.42, 0.38

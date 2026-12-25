@@ -1,0 +1,18 @@
+2026-12-26T07:25:45+08:00
+tag=spectral_ab1_on_fix1 steps=1 sampler=res_multistep timeout=600 spectral=on
+P87_VENDOR=/tmp/xuan-xpu-p92/vendor_snapshot/ComfyUI
+P10_VSCALE=0.000244140625 P11_SPECTRAL=on P11_SPECTRAL_DUMP=/tmp/xuan-xpu-p92/runs/spectral_ab1_on_fix1/dump P11_SPECTRAL_COMP=<unset>=0 P11_SPECTRAL_DOWN=<unset>=bilinear P11_ATTN_MICRO=<unset> P11_VAE_STREAM_MUX=<unset>
+lib md5:
+7451dda597980f80c4d8cfe64706d4e7  /tmp/xuan-xpu-p92/build/libp10dit.so
+runner md5 (p92 = p91 + NIMNIM FIX-1 patch + read-only A/B dump; p91 = p91_runner.before_fix1; base p90 = p11_run.py.p90.orig):
+dafb1dc8b26ab319c920038792ed9d5c  /tmp/xuan-xpu-p92/work/xpu/phase11/p11_run.py
+4f4c518a8a64099c71d900882eecd1a6  /tmp/xuan-xpu-p92/work/xpu/phase11/p91_runner.before_fix1
+a0e85412d35e126956aa902782c81e97  /tmp/xuan-xpu-p92/work/xpu/phase11/p11_run.py.p90.orig
+TE cache (reused; no TE stage in p11_run.py):
+502e5330df48a5343a1edcc32bd63a66496bf08c5670824ea830c6ba8d04e019  /tmp/xuan-xpu-p92/te_124f/cond.bf16
+660ec6bbeeab0891a8557a4009e35e46594dc151bf7530d85cb4bd0915193d44  /tmp/xuan-xpu-p92/te_124f/text_tags.i32
+eba60a8829e208fbf6a860cbc13017d53eccdbd62db558d5991ac0e293940dd7  /tmp/xuan-xpu-p92/te_124f/cond_meta.json
+latents anchor (p90 byte-identical anchor; NOT expected for on/speed):
+a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0  /tmp/xuan-xpu-p92/runs/p82_default_res8/out/final_latents.pt
+python: 2.15.0+xpu
+icpx: 

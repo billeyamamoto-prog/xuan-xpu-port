@@ -21,7 +21,7 @@
 - 執行環境：Ubuntu / B70，owner 的 ComfyUI / model / venv 保持唯讀；新工具與建置放在 `/tmp`
 - 安全限制：保持 B70 開機、單 process / 單 queue / 單 handle、VRAM < 28 GiB、單一 kernel launch ≤ 98,304 work-items、SLM ≤ 131,072 B、device pointer only、event chain、fail-closed；遇 segfault / timeout / engine reset / Oops / OOM / zombie / SSH 無反應立即停手，不重試、不自行 reboot/poweroff。
 
-## 目前已完成（截至 2026-12-25，Phase 91）
+## 目前已完成（截至 2026-12-25，Phase 92）
 
 - **完整 XPU 移植**：xuan 的 MiniMax-H3 流程（DiT、text refiner、video/audio VAE、tokenizer、mux 等）已移植並在 B70 上跑通；相關 API / ABI 修復、精確 rounding、記憶體與 SLM 限制對齊都記錄在各 Phase 報告與 `xpu/phase*/patches/`。
 - **品質 parity（video gold parity MET）**：
@@ -56,6 +56,7 @@
 - **Phase 89（Roadmap M1.4 預設化）**：`P11_VAE_STREAM_MUX`／`P11_VAE_ASYNC_IO`／`P11_VAE_AUDIO_THREAD` 的 unset default 改成 ON（env `=0` 可關閉；`P11_VAE_TIMERS` default OFF）；不設任何 `P11_VAE_*` env 的 gated default run：rc=0、streaming enabled/fell_back false/frames124、wall **61.710 s**、total **60.405 s**、decode 55.465 s、mux_s 57.8674（consumer 重疊）、VRAM 6,296 MiB、host avail min 24,945 MiB、power 251 W、56/64°C、resets 0→0、healthy 3；輸出全部 byte-identical anchors。備註：p89 gate 腳本曾因 TIMERS default OFF 誤印 GATE FAIL（run/invariants 正常，已修正腳本但未重跑）；legacy `STREAM_MUX=0`/combo/fail-closed trip test 未重驗。Roadmap M1.4 目前 VAE stage total 60.405 s／wall 61.710 s。
 - **Phase 90（目前最佳預設 E2E 實測）**：同一 session gated 序列（TE cache hit → DiT 8-step default micro1 → VAE default streaming/async/audio）：rc=0、GATE PASS、resets 0→0、healthy 3、0 事故；**DiT wall 218.970 s**（load 13.345／refiner 0.722／sampler 203.878；forward avg 25,120.4 ms/step）、**VAE wall 61.993 s**（total 60.616／decode 55.415／mux_s 57.90）→ **E2E 總 wall 280.963 s**（TE cache hit 未計 wall）；VRAM peak 24,491 MiB、host avail min 24,718 MiB、power 400 W、68/76°C；輸出全部 byte-identical anchors（latents `a211c114…`、mp4 `3a4c13da…`、wav `d5bb3569…`、frames `75ce3e6a…`）。**目前仍比 omni cold 267.57s 慢 13.39s（+5.0%）；Roadmap M1 ≤245s 差 35.96s（+14.7%）**。若加 TE cold 28.5s 估算 port cold≈309.5s。
 - **Phase 91（Roadmap M3.1 Spectral Tracing 首次 B70 測試）**：spectral patch reconcile 到 p90 tree（p11_run.py md5 4f4c518a；off default inert；fail-closed）guard PASS；唯一一次 gated `P11_SPECTRAL=on` 8-step DiT run：rc=0、GATE PASS、resets 0→0、healthy 3；**DiT wall 182.264 s（vs p90 218.970，−36.7 s）**，spectral-step forward 7,672/7,491 ms；VRAM 25,150 MiB、host avail min 27,664 MiB、399 W、68/74°C。**但 quality gate FAIL**：video latents vs p90 anchor relL2 **1.1118**（cos 0.3099）；audio 非 bit-identical（relL2 0.694）即使 audio path 未改。CPU host-tensor probes 排除 lib-state reset damage、S-prime tables、spectral I/O/audio detach、input reshape；最可能係 2/3-grid OOD approximation 本身（未直接證明）。未跑 speed；Phase 92 需要 1-step velocity A/B diagnosis 與 fallback（0.5× grid/step-0 only/video-only）。
+- **Phase 92（Roadmap M3.1 Spectral floor 確認）**：FIX-1（audio RoPE anchors 釘回 full-grid）clean 套用、host suites 全 PASS（NIMNIM 8/8、舊 13/13、p91 selftest、SELFTEST-P92）；P11_SPECTRAL default off／off path byte-identical。Stage A 1-step gated A/B：forward 25,117.6→7,698.7 ms；**ε₀=relL2(mv_low,mv_full)=1.3754（cos −0.534）、low-band 1.360、hf 1.193、audio velocity relL2 0.170（cos 0.988）**；依 NIMNIM 閾值（ε₀>0.15、low-band>0.10）記錄 floor，**關閉 M3.1**（speed 機制 −36.7s 仍成立但品質不可用）；未跑 8-step/speed/VAE/perceptual；resets 0→0、healthy 3、0 事故。
 - **其他**：聲學/影像 VAE、LoRA、checkpoint loader、Stage C/E、model-compat 等子模組已有 compile/host tests 與 Phase 報告；部分仍待 B70 GPU parity（見各 Phase 報告）。
 
 ## 目前遇到的主要問題（需要雲端強模型指路）
