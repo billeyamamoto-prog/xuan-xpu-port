@@ -1,0 +1,21 @@
+--- p11_run.py.p88.orig	2026-12-26 05:16:45.000000000 +0800
++++ p11_run.py	2026-12-26 05:34:07.301623027 +0800
+@@ -174,11 +174,13 @@
+     lat = torch.load(pt, map_location="cpu", weights_only=False)
+     x_v = lat["video_latent"]; x_a_out = lat["audio_latent"]
+     timings = {"vae_stage": True}
+-    # P84 VAE-stage toggles (draft; all default OFF -> legacy behavior when unset).
+-    _timers = os.environ.get("P11_VAE_TIMERS") == "1"              # per-segment timers (measurement)
+-    _async_io = os.environ.get("P11_VAE_ASYNC_IO") == "1"          # npy+previews on a worker thread
+-    _audio_thread = os.environ.get("P11_VAE_AUDIO_THREAD") == "1"  # audio load+decode on a worker thread
+-    _stream_req = os.environ.get("P11_VAE_STREAM_MUX") == "1"      # P87: streaming chunked mux (needs the vendor on_chunk_finalize kwarg)
++    # P89: the Phase 85/88 VAE-stage toggles are ON BY DEFAULT (item 390). Explicitly set the env var to "0" to disable.
++    # (P11_VAE_TIMERS stays a measurement switch, default OFF. P11_VAE_STREAM_MUX keeps its fail-closed
++    #  fallback to the legacy whole-file mux when the vendor snapshot hook is missing or the stream fails.)
++    _timers = os.environ.get("P11_VAE_TIMERS") == "1"              # per-segment timers (measurement, default OFF)
++    _async_io = os.environ.get("P11_VAE_ASYNC_IO", "1") != "0"     # npy+previews on a worker thread (default ON)
++    _audio_thread = os.environ.get("P11_VAE_AUDIO_THREAD", "1") != "0"  # audio load+decode on a worker thread (default ON)
++    _stream_req = os.environ.get("P11_VAE_STREAM_MUX", "1") != "0" # P87: streaming chunked mux (default ON; needs the vendor on_chunk_finalize kwarg)
+     _seg = {}
+     fps = 24
+     out_mp4 = os.path.join(args.out_dir, out_name + ".mp4")  # defined early: the stream consumer (started pre-decode) closes over it
