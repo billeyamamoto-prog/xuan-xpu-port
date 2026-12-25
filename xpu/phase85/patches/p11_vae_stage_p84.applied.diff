@@ -1,0 +1,166 @@
+--- work/xpu/phase11/p11_run.py.p85.orig	2026-12-25 19:00:56.607057403 +0800
++++ work/xpu/phase11/p11_run.py	2026-12-26 03:09:47.626938148 +0800
+@@ -34,6 +34,7 @@
+ import math
+ import os
+ import sys
++import threading
+ import time
+ 
+ import numpy as np
+@@ -171,58 +172,117 @@
+     lat = torch.load(pt, map_location="cpu", weights_only=False)
+     x_v = lat["video_latent"]; x_a_out = lat["audio_latent"]
+     timings = {"vae_stage": True}
++    # P84 VAE-stage toggles (draft; all default OFF -> legacy behavior when unset).
++    _timers = os.environ.get("P11_VAE_TIMERS") == "1"              # per-segment timers (measurement)
++    _async_io = os.environ.get("P11_VAE_ASYNC_IO") == "1"          # npy+previews on a worker thread
++    _audio_thread = os.environ.get("P11_VAE_AUDIO_THREAD") == "1"  # audio load+decode on a worker thread
++    _seg = {}
++
++    def _mark(key, t0):
++        dt = time.time() - t0
++        if _timers:
++            _seg[key] = round(dt, 4)
++        return dt
+     print(f"[orch] vae stage: latents {tuple(x_v.shape)} / {tuple(x_a_out.shape)} from {pt} "
+           f"finite={bool(torch.isfinite(x_v).all())}/{bool(torch.isfinite(x_a_out).all())}", flush=True)
++    _mark("t_load_latents_s", t_total0)  # t_total0 -> after torch.load (comfy import is next)
+ 
+     sys.path.insert(0, VENDOR)
+     import comfy.sd
+     import comfy.utils
+     import comfy.model_management as mm
++    _mark("t_comfy_import_s", t_total0)  # cumulative from t_total0: torch.load + comfy imports
+ 
+     print("[orch] loading video VAE (int8 convrot, ComfyUI decoder on xpu) ...", flush=True)
+     t0 = time.time()
+     vsd, vmd = comfy.utils.load_torch_file(VIDEO_VAE, safe_load=True, return_metadata=True)
+     vvae = comfy.sd.VAE(sd=vsd, metadata=vmd, device=mm.vae_device(), dtype=torch.bfloat16)
+     timings["video_vae_load_s"] = time.time() - t0
++    _mark("t_video_load_s", t0)
+     print(f"[orch] video VAE loaded {timings['video_vae_load_s']:.1f}s", flush=True)
+ 
+     t0 = time.time()
+     with torch.no_grad():
+         vlat = x_v.to(device=mm.vae_device(), dtype=torch.float32)
+         frames = vvae.decode(vlat)
++    if _timers and torch.xpu.is_available():
++        torch.xpu.synchronize()  # measurement only: include the async queue drain in the decode timer
+     timings["video_vae_decode_s"] = time.time() - t0
++    _mark("t_decode_s", t0)
+     print(f"[orch] video decoded {timings['video_vae_decode_s']:.1f}s shape={tuple(frames.shape)} "
+           f"range=[{frames.min():.3f},{frames.max():.3f}]", flush=True)
++
++    t0 = time.time()
+     fr = (frames.clamp(0, 1) * 255).round().to(torch.uint8).cpu()
+     if fr.ndim == 5:
+         fr = fr[0]
+-    np.save(os.path.join(args.out_dir, "frames_uint8.npy"), fr.numpy())
+-    try:
+-        from PIL import Image
+-        for idx in sorted(set((0, fr.shape[0] // 4, fr.shape[0] // 2, 3 * fr.shape[0] // 4, fr.shape[0] - 1))):
+-            Image.fromarray(fr[idx].numpy(), "RGB").save(os.path.join(args.out_dir, f"preview_{idx:03d}.png"))
+-    except Exception as e:
+-        print("[orch] PIL preview skipped:", e)
++    _mark("t_uint8_d2h_s", t0)
++
++    art_err = []
++
++    def _write_artifacts():
++        try:
++            t = time.time()
++            np.save(os.path.join(args.out_dir, "frames_uint8.npy"), fr.numpy())
++            _mark("t_np_save_s", t)
++            t = time.time()
++            try:
++                from PIL import Image
++                for idx in sorted(set((0, fr.shape[0] // 4, fr.shape[0] // 2, 3 * fr.shape[0] // 4, fr.shape[0] - 1))):
++                    Image.fromarray(fr[idx].numpy(), "RGB").save(os.path.join(args.out_dir, f"preview_{idx:03d}.png"))
++            except Exception as e:
++                print("[orch] PIL preview skipped:", e)
++            _mark("t_previews_s", t)
++        except Exception as e:  # artifact failure must fail the run, same as the inline path
++            art_err.append(e)
++
++    art_thread = None
++    if _async_io:
++        art_thread = threading.Thread(target=_write_artifacts, name="vae-artifacts", daemon=True)
++        art_thread.start()
++    else:
++        _write_artifacts()
+ 
+     audio_wav = None
+-    try:
+-        print("[orch] loading audio VAE (fp32, ComfyUI) ...", flush=True)
+-        t0 = time.time()
+-        asd, amd = comfy.utils.load_torch_file(AUDIO_VAE, safe_load=True, return_metadata=True)
+-        avae = comfy.sd.VAE(sd=asd, metadata=amd, device=mm.vae_device(), dtype=torch.float32)
+-        timings["audio_vae_load_s"] = time.time() - t0
+-        t0 = time.time()
+-        with torch.no_grad():
+-            alat = x_a_out.to(device=mm.vae_device(), dtype=torch.float32)
+-            audio_out = avae.decode(alat)
+-        timings["audio_vae_decode_s"] = time.time() - t0
+-        print(f"[orch] audio decoded {timings['audio_vae_decode_s']:.1f}s shape={tuple(audio_out.shape)}", flush=True)
+-        audio_wav = audio_out.detach().cpu().float()
+-    except Exception as e:
+-        import traceback; traceback.print_exc()
+-        print("[orch] audio VAE decode failed:", e, flush=True)
++    audio_err = []
++
++    def _audio_job():
++        # Same (single) XPU queue, tensors independent of the video path. Runs while the GPU would
++        # otherwise sit idle behind the threaded np.save/PNG work. Mux stays on the main thread.
++        try:
++            print("[orch] loading audio VAE (fp32, ComfyUI) ...", flush=True)
++            t = time.time()
++            asd, amd = comfy.utils.load_torch_file(AUDIO_VAE, safe_load=True, return_metadata=True)
++            avae = comfy.sd.VAE(sd=asd, metadata=amd, device=mm.vae_device(), dtype=torch.float32)
++            _mark("t_audio_load_s", t)
++            t = time.time()
++            with torch.no_grad():
++                alat = x_a_out.to(device=mm.vae_device(), dtype=torch.float32)
++                audio_out = avae.decode(alat)
++            _mark("t_audio_decode_s", t)
++            print(f"[orch] audio decoded {time.time() - t:.1f}s shape={tuple(audio_out.shape)}", flush=True)
++            _audio_job.wav = audio_out.detach().cpu().float()
++        except Exception as e:
++            import traceback; traceback.print_exc()
++            audio_err.append(e)  # legacy semantics: audio failure -> mp4 without audio, rc stays 0
++
++    _audio_job.wav = None
++    audio_thread = None
++    if _audio_thread:
++        audio_thread = threading.Thread(target=_audio_job, name="vae-audio", daemon=True)
++        audio_thread.start()
++    else:
++        _audio_job()
++        audio_wav = _audio_job.wav
++
++    if audio_thread is not None:
++        audio_thread.join()
++        if not audio_err:
++            audio_wav = _audio_job.wav
+ 
++    t_av0 = time.time()
+     import av
++    _mark("t_av_import_s", t_av0)
+     fps = 24
+     out_mp4 = os.path.join(args.out_dir, out_name + ".mp4")
+     shape = fr.shape
+@@ -259,7 +319,14 @@
+             container.mux(pkt)
+     container.close()
+     timings["mux_s"] = time.time() - t0
++    _mark("t_mux_s", t0)
+     timings["total_s"] = time.time() - t_total0
++    if art_thread is not None:
++        art_thread.join()
++        if art_err:
++            raise art_err[0]  # keep gate semantics: missing/corrupt artifacts fail the run
++    if _timers:
++        timings["p84_segments"] = _seg
+     print(f"[orch] wrote {out_mp4} ({os.path.getsize(out_mp4)/1e6:.2f} MB) in total {timings['total_s']:.1f}s", flush=True)
+     if audio_wav is not None:
+         import wave

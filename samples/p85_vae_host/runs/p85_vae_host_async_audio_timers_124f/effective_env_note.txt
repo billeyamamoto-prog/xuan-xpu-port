@@ -1,0 +1,8 @@
+Run-time toggles for this run (exported by p85_run_vae.sh BEFORE the python launch; the
+env_snapshot.txt heredoc was evaluated a few lines earlier in the original script and therefore
+printed <unset> — cosmetic only, see the fixed script in samples/p85_vae_host/scripts/p85_run_vae.sh):
+  P11_VAE_TIMERS=1  P11_VAE_ASYNC_IO=1  P11_VAE_AUDIO_THREAD=1
+Proof in the run artifacts: timings_vae.json contains "p84_segments" (TIMERS), the segment keys
+include t_np_save_s / t_previews_s recorded in the artifact thread (_write_artifacts; ASYNC_IO)
+and t_audio_load_s / t_audio_decode_s recorded in the audio thread (_audio_job; AUDIO_THREAD);
+the log order shows "[orch] loading audio VAE" before mux while np.save/previews do not block.

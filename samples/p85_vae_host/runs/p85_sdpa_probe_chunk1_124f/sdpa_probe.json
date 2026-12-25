@@ -1,0 +1,1692 @@
+{
+ "part_a": {
+  "default": {
+   "label": "default",
+   "n_rows": 25,
+   "top": [
+    {
+     "key": "aten::_scaled_dot_product_fused_attention_overrideable",
+     "count": 1,
+     "self_cpu_ms": 9.881,
+     "cpu_ms": 11.816,
+     "self_device_ms": 0.731,
+     "device_ms": 0.731
+    },
+    {
+     "key": "zeModuleCreate",
+     "count": 2,
+     "self_cpu_ms": 0.682,
+     "cpu_ms": 0.682,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "Instrumentation",
+     "count": 271,
+     "self_cpu_ms": 0.599,
+     "cpu_ms": 0.599,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeDeviceSynchronize",
+     "count": 2,
+     "self_cpu_ms": 0.447,
+     "cpu_ms": 0.447,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "aten::scaled_dot_product_attention",
+     "count": 1,
+     "self_cpu_ms": 0.425,
+     "cpu_ms": 12.241,
+     "self_device_ms": 0.0,
+     "device_ms": 0.731
+    },
+    {
+     "key": "urEnqueueKernelLaunchWithArgsExp",
+     "count": 1,
+     "self_cpu_ms": 0.308,
+     "cpu_ms": 0.79,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeCommandListAppendLaunchKernelWithArguments",
+     "count": 1,
+     "self_cpu_ms": 0.177,
+     "cpu_ms": 0.177,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeCommandListCreateImmediate",
+     "count": 1,
+     "self_cpu_ms": 0.133,
+     "cpu_ms": 0.133,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "aten::empty_strided",
+     "count": 1,
+     "self_cpu_ms": 0.01,
+     "cpu_ms": 0.01,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeKernelCreate",
+     "count": 2,
+     "self_cpu_ms": 0.009,
+     "cpu_ms": 0.009,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "aten::empty",
+     "count": 2,
+     "self_cpu_ms": 0.007,
+     "cpu_ms": 0.007,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "aten::empty_like",
+     "count": 1,
+     "self_cpu_ms": 0.005,
+     "cpu_ms": 0.015,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeDeviceGetProperties",
+     "count": 7,
+     "self_cpu_ms": 0.003,
+     "cpu_ms": 0.003,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeModuleDestroy",
+     "count": 1,
+     "self_cpu_ms": 0.002,
+     "cpu_ms": 0.002,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeDeviceGetModuleProperties",
+     "count": 2,
+     "self_cpu_ms": 0.001,
+     "cpu_ms": 0.001,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeDriverGetExtensionFunctionAddress",
+     "count": 1,
+     "self_cpu_ms": 0.001,
+     "cpu_ms": 0.001,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeKernelGetProperties",
+     "count": 2,
+     "self_cpu_ms": 0.001,
+     "cpu_ms": 0.001,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeMemGetAllocProperties",
+     "count": 5,
+     "self_cpu_ms": 0.001,
+     "cpu_ms": 0.001,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeDeviceGetRootDevice",
+     "count": 12,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeInitDrivers",
+     "count": 1,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeKernelGetName",
+     "count": 4,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeKernelSetIndirectAccess",
+     "count": 2,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeKernelDestroy",
+     "count": 1,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "zeKernelSetGroupSize",
+     "count": 1,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.0,
+     "device_ms": 0.0
+    },
+    {
+     "key": "micro_sdpa",
+     "count": 1,
+     "self_cpu_ms": 0.0,
+     "cpu_ms": 0.0,
+     "self_device_ms": 0.731,
+     "device_ms": 0.731
+    }
+   ],
+   "attention_named": [
+    {
+     "key": "aten::_scaled_dot_product_fused_attention_overrideable",
+     "count": 1,
+     "self_cpu_ms": 9.881,
+     "cpu_ms": 11.816,
+     "self_device_ms": 0.731,
+     "device_ms": 0.731
+    },
+    {
+     "key": "aten::scaled_dot_product_attention",
+     "count": 1,
+     "self_cpu_ms": 0.425,
+     "cpu_ms": 12.241,
+     "self_device_ms": 0.0,
+     "device_ms": 0.731
+    }
+   ]
+  },
+  "tried": [
+   {
+    "label": "FLASH_ATTENTION",
+    "n_rows": 22,
+    "top": [
+     {
+      "key": "aten::_scaled_dot_product_flash_attention",
+      "count": 1,
+      "self_cpu_ms": 1.386,
+      "cpu_ms": 2.825,
+      "self_device_ms": 0.446,
+      "device_ms": 0.446
+     },
+     {
+      "key": "zeModuleCreate",
+      "count": 1,
+      "self_cpu_ms": 0.624,
+      "cpu_ms": 0.624,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.513,
+      "cpu_ms": 3.339,
+      "self_device_ms": 0.0,
+      "device_ms": 0.446
+     },
+     {
+      "key": "zeDeviceSynchronize",
+      "count": 2,
+      "self_cpu_ms": 0.388,
+      "cpu_ms": 0.388,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeContextMakeMemoryResident",
+      "count": 1,
+      "self_cpu_ms": 0.31,
+      "cpu_ms": 0.31,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::transpose",
+      "count": 4,
+      "self_cpu_ms": 0.175,
+      "cpu_ms": 0.182,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeCommandListAppendLaunchKernelWithArguments",
+      "count": 1,
+      "self_cpu_ms": 0.123,
+      "cpu_ms": 0.123,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "urUSMDeviceAlloc",
+      "count": 1,
+      "self_cpu_ms": 0.098,
+      "cpu_ms": 0.433,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "urEnqueueKernelLaunchWithArgsExp",
+      "count": 1,
+      "self_cpu_ms": 0.026,
+      "cpu_ms": 0.163,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty",
+      "count": 6,
+      "self_cpu_ms": 0.025,
+      "cpu_ms": 0.458,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeMemAllocDevice",
+      "count": 1,
+      "self_cpu_ms": 0.024,
+      "cpu_ms": 0.024,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "Instrumentation",
+      "count": 10,
+      "self_cpu_ms": 0.019,
+      "cpu_ms": 0.019,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::as_strided",
+      "count": 4,
+      "self_cpu_ms": 0.007,
+      "cpu_ms": 0.007,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty_strided",
+      "count": 1,
+      "self_cpu_ms": 0.007,
+      "cpu_ms": 0.007,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelCreate",
+      "count": 1,
+      "self_cpu_ms": 0.003,
+      "cpu_ms": 0.003,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty_like",
+      "count": 1,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.009,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeModuleGetProperties",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelGetName",
+      "count": 2,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelGetProperties",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelSetIndirectAccess",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelSetGroupSize",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "cute::MhaName<cutlass::fmha::kernel::XeFMHAFwdKernel<cutlass::fmha::kernel::FMHAProblemShape<false>, cutlass::fmha::collective::FMHAFwdMainloop<cutlass::fmha::XeDefault<2>, false, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<64>, cute::C<1> >, cute::Layout<cute::C<32>, cute::C<1> > > const>, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<32>, cute::C<1> >, cute::Layout<cute::C<64>, cute::C<1> > > const>, 2, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<cute::C<1>, long, long, long> > >, void, void, void>, cutlass::fmha::collective::FMHAFwdEpilogue<cutlass::fmha::collective::FMHAFwdMainloop<cutlass::fmha::XeDefault<2>, false, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<64>, cute::C<1> >, cute::Layout<cute::C<32>, cute::C<1> > > const>, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<32>, cute::C<1> >, cute::Layout<cute::C<64>, cute::C<1> > > const>, 2, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<cute::C<1>, long, long, long> > >, void, void, void>, cute::tuple<cute::C<128>, cute::C<64> >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, void>, cutlass::fmha::kernel::XeFMHAIndividualTileScheduler> >",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.446,
+      "device_ms": 0.446
+     }
+    ],
+    "attention_named": [
+     {
+      "key": "aten::_scaled_dot_product_flash_attention",
+      "count": 1,
+      "self_cpu_ms": 1.386,
+      "cpu_ms": 2.825,
+      "self_device_ms": 0.446,
+      "device_ms": 0.446
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.513,
+      "cpu_ms": 3.339,
+      "self_device_ms": 0.0,
+      "device_ms": 0.446
+     }
+    ]
+   },
+   {
+    "label": "EFFICIENT_ATTENTION",
+    "n_rows": 25,
+    "top": [
+     {
+      "key": "aten::mul",
+      "count": 2,
+      "self_cpu_ms": 36.074,
+      "cpu_ms": 51.809,
+      "self_device_ms": 0.121,
+      "device_ms": 0.121
+     },
+     {
+      "key": "aten::bmm",
+      "count": 2,
+      "self_cpu_ms": 26.773,
+      "cpu_ms": 30.074,
+      "self_device_ms": 2.473,
+      "device_ms": 2.473
+     },
+     {
+      "key": "zeModuleCreate",
+      "count": 5,
+      "self_cpu_ms": 21.915,
+      "cpu_ms": 21.915,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::copy_",
+      "count": 5,
+      "self_cpu_ms": 19.588,
+      "cpu_ms": 24.746,
+      "self_device_ms": 1.66,
+      "device_ms": 1.66
+     },
+     {
+      "key": "aten::_safe_softmax",
+      "count": 1,
+      "self_cpu_ms": 8.939,
+      "cpu_ms": 15.014,
+      "self_device_ms": 2.252,
+      "device_ms": 2.252
+     },
+     {
+      "key": "zeContextMakeMemoryResident",
+      "count": 7,
+      "self_cpu_ms": 8.272,
+      "cpu_ms": 8.272,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeDeviceSynchronize",
+      "count": 2,
+      "self_cpu_ms": 0.706,
+      "cpu_ms": 0.706,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeCommandListAppendLaunchKernelWithArguments",
+      "count": 10,
+      "self_cpu_ms": 0.681,
+      "cpu_ms": 0.681,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::reshape",
+      "count": 4,
+      "self_cpu_ms": 0.383,
+      "cpu_ms": 0.395,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelCreate",
+      "count": 6,
+      "self_cpu_ms": 0.187,
+      "cpu_ms": 0.187,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "Instrumentation",
+      "count": 90,
+      "self_cpu_ms": 0.18,
+      "cpu_ms": 0.18,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeMemAllocDevice",
+      "count": 7,
+      "self_cpu_ms": 0.155,
+      "cpu_ms": 0.155,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "urEnqueueKernelLaunchWithArgsExp",
+      "count": 10,
+      "self_cpu_ms": 0.106,
+      "cpu_ms": 0.944,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_scaled_dot_product_attention_math",
+      "count": 1,
+      "self_cpu_ms": 0.08,
+      "cpu_ms": 123.641,
+      "self_device_ms": 0.0,
+      "device_ms": 6.506
+     },
+     {
+      "key": "aten::empty_strided",
+      "count": 5,
+      "self_cpu_ms": 0.065,
+      "cpu_ms": 1.362,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "urUSMDeviceAlloc",
+      "count": 7,
+      "self_cpu_ms": 0.048,
+      "cpu_ms": 8.475,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::matmul",
+      "count": 2,
+      "self_cpu_ms": 0.045,
+      "cpu_ms": 30.544,
+      "self_device_ms": 0.0,
+      "device_ms": 2.473
+     },
+     {
+      "key": "aten::_to_copy",
+      "count": 5,
+      "self_cpu_ms": 0.041,
+      "cpu_ms": 26.149,
+      "self_device_ms": 0.0,
+      "device_ms": 1.66
+     },
+     {
+      "key": "aten::empty",
+      "count": 3,
+      "self_cpu_ms": 0.03,
+      "cpu_ms": 3.749,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::transpose",
+      "count": 1,
+      "self_cpu_ms": 0.029,
+      "cpu_ms": 0.033,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_unsafe_view",
+      "count": 2,
+      "self_cpu_ms": 0.016,
+      "cpu_ms": 0.016,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.012,
+      "cpu_ms": 123.653,
+      "self_device_ms": 0.0,
+      "device_ms": 6.506
+     },
+     {
+      "key": "aten::expand",
+      "count": 4,
+      "self_cpu_ms": 0.012,
+      "cpu_ms": 0.015,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::to",
+      "count": 5,
+      "self_cpu_ms": 0.011,
+      "cpu_ms": 26.161,
+      "self_device_ms": 0.0,
+      "device_ms": 1.66
+     },
+     {
+      "key": "aten::view",
+      "count": 3,
+      "self_cpu_ms": 0.008,
+      "cpu_ms": 0.008,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     }
+    ],
+    "attention_named": [
+     {
+      "key": "aten::_scaled_dot_product_attention_math",
+      "count": 1,
+      "self_cpu_ms": 0.08,
+      "cpu_ms": 123.641,
+      "self_device_ms": 0.0,
+      "device_ms": 6.506
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.012,
+      "cpu_ms": 123.653,
+      "self_device_ms": 0.0,
+      "device_ms": 6.506
+     }
+    ]
+   },
+   {
+    "label": "FLASH_ATTENTION+EFFICIENT_ATTENTION",
+    "n_rows": 13,
+    "top": [
+     {
+      "key": "zeDeviceSynchronize",
+      "count": 2,
+      "self_cpu_ms": 0.265,
+      "cpu_ms": 0.265,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_scaled_dot_product_flash_attention",
+      "count": 1,
+      "self_cpu_ms": 0.031,
+      "cpu_ms": 0.088,
+      "self_device_ms": 0.285,
+      "device_ms": 0.285
+     },
+     {
+      "key": "Instrumentation",
+      "count": 8,
+      "self_cpu_ms": 0.02,
+      "cpu_ms": 0.02,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeCommandListAppendLaunchKernelWithArguments",
+      "count": 1,
+      "self_cpu_ms": 0.015,
+      "cpu_ms": 0.015,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.013,
+      "cpu_ms": 0.102,
+      "self_device_ms": 0.0,
+      "device_ms": 0.285
+     },
+     {
+      "key": "urEnqueueKernelLaunchWithArgsExp",
+      "count": 1,
+      "self_cpu_ms": 0.011,
+      "cpu_ms": 0.041,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::transpose",
+      "count": 4,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.007,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::as_strided",
+      "count": 4,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.004,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty_strided",
+      "count": 1,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.004,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty",
+      "count": 6,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.004,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty_like",
+      "count": 1,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.005,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeKernelSetGroupSize",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "cute::MhaName<cutlass::fmha::kernel::XeFMHAFwdKernel<cutlass::fmha::kernel::FMHAProblemShape<false>, cutlass::fmha::collective::FMHAFwdMainloop<cutlass::fmha::XeDefault<2>, false, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<64>, cute::C<1> >, cute::Layout<cute::C<32>, cute::C<1> > > const>, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<32>, cute::C<1> >, cute::Layout<cute::C<64>, cute::C<1> > > const>, 2, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<cute::C<1>, long, long, long> > >, void, void, void>, cutlass::fmha::collective::FMHAFwdEpilogue<cutlass::fmha::collective::FMHAFwdMainloop<cutlass::fmha::XeDefault<2>, false, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<64>, cute::C<1> >, cute::Layout<cute::C<32>, cute::C<1> > > const>, cute::TiledMMA<cute::MMA_Atom<cute::XE_DPAS_TT<8, float, cutlass::bfloat16_t, cutlass::bfloat16_t, float> >, cute::Layout<cute::tuple<cute::C<8>, cute::C<1>, cute::C<1> >, cute::tuple<cute::C<1>, cute::C<0>, cute::C<0> > >, cute::tuple<cute::Layout<cute::tuple<cute::C<8>, cute::C<8>, cute::C<2> >, cute::tuple<cute::C<1>, cute::C<16>, cute::C<8> > >, cute::Layout<cute::C<32>, cute::C<1> >, cute::Layout<cute::C<64>, cute::C<1> > > const>, 2, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t const*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<cute::C<1>, long, long, long> > >, void, void, void>, cute::tuple<cute::C<128>, cute::C<64> >, cute::Tensor<cute::ViewEngine<cute::gmem_ptr<cutlass::bfloat16_t*> >, cute::Layout<cute::tuple<int, int, int, int>, cute::tuple<long, cute::C<1>, long, long> > >, void>, cutlass::fmha::kernel::XeFMHAIndividualTileScheduler> >",
+      "count": 1,
+      "self_cpu_ms": 0.0,
+      "cpu_ms": 0.0,
+      "self_device_ms": 0.285,
+      "device_ms": 0.285
+     }
+    ],
+    "attention_named": [
+     {
+      "key": "aten::_scaled_dot_product_flash_attention",
+      "count": 1,
+      "self_cpu_ms": 0.031,
+      "cpu_ms": 0.088,
+      "self_device_ms": 0.285,
+      "device_ms": 0.285
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.013,
+      "cpu_ms": 0.102,
+      "self_device_ms": 0.0,
+      "device_ms": 0.285
+     }
+    ]
+   },
+   {
+    "label": "MATH",
+    "n_rows": 25,
+    "top": [
+     {
+      "key": "zeDeviceSynchronize",
+      "count": 2,
+      "self_cpu_ms": 6.078,
+      "cpu_ms": 6.078,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::bmm",
+      "count": 2,
+      "self_cpu_ms": 0.092,
+      "cpu_ms": 0.108,
+      "self_device_ms": 2.366,
+      "device_ms": 2.366
+     },
+     {
+      "key": "Instrumentation",
+      "count": 72,
+      "self_cpu_ms": 0.053,
+      "cpu_ms": 0.053,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_safe_softmax",
+      "count": 1,
+      "self_cpu_ms": 0.045,
+      "cpu_ms": 0.053,
+      "self_device_ms": 2.273,
+      "device_ms": 2.273
+     },
+     {
+      "key": "zeCommandListAppendLaunchKernelWithArguments",
+      "count": 10,
+      "self_cpu_ms": 0.034,
+      "cpu_ms": 0.034,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::copy_",
+      "count": 5,
+      "self_cpu_ms": 0.032,
+      "cpu_ms": 0.094,
+      "self_device_ms": 1.62,
+      "device_ms": 1.62
+     },
+     {
+      "key": "urEnqueueKernelLaunchWithArgsExp",
+      "count": 10,
+      "self_cpu_ms": 0.027,
+      "cpu_ms": 0.093,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::mul",
+      "count": 2,
+      "self_cpu_ms": 0.025,
+      "cpu_ms": 0.035,
+      "self_device_ms": 0.119,
+      "device_ms": 0.119
+     },
+     {
+      "key": "aten::matmul",
+      "count": 2,
+      "self_cpu_ms": 0.013,
+      "cpu_ms": 0.139,
+      "self_device_ms": 0.0,
+      "device_ms": 2.366
+     },
+     {
+      "key": "aten::_scaled_dot_product_attention_math",
+      "count": 1,
+      "self_cpu_ms": 0.011,
+      "cpu_ms": 0.355,
+      "self_device_ms": 0.0,
+      "device_ms": 6.378
+     },
+     {
+      "key": "aten::empty_strided",
+      "count": 5,
+      "self_cpu_ms": 0.008,
+      "cpu_ms": 0.008,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_to_copy",
+      "count": 5,
+      "self_cpu_ms": 0.007,
+      "cpu_ms": 0.109,
+      "self_device_ms": 0.0,
+      "device_ms": 1.62
+     },
+     {
+      "key": "aten::reshape",
+      "count": 4,
+      "self_cpu_ms": 0.005,
+      "cpu_ms": 0.011,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::transpose",
+      "count": 1,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.005,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::expand",
+      "count": 4,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.005,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::view",
+      "count": 3,
+      "self_cpu_ms": 0.004,
+      "cpu_ms": 0.004,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.003,
+      "cpu_ms": 0.358,
+      "self_device_ms": 0.0,
+      "device_ms": 6.378
+     },
+     {
+      "key": "aten::to",
+      "count": 5,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.111,
+      "self_device_ms": 0.0,
+      "device_ms": 1.62
+     },
+     {
+      "key": "aten::as_strided",
+      "count": 5,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.002,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_reshape_alias",
+      "count": 1,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.002,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty",
+      "count": 3,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.002,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::_unsafe_view",
+      "count": 2,
+      "self_cpu_ms": 0.002,
+      "cpu_ms": 0.002,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::resize_",
+      "count": 2,
+      "self_cpu_ms": 0.001,
+      "cpu_ms": 0.001,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "zeMemGetAllocProperties",
+      "count": 12,
+      "self_cpu_ms": 0.001,
+      "cpu_ms": 0.001,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     },
+     {
+      "key": "aten::empty_like",
+      "count": 1,
+      "self_cpu_ms": 0.001,
+      "cpu_ms": 0.002,
+      "self_device_ms": 0.0,
+      "device_ms": 0.0
+     }
+    ],
+    "attention_named": [
+     {
+      "key": "aten::_scaled_dot_product_attention_math",
+      "count": 1,
+      "self_cpu_ms": 0.011,
+      "cpu_ms": 0.355,
+      "self_device_ms": 0.0,
+      "device_ms": 6.378
+     },
+     {
+      "key": "aten::scaled_dot_product_attention",
+      "count": 1,
+      "self_cpu_ms": 0.003,
+      "cpu_ms": 0.358,
+      "self_device_ms": 0.0,
+      "device_ms": 6.378
+     }
+    ]
+   }
+  ]
+ },
+ "part_b": {
+  "decode_s": 10.109,
+  "frames_shape": [
+   1,
+   22,
+   768,
+   1344,
+   3
+  ],
+  "frames_finite": true,
+  "frames_min": 0.0,
+  "frames_max": 1.0,
+  "top_self_cpu": [
+   {
+    "key": "zeCommandListAppendMemoryCopy",
+    "count": 1908,
+    "self_cpu_ms": 7002.745,
+    "cpu_ms": 7002.745,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "Instrumentation",
+    "count": 308394,
+    "self_cpu_ms": 205.414,
+    "cpu_ms": 205.414,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::copy_",
+    "count": 10781,
+    "self_cpu_ms": 137.114,
+    "cpu_ms": 14225.321,
+    "self_device_ms": 9169.635,
+    "device_ms": 15922.768
+   },
+   {
+    "key": "zeCommandListAppendLaunchKernelWithArguments",
+    "count": 36220,
+    "self_cpu_ms": 129.926,
+    "cpu_ms": 129.926,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "zeModuleCreate",
+    "count": 33,
+    "self_cpu_ms": 125.852,
+    "cpu_ms": 125.852,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::_int_mm",
+    "count": 1152,
+    "self_cpu_ms": 121.046,
+    "cpu_ms": 184.346,
+    "self_device_ms": 979.827,
+    "device_ms": 982.305
+   },
+   {
+    "key": "urEnqueueKernelLaunchWithArgsExp",
+    "count": 36220,
+    "self_cpu_ms": 81.152,
+    "cpu_ms": 330.79,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::amax",
+    "count": 1152,
+    "self_cpu_ms": 80.632,
+    "cpu_ms": 103.251,
+    "self_device_ms": 118.9,
+    "device_ms": 118.9
+   },
+   {
+    "key": "aten::mm",
+    "count": 1160,
+    "self_cpu_ms": 70.24,
+    "cpu_ms": 88.98,
+    "self_device_ms": 209.21,
+    "device_ms": 209.21
+   },
+   {
+    "key": "aten::mul",
+    "count": 3592,
+    "self_cpu_ms": 68.543,
+    "cpu_ms": 119.051,
+    "self_device_ms": 1528.859,
+    "device_ms": 1528.859
+   },
+   {
+    "key": "aten::eq",
+    "count": 1152,
+    "self_cpu_ms": 63.685,
+    "cpu_ms": 94.868,
+    "self_device_ms": 2.727,
+    "device_ms": 2.727
+   },
+   {
+    "key": "aten::_fused_rms_norm",
+    "count": 1152,
+    "self_cpu_ms": 47.583,
+    "cpu_ms": 84.378,
+    "self_device_ms": 120.019,
+    "device_ms": 209.159
+   },
+   {
+    "key": "zeContextMakeMemoryResident",
+    "count": 123,
+    "self_cpu_ms": 42.005,
+    "cpu_ms": 42.005,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::addcmul_",
+    "count": 1152,
+    "self_cpu_ms": 40.589,
+    "cpu_ms": 61.603,
+    "self_device_ms": 135.838,
+    "device_ms": 135.838
+   },
+   {
+    "key": "aten::clamp",
+    "count": 1152,
+    "self_cpu_ms": 39.311,
+    "cpu_ms": 62.242,
+    "self_device_ms": 1.495,
+    "device_ms": 1.495
+   },
+   {
+    "key": "comfy_kitchen::rms_rope_split_half_",
+    "count": 288,
+    "self_cpu_ms": 38.457,
+    "cpu_ms": 169.874,
+    "self_device_ms": 0.0,
+    "device_ms": 694.245
+   },
+   {
+    "key": "aten::cat",
+    "count": 1813,
+    "self_cpu_ms": 27.661,
+    "cpu_ms": 107.304,
+    "self_device_ms": 432.377,
+    "device_ms": 561.94
+   },
+   {
+    "key": "aten::nan_to_num",
+    "count": 576,
+    "self_cpu_ms": 27.327,
+    "cpu_ms": 72.431,
+    "self_device_ms": 24.298,
+    "device_ms": 48.596
+   },
+   {
+    "key": "aten::neg",
+    "count": 8,
+    "self_cpu_ms": 24.582,
+    "cpu_ms": 31.368,
+    "self_device_ms": 0.013,
+    "device_ms": 0.013
+   },
+   {
+    "key": "aten::addmm",
+    "count": 8,
+    "self_cpu_ms": 23.73,
+    "cpu_ms": 24.331,
+    "self_device_ms": 4.014,
+    "device_ms": 4.014
+   },
+   {
+    "key": "aten::div",
+    "count": 2419,
+    "self_cpu_ms": 20.482,
+    "cpu_ms": 42.457,
+    "self_device_ms": 329.087,
+    "device_ms": 329.087
+   },
+   {
+    "key": "aten::fill_",
+    "count": 4624,
+    "self_cpu_ms": 16.571,
+    "cpu_ms": 58.658,
+    "self_device_ms": 3.503,
+    "device_ms": 3.503
+   },
+   {
+    "key": "aten::round_",
+    "count": 1152,
+    "self_cpu_ms": 15.414,
+    "cpu_ms": 29.164,
+    "self_device_ms": 154.346,
+    "device_ms": 154.346
+   },
+   {
+    "key": "aten::abs",
+    "count": 2304,
+    "self_cpu_ms": 14.637,
+    "cpu_ms": 54.033,
+    "self_device_ms": 192.322,
+    "device_ms": 384.644
+   },
+   {
+    "key": "zeEventHostSynchronize",
+    "count": 748,
+    "self_cpu_ms": 14.359,
+    "cpu_ms": 14.36,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::convolution_overrideable",
+    "count": 8,
+    "self_cpu_ms": 13.604,
+    "cpu_ms": 14.012,
+    "self_device_ms": 0.029,
+    "device_ms": 0.029
+   },
+   {
+    "key": "aten::_scaled_dot_product_fused_attention_overrideable",
+    "count": 288,
+    "self_cpu_ms": 13.377,
+    "cpu_ms": 19.342,
+    "self_device_ms": 366.533,
+    "device_ms": 366.533
+   },
+   {
+    "key": "aten::silu",
+    "count": 288,
+    "self_cpu_ms": 10.211,
+    "cpu_ms": 13.64,
+    "self_device_ms": 111.674,
+    "device_ms": 111.674
+   },
+   {
+    "key": "aten::empty",
+    "count": 14270,
+    "self_cpu_ms": 9.939,
+    "cpu_ms": 15.132,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::view",
+    "count": 12276,
+    "self_cpu_ms": 8.578,
+    "cpu_ms": 8.578,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::empty_strided",
+    "count": 9159,
+    "self_cpu_ms": 8.356,
+    "cpu_ms": 35.534,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::_to_copy",
+    "count": 7255,
+    "self_cpu_ms": 8.11,
+    "cpu_ms": 639.603,
+    "self_device_ms": 0.0,
+    "device_ms": 2119.773
+   },
+   {
+    "key": "aten::add",
+    "count": 1198,
+    "self_cpu_ms": 7.862,
+    "cpu_ms": 19.358,
+    "self_device_ms": 361.05,
+    "device_ms": 361.05
+   },
+   {
+    "key": "aten::slice",
+    "count": 8014,
+    "self_cpu_ms": 7.057,
+    "cpu_ms": 9.315,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "aten::where",
+    "count": 1152,
+    "self_cpu_ms": 6.991,
+    "cpu_ms": 16.281,
+    "self_device_ms": 2.305,
+    "device_ms": 2.305
+   },
+   {
+    "key": "aten::clamp_",
+    "count": 1154,
+    "self_cpu_ms": 5.348,
+    "cpu_ms": 13.987,
+    "self_device_ms": 150.381,
+    "device_ms": 150.381
+   },
+   {
+    "key": "aten::to",
+    "count": 21290,
+    "self_cpu_ms": 5.107,
+    "cpu_ms": 644.711,
+    "self_device_ms": 0.0,
+    "device_ms": 2119.773
+   },
+   {
+    "key": "aten::sin",
+    "count": 8,
+    "self_cpu_ms": 5.046,
+    "cpu_ms": 6.04,
+    "self_device_ms": 0.026,
+    "device_ms": 0.026
+   },
+   {
+    "key": "urEnqueueUSMMemcpy",
+    "count": 1908,
+    "self_cpu_ms": 4.754,
+    "cpu_ms": 7016.038,
+    "self_device_ms": 0.0,
+    "device_ms": 0.0
+   },
+   {
+    "key": "PythonSubclass",
+    "count": 432,
+    "self_cpu_ms": 4.75,
+    "cpu_ms": 254.8,
+    "self_device_ms": 0.0,
+    "device_ms": 195.672
+   }
+  ],
+  "top_xpu": [
+   {
+    "key": "aten::copy_",
+    "count": 10781,
+    "self_cpu_ms": 137.114,
+    "cpu_ms": 14225.321,
+    "self_device_ms": 9169.635,
+    "device_ms": 15922.768
+   },
+   {
+    "key": "Memcpy D2M (Device -> Host (User Allocated))",
+    "count": 2,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 6753.133,
+    "device_ms": 6753.133
+   },
+   {
+    "key": "aten::to",
+    "count": 21290,
+    "self_cpu_ms": 5.107,
+    "cpu_ms": 644.711,
+    "self_device_ms": 0.0,
+    "device_ms": 2119.773
+   },
+   {
+    "key": "aten::_to_copy",
+    "count": 7255,
+    "self_cpu_ms": 8.11,
+    "cpu_ms": 639.603,
+    "self_device_ms": 0.0,
+    "device_ms": 2119.773
+   },
+   {
+    "key": "aten::mul",
+    "count": 3592,
+    "self_cpu_ms": 68.543,
+    "cpu_ms": 119.051,
+    "self_device_ms": 1528.859,
+    "device_ms": 1528.859
+   },
+   {
+    "key": "gemm_kernel",
+    "count": 2320,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 1193.046,
+    "device_ms": 1193.046
+   },
+   {
+    "key": "at::native::xpu::VectorizedElementwiseKernel<4, at::native::xpu::BinaryFunctor<float, float, float, at::native::xpu::MulFunctor<float> >, at::detail::Array<char*, 3>, TrivialOffsetCalculator<2, unsigned int> >",
+    "count": 1440,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 1120.52,
+    "device_ms": 1120.52
+   },
+   {
+    "key": "aten::_int_mm",
+    "count": 1152,
+    "self_cpu_ms": 121.046,
+    "cpu_ms": 184.346,
+    "self_device_ms": 979.827,
+    "device_ms": 982.305
+   },
+   {
+    "key": "at::native::xpu::UnrolledElementwiseKernel<at::native::xpu::CopyScalarFunc<int>, at::detail::Array<char*, 2>, TrivialOffsetCalculator<1, unsigned int>, TrivialOffsetCalculator<1, unsigned int>, at::native::memory::LoadWithCast<1>, at::native::memory::StoreWithCast<1> >",
+    "count": 1440,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 736.997,
+    "device_ms": 736.997
+   },
+   {
+    "key": "comfy_kitchen::rms_rope_split_half_",
+    "count": 288,
+    "self_cpu_ms": 38.457,
+    "cpu_ms": 169.874,
+    "self_device_ms": 0.0,
+    "device_ms": 694.245
+   },
+   {
+    "key": "at::native::xpu::UnrolledElementwiseKernel<at::native::xpu::CopyScalarFunc<float>, at::detail::Array<char*, 2>, TrivialOffsetCalculator<1, unsigned int>, TrivialOffsetCalculator<1, unsigned int>, at::native::memory::LoadWithCast<1>, at::native::memory::StoreWithCast<1> >",
+    "count": 2601,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 684.735,
+    "device_ms": 684.735
+   },
+   {
+    "key": "aten::cat",
+    "count": 1813,
+    "self_cpu_ms": 27.661,
+    "cpu_ms": 107.304,
+    "self_device_ms": 432.377,
+    "device_ms": 561.94
+   },
+   {
+    "key": "aten::abs",
+    "count": 2304,
+    "self_cpu_ms": 14.637,
+    "cpu_ms": 54.033,
+    "self_device_ms": 192.322,
+    "device_ms": 384.644
+   },
+   {
+    "key": "aten::scaled_dot_product_attention",
+    "count": 288,
+    "self_cpu_ms": 0.955,
+    "cpu_ms": 20.296,
+    "self_device_ms": 0.0,
+    "device_ms": 366.533
+   },
+   {
+    "key": "aten::_scaled_dot_product_fused_attention_overrideable",
+    "count": 288,
+    "self_cpu_ms": 13.377,
+    "cpu_ms": 19.342,
+    "self_device_ms": 366.533,
+    "device_ms": 366.533
+   },
+   {
+    "key": "micro_sdpa",
+    "count": 288,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 366.533,
+    "device_ms": 366.533
+   },
+   {
+    "key": "at::native::xpu::VectorizedElementwiseKernel<8, at::native::xpu::BinaryFunctor<c10::BFloat16, c10::BFloat16, c10::BFloat16, at::native::xpu::AddFunctor<float> >, at::detail::Array<char*, 3>, OffsetCalculator<2, unsigned int, false> >",
+    "count": 1160,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 361.101,
+    "device_ms": 361.101
+   },
+   {
+    "key": "aten::add",
+    "count": 1198,
+    "self_cpu_ms": 7.862,
+    "cpu_ms": 19.358,
+    "self_device_ms": 361.05,
+    "device_ms": 361.05
+   },
+   {
+    "key": "at::native::xpu::ElementwiseGlobalRangeKernel<at::native::xpu::LegacyKernelScalarFunctor<float, 3, OffsetCalculator<3, unsigned int, false>, at::native::xpu::BinaryFunctor<float, float, float, at::native::xpu::MulFunctor<float> > > >",
+    "count": 1440,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 335.832,
+    "device_ms": 335.832
+   },
+   {
+    "key": "aten::div",
+    "count": 2419,
+    "self_cpu_ms": 20.482,
+    "cpu_ms": 42.457,
+    "self_device_ms": 329.087,
+    "device_ms": 329.087
+   },
+   {
+    "key": "at::native::xpu::ElementwiseGlobalRangeKernel<at::native::xpu::LegacyKernelScalarFunctor<c10::BFloat16, 3, OffsetCalculator<3, unsigned int, false>, at::native::xpu::BinaryFunctor<c10::BFloat16, c10::BFloat16, c10::BFloat16, at::native::xpu::DivFunctor<c10::BFloat16> > > >",
+    "count": 1152,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 327.649,
+    "device_ms": 327.649
+   },
+   {
+    "key": "at::native::xpu::UnrolledElementwiseKernel<at::native::xpu::CopyScalarFunc<c10::BFloat16>, at::detail::Array<char*, 2>, TrivialOffsetCalculator<1, unsigned int>, TrivialOffsetCalculator<1, unsigned int>, at::native::memory::LoadWithCast<1>, at::native::memory::StoreWithCast<1> >",
+    "count": 2316,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 279.055,
+    "device_ms": 279.055
+   },
+   {
+    "key": "at::native::xpu::CatArrayBatchedCopy_vectorized<at::native::xpu::OpaqueType<2u>, unsigned int, 64, 1, 16>",
+    "count": 288,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 237.375,
+    "device_ms": 237.375
+   },
+   {
+    "key": "Memcpy M2D (Host (User Allocated) -> Device)",
+    "count": 746,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 223.641,
+    "device_ms": 223.641
+   },
+   {
+    "key": "aten::clone",
+    "count": 2057,
+    "self_cpu_ms": 2.25,
+    "cpu_ms": 31.957,
+    "self_device_ms": 0.0,
+    "device_ms": 220.636
+   },
+   {
+    "key": "aten::contiguous",
+    "count": 1729,
+    "self_cpu_ms": 0.948,
+    "cpu_ms": 29.111,
+    "self_device_ms": 0.0,
+    "device_ms": 219.14
+   },
+   {
+    "key": "aten::matmul",
+    "count": 1160,
+    "self_cpu_ms": 3.494,
+    "cpu_ms": 94.397,
+    "self_device_ms": 0.0,
+    "device_ms": 209.233
+   },
+   {
+    "key": "aten::mm",
+    "count": 1160,
+    "self_cpu_ms": 70.24,
+    "cpu_ms": 88.98,
+    "self_device_ms": 209.21,
+    "device_ms": 209.21
+   },
+   {
+    "key": "aten::rms_norm",
+    "count": 1152,
+    "self_cpu_ms": 4.072,
+    "cpu_ms": 88.45,
+    "self_device_ms": 0.0,
+    "device_ms": 209.159
+   },
+   {
+    "key": "aten::_fused_rms_norm",
+    "count": 1152,
+    "self_cpu_ms": 47.583,
+    "cpu_ms": 84.378,
+    "self_device_ms": 120.019,
+    "device_ms": 209.159
+   },
+   {
+    "key": "PythonSubclass",
+    "count": 432,
+    "self_cpu_ms": 4.75,
+    "cpu_ms": 254.8,
+    "self_device_ms": 0.0,
+    "device_ms": 195.672
+   },
+   {
+    "key": "at::native::xpu::CatArrayBatchedCopy<at::native::xpu::OpaqueType<2u>, unsigned int, 4, 16, 16>",
+    "count": 584,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 193.203,
+    "device_ms": 193.203
+   },
+   {
+    "key": "at::native::xpu::VectorizedElementwiseKernel<8, at::native::xpu::AbsFunctor<c10::BFloat16>, at::detail::Array<char*, 2>, TrivialOffsetCalculator<1, unsigned int> >",
+    "count": 1152,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 192.322,
+    "device_ms": 192.322
+   },
+   {
+    "key": "at::native::xpu::VectorizedElementwiseKernel<8, at::native::xpu::BinaryFunctor<c10::BFloat16, c10::BFloat16, c10::BFloat16, at::native::xpu::MulFunctor<float> >, at::detail::Array<char*, 3>, OffsetCalculator<2, unsigned int, false> >",
+    "count": 336,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 168.277,
+    "device_ms": 168.277
+   },
+   {
+    "key": "aten::mul_",
+    "count": 288,
+    "self_cpu_ms": 1.571,
+    "cpu_ms": 3.978,
+    "self_device_ms": 167.668,
+    "device_ms": 167.668
+   },
+   {
+    "key": "aten::round_",
+    "count": 1152,
+    "self_cpu_ms": 15.414,
+    "cpu_ms": 29.164,
+    "self_device_ms": 154.346,
+    "device_ms": 154.346
+   },
+   {
+    "key": "at::native::xpu::VectorizedElementwiseKernel<8, at::native::xpu::RoundFunctor<c10::BFloat16>, at::detail::Array<char*, 2>, TrivialOffsetCalculator<1, unsigned int> >",
+    "count": 1152,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 154.346,
+    "device_ms": 154.346
+   },
+   {
+    "key": "aten::clamp_",
+    "count": 1154,
+    "self_cpu_ms": 5.348,
+    "cpu_ms": 13.987,
+    "self_device_ms": 150.381,
+    "device_ms": 150.381
+   },
+   {
+    "key": "at::native::xpu::VectorizedElementwiseKernel<8, at::native::xpu::ClampScalarFunctor<c10::BFloat16>, at::detail::Array<char*, 2>, TrivialOffsetCalculator<1, unsigned int> >",
+    "count": 1152,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 149.394,
+    "device_ms": 149.394
+   },
+   {
+    "key": "at::native::xpu::ElementwiseGlobalRangeKernel<at::native::xpu::LegacyKernelScalarFunctor<c10::BFloat16, 2, OffsetCalculator<2, unsigned int, false>, at::native::xpu::CopyScalarFunc<c10::BFloat16> > >",
+    "count": 739,
+    "self_cpu_ms": 0.0,
+    "cpu_ms": 0.0,
+    "self_device_ms": 144.343,
+    "device_ms": 144.343
+   }
+  ],
+  "attention_named": [
+   {
+    "key": "aten::scaled_dot_product_attention",
+    "count": 288,
+    "self_cpu_ms": 0.955,
+    "cpu_ms": 20.296,
+    "self_device_ms": 0.0,
+    "device_ms": 366.533
+   },
+   {
+    "key": "aten::_scaled_dot_product_fused_attention_overrideable",
+    "count": 288,
+    "self_cpu_ms": 13.377,
+    "cpu_ms": 19.342,
+    "self_device_ms": 366.533,
+    "device_ms": 366.533
+   }
+  ]
+ },
+ "meta": {
+  "optimized_attention": "attention_pytorch",
+  "pytorch_attention_enabled": true,
+  "flash_attention_enabled": false,
+  "sage_attention_enabled": false,
+  "xformers_enabled": false,
+  "ck_attention_enabled": false,
+  "wall_s": 36.13,
+  "torch": "2.15.0+xpu",
+  "latents_sha256": "a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0"
+ }
+}

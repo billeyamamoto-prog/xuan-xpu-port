@@ -1,0 +1,9 @@
+md5 provenance (worktree copies vs the B70 tree copies actually executed):
+- p85_sdpa_probe.py        31273079bed040311635d593924905a1  (identical to B70 /tmp/xuan-xpu-p85/p85_nimnim/p85_sdpa_probe.py)
+- p85_run_sdpa_probe.sh    3c38b83d82dcd963fdb76c14015656c1  (identical to B70 /tmp/xuan-xpu-p85/p85_run_sdpa_probe.sh)
+- p11_vae_stage_p84.patch  faef645914be323070a47a9da7e7e59b  (identical to NIMNIM original)
+- p85_run_vae.sh           worktree d5b867e870c4a64951909daa1fdd1505 = B70 copy 778e89da4fd847c28391023b90c09b13
+  with ONE post-run fix: the three `export P11_VAE_*` lines were moved BEFORE the env_snapshot
+  heredoc (the B70 copy, used for B1, had them after -> its env_snapshot.txt printed <unset>;
+  the effective toggles are proven by p84_segments / thread timings, see effective_env_note.txt).
+  The executed behaviour of the python launch is identical.

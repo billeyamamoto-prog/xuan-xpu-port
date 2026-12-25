@@ -1,0 +1,7 @@
+2026-12-26T03:20:17+08:00
+tag=p85_sdpa_probe_chunk1_124f timeout=900
+probe=p85_sdpa_probe.py (partA standalone SDPA (1,32,1797,64) bf16 default + sdpa_kernel attempts; partB one-chunk decode video_latent[:, :, :7] under torch.profiler CPU+XPU)
+src md5: 31273079bed040311635d593924905a1  /tmp/xuan-xpu-p85/p85_nimnim/p85_sdpa_probe.py
+3b70db9420bedbac4c39e2bf6071e28a  /tmp/xuan-xpu-p85/work/xpu/phase11/p11_run.py
+latents: a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0  /tmp/xuan-xpu-p85/runs/p82_default_res8/out/final_latents.pt
+python: 2.15.0+xpu
