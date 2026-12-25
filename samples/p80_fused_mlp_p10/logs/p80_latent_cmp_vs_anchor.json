@@ -1,0 +1,51 @@
+{
+ "sha_a": "bdcd1dcba0e3d1568a3e8d29eee00cf3afe219d9955184a956f057fd2634a220",
+ "sha_b": "be08db94942040137fb86aeeb01bd6d8e5de4058434f4b65b0dd85376d3d4a6f",
+ "stats": {
+  "video_latent": {
+   "shape": [
+    1,
+    24,
+    37,
+    48,
+    84
+   ],
+   "n": 3580416,
+   "nan_a": 0,
+   "inf_a": 0,
+   "nan_b": 0,
+   "inf_b": 0,
+   "finite_a": true,
+   "finite_b": true,
+   "dtype": "torch.float32",
+   "relL2": 0.015104786988735306,
+   "cos": 0.9999228750837468,
+   "bit_identical": false,
+   "max_abs_diff": 0.24327659606933594,
+   "rms_a": 2.22576446983557,
+   "rms_b": 2.206457613481625
+  },
+  "audio_latent": {
+   "shape": [
+    1,
+    32,
+    2,
+    207
+   ],
+   "n": 13248,
+   "nan_a": 0,
+   "inf_a": 0,
+   "nan_b": 0,
+   "inf_b": 0,
+   "finite_a": true,
+   "finite_b": true,
+   "dtype": "torch.float32",
+   "relL2": 0.025736015042106146,
+   "cos": 0.9996699633247116,
+   "bit_identical": false,
+   "max_abs_diff": 0.0465703010559082,
+   "rms_a": 0.26443236831802447,
+   "rms_b": 0.2639373172294661
+  }
+ }
+}

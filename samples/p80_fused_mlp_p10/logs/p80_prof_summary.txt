@@ -1,0 +1,36 @@
+# Phase-80 MLP-only full p10 1-step: P68PROF extract (from runs/p80_mlp_only_step1/run.log)
+
+## tile plan (first occurrence; identical in all 250 wrapper calls)
+[P68PROF] mlp tile plan: R=8192 rt=64 tiles=128 prologue_slm=2048 B/row epilogue_slm=1024 B/row fc1_f32=0 opt_tile=1 opt_fast=1 slm_cap_hw=131072 slm_cap_used=131072 slm_total=131072 opt_par=1 warmup=1
+
+## first layer wrapper summaries (chunk 0..3 = 8192 rows, chunk 4 = 4972 rows)
+[P68PROF] mlp wrapper_ms=536.325 stages_ms=483.113 prologue=156.709 gemm=63.766 epilogue=262.638 alloc_free=8.653 final_wait=0.001 other=44.558
+[P68PROF] mlp wrapper_ms=187.852 stages_ms=180.625 prologue=73.818 gemm=63.376 epilogue=43.431 alloc_free=7.021 final_wait=0.001 other=0.205
+[P68PROF] mlp wrapper_ms=187.778 stages_ms=180.542 prologue=73.843 gemm=63.362 epilogue=43.337 alloc_free=7.034 final_wait=0.000 other=0.202
+[P68PROF] mlp wrapper_ms=187.953 stages_ms=180.420 prologue=73.836 gemm=63.224 epilogue=43.360 alloc_free=7.321 final_wait=0.000 other=0.211
+[P68PROF] mlp wrapper_ms=122.330 stages_ms=117.760 prologue=48.878 gemm=42.688 epilogue=26.193 alloc_free=4.431 final_wait=0.001 other=0.138
+## steady-state layer wrapper summaries (e.g. layer 2)
+[P68PROF] mlp wrapper_ms=187.048 stages_ms=180.463 prologue=73.774 gemm=63.305 epilogue=43.383 alloc_free=6.384 final_wait=0.000 other=0.201
+[P68PROF] mlp wrapper_ms=187.636 stages_ms=180.476 prologue=73.791 gemm=63.333 epilogue=43.351 alloc_free=6.957 final_wait=0.000 other=0.204
+[P68PROF] mlp wrapper_ms=187.566 stages_ms=180.364 prologue=73.773 gemm=63.265 epilogue=43.326 alloc_free=7.005 final_wait=0.001 other=0.196
+[P68PROF] mlp wrapper_ms=187.247 stages_ms=180.492 prologue=73.822 gemm=63.371 epilogue=43.300 alloc_free=6.557 final_wait=0.001 other=0.196
+[P68PROF] mlp wrapper_ms=118.233 stages_ms=113.619 prologue=48.891 gemm=38.564 epilogue=26.165 alloc_free=4.492 final_wait=0.000 other=0.121
+## last layer
+[P68PROF] mlp wrapper_ms=218.973 stages_ms=175.730 prologue=68.591 gemm=63.778 epilogue=43.361 alloc_free=7.264 final_wait=0.001 other=35.978
+[P68PROF] mlp wrapper_ms=187.364 stages_ms=180.261 prologue=73.721 gemm=63.212 epilogue=43.328 alloc_free=6.909 final_wait=0.000 other=0.193
+[P68PROF] mlp wrapper_ms=187.394 stages_ms=180.303 prologue=73.709 gemm=63.268 epilogue=43.326 alloc_free=6.900 final_wait=0.001 other=0.189
+[P68PROF] mlp wrapper_ms=187.245 stages_ms=180.499 prologue=73.731 gemm=63.417 epilogue=43.351 alloc_free=6.546 final_wait=0.001 other=0.200
+[P68PROF] mlp wrapper_ms=118.156 stages_ms=113.567 prologue=48.875 gemm=38.576 epilogue=26.116 alloc_free=4.465 final_wait=0.000 other=0.123
+
+## aggregated stage sums over all 250 wrapper calls
+n=250 wrapper_ms=44119.6 stages_ms=42094.5 prologue=17286.8 gemm=14606.7 epilogue=10201.1 alloc_free=1626.3 other=398.7 final_wait=0.1
+## fc2 GEMM call stats (verbose lines; fc1 bf16-Option-A branch has no verbose line in the p79/p80 code)
+fc2 calls=29500 sum_call_ms=5676.6
+## cache misses (non-zero)
+[P68PROF] mlp gemm call tile=0 kind=fc2 M=64 K=14336 N=5376 call_ms=0.259 cache_hit=2 cache_miss=2 rc=0 impl='jit:gemm:any'
+[P68PROF] mlp gemm call tile=77 kind=fc2 M=44 K=14336 N=5376 call_ms=2.109 cache_hit=0 cache_miss=2 rc=0 impl='jit:gemm:any'
+
+## all [p68] lines with M=44 or layer 0 first calls
+609:[P68PROF] mlp gemm call tile=77 kind=fc2 M=44 K=14336 N=5376 call_ms=2.109 cache_hit=0 cache_miss=2 rc=0 impl='jit:gemm:any'
+1210:[P68PROF] mlp gemm call tile=77 kind=fc2 M=44 K=14336 N=5376 call_ms=0.189 cache_hit=2 cache_miss=0 rc=0 impl='jit:gemm:any'
+1811:[P68PROF] mlp gemm call tile=77 kind=fc2 M=44 K=14336 N=5376 call_ms=0.192 cache_hit=2 cache_miss=0 rc=0 impl='jit:gemm:any'

@@ -1,0 +1,60 @@
+{
+  "phase": 80,
+  "item": 290,
+  "roadmap": "M1.2: full p10 (R=8192) MLP-only fused (P10_USE_FUSED_MLP=1, P10_USE_FUSED_KV=0) safe check / timing / VRAM / WI",
+  "date_utc": "2026-12-25T17:07Z",
+  "tree": "/tmp/xuan-xpu-p80 (cp -a of /tmp/xuan-xpu-p79; p79/p78/p77/p76/p75 untouched; no commit)",
+  "lib_md5": {
+    "p80_final_7e92265763d628acb239fffb522c54f7": "/tmp/xuan-xpu-p80/build/libp10dit.so (2,088,336 B): p79 tree + PHASE80 p10_long_dit.cpp fused-MLP delta-ownership fix",
+    "p79_fbee47e19b0d22d812b2c0e4438be76e": "build/libp10dit_p79.so.bak (p79 final; restored copy)"
+  },
+  "src_md5": {
+    "p10_long_dit_p80.cpp": "6689746781c824bbe706d2a7d57fd57a (p79 ef906d29146247b0b3adb9c3d3725062 -> p80)",
+    "p10_long_dit_p79.cpp": "ef906d29146247b0b3adb9c3d3725062",
+    "dit_perf_opt.cpp": "a479952bd1da08df6b5c872227af62b9 (p79, unchanged)",
+    "dit_perf_opt.hpp": "e50d9d3d9b5d97cb3b5848506920c46f (unchanged)",
+    "p11_attn_micro.cpp": "f75886aa53f09892fa452e851b2110f0",
+    "p11_attn_micro.hpp": "a3bd3f3cb787360d262cdd0ae1c5abc1",
+    "xpu_i8_gemm.cpp": "6bbea47fa37c8d86cf7b27d06ea023ab"
+  },
+  "build": {"rc": 0, "errors": 0, "warnings": 4, "warnings_kind": ["'main' macro redefined x2 (p6_dit.cpp:47)", "self-comparison always evaluates to true x2 (p10_long_dit.cpp:733)"], "cmd": "icpx -fsycl -O3 -std=c++20 -fPIC -shared -I src src/p10_long_dit.cpp src/dit_perf_opt.cpp src/p11_attn_micro.cpp -o build/libp10dit.so -I $DNNL_INC -L $DNNL_LIB -ldnnl -Wl,-rpath,$DNNL_LIB -ldl"},
+  "preflight": {"ctypes_CDLL_load": "ok (p10_forward/p10_reset/p10_open symbols present)", "nm_p10_api_symbols": 3, "nm_xpu_i8_gemm_symbols": 2, "ldd_dnnl": 1, "no_gpu_preflight": "no --no-gpu harness exists in the p79/p80 tree; static route checked from source + build"},
+  "static_check_mlp_only_full_p10": {
+    "route": "p10_block: fused_mlp = P10_USE_FUSED_MLP=1 && g_fused_state_ok (env read per forward call); fused_kv = P10_USE_FUSED_KV=0 -> false regardless (micro bit1 off). P11_ATTN_MICRO=0 -> g_micro_ok=false -> dense KV/Q passes unchanged. P10_FUSED_FC1_F32=0 -> fc1 bf16 out (Option A) -> fast bf16in epilogue.",
+    "tile_plan_from_run": "[P68PROF] mlp tile plan: R=8192 rt=64 tiles=128 prologue_slm=2048 B/row epilogue_slm=1024 B/row fc1_f32=0 opt_tile=1 opt_fast=1 slm_cap_hw=131072 slm_cap_used=131072 slm_total=131072 opt_par=1 warmup=1 (identical in all 250 wrapper calls)",
+    "wi_per_launch": {"prologue": 16384, "epilogue": 16384, "fc1_gemm": "oneDNN/XMX (no SYCL WI cap)", "fc2_gemm": "oneDNN/XMX (no SYCL WI cap)", "max_wI_any_launch": 16384, "cap": 98304, "ok": true},
+    "slm_per_launch_bytes": {"prologue": 131072, "epilogue": 65536, "slm_total_max": 131072, "cap": 131072, "ok": true},
+    "launches": {"chunks": 5, "tiles_per_chunk": "128 (chunks 0..3, 8192 rows) / 77+1 partial (chunk 4, 4972 rows: 77*64+44)", "wrapper_calls": 250, "fc1_gemm_calls": 29500, "fc2_gemm_calls": 29500, "prologue_launches": 29500, "epilogue_launches": 29500, "total_sycl_kernel_launches_per_forward": 177000},
+    "weight_reread_estimate": {"fc1": "154.1 MB per tile -> 19.7 GB per chunk -> 98.4 GB per layer -> 4,922 GB per forward (50 layers)", "fc2": "77.1 MB per tile -> 9.9 GB per chunk -> 49.2 GB per layer -> 2,461 GB per forward", "total": "148.0 GB per layer, 7,398.8 GB per forward", "note": "rt=64 tile -> oneDNN GEMM M=64 -> weights re-read per tile; this is the root cause of the 12.9x MLP slowdown (not a bug)"},
+    "row_offset_audit": "mod_row lookup = row_offset + wid (compact prologue, p10 call passes mod_row=w.mod_row, row_offset=r0) == dense (passes w.mod_row + r0, kernel indexes mod_row[row]) -> consistent. x/x_chunk pointer offsets r0*hidden == dense."
+  },
+  "bug_found_and_fixed": {
+    "name": "PHASE80 FIX: fused MLP delta chunk-ownership / workspace-bounds (p10_long_dit.cpp)",
+    "root_cause": "w.delta is allocated [R, hidden] (8192*5376*2 = 88.1 MB, p10_ws_alloc line 507), but the Phase-76 fused-MLP integration applied gated_residual_p5(w.delta + r0*HIDDEN, ...) after the chunk loop: for r0>0 (chunks 1..4) it read past the allocation (up to row 37,739 of a 8,192-row buffer = +159 MB OOB read); chunk 0's residual was fed the last chunk's delta (w.delta[0..rows) was overwritten by every chunk call). Tiny gate (S==R==128) masked it. OOB garbage explains the Phase-79 full-shape video NaN (524,352 NaN) and the audio relL2 4.06.",
+    "fix": "apply the validated gated_residual_p5 per chunk immediately after the wrapper (delta = w.delta[0..rows) for that chunk, row_offset r0), exactly like the dense path; gate (P10_FUSED_PARITY_GATE=1) now compares per chunk w.delta[rows,hidden] vs dd + r0*HIDDEN (dd is [S,hidden] allocated only when gate on). Default-off dense path untouched (diff only inside if (fused_mlp) branch). fail-closed semantics kept (wrapper false -> g_fused_abort; gate FAIL -> dd slice + g_fused_state_ok=false).",
+    "patch": "xpu/phase80/patches/p80_p10_long_dit_mlp_delta_fix.patch (88 lines, 2 hunks)"
+  },
+  "one_step_p80_mlp_only_step1": {
+    "lib": "7e92265763d628acb239fffb522c54f7", "rc": 0, "gate": "PASS", "resets": "0->0", "oops": "0->0", "oom": "0->0", "zombies": "0->0", "healthy": "3->3",
+    "wall_s": 77.477825088, "forward_ms": 66496.169, "final_ms": 80.398,
+    "breakdown_ms": {"attn": 16583.925, "kv": 3479.328, "mlp": 44139.538, "upload": 88.158},
+    "mlp_profile_ms": {"wrapper_total": 44119.6, "prologue": 17286.8, "gemm": 14606.7, "epilogue": 10201.1, "alloc_free": 1626.3, "other": 398.7, "final_wait": 0.1, "fc2_gemm_sum": 5676.6, "fc1_gemm_implied": 8930.1, "gated_residual_implied": 19.9},
+    "latents": {"video_nan": 0, "video_total": 3580416, "video_finite": true, "audio_finite": true, "video_rms": 2.225764, "audio_rms": 0.264432, "sha256_final_latents": "bdcd1dcba0e3d1568a3e8d29eee00cf3afe219d9955184a956f057fd2634a220"},
+    "vs_anchor_p76_off_step1_be08db94": {"video_relL2": 0.015104786988735306, "video_cos": 0.9999228750837468, "video_max_abs_diff": 0.24328, "audio_relL2": 0.025736015042106146, "audio_cos": 0.9996699633247116, "audio_max_abs_diff": 0.04657, "bit_identical": false},
+    "vs_p79_fused_step1_2aa19875": {"video": "NaN (p79) vs finite (p80)", "audio_relL2": 4.05848, "audio_cos": -0.07701},
+    "monitor": {"vram_peak_mib": 24827, "vram_avg_mib": 22113.5, "host_avail_min_mib": 27344, "host_avail_max_mib": 29093, "power_peak_w": 394, "power_avg_w": 210.5, "temp_core_peak_c": 60, "temp_mem_peak_c": 56, "util_peak_pct": 100, "util_avg_pct": 90.1, "raw_samples": 35}
+  },
+  "comparisons": {
+    "old_p76_off_1step_ms": {"forward": 26083.7, "attn": 16723.2, "kv": 3607.2, "mlp": 3432.5, "upload": 91.3},
+    "p79_fused_1step_ms": {"forward": 192265.4, "attn": 16149.0, "kv": 131685.9, "mlp": 42076.4, "upload": 88.3},
+    "p80_mlp_only_1step_ms": {"forward": 66496.2, "attn": 16583.9, "kv": 3479.3, "mlp": 44139.5, "upload": 88.2},
+    "mlp_ratio_p80_vs_old": 12.86,
+    "forward_ratio_p80_vs_old": 2.55,
+    "roadmap_m1_2_stop_loss": "fused MLP+KV needs to save >= 1.2 s/step; measured MLP-only is +40.7 s/step (44.14 vs 3.43) -> saves nothing -> per M1.2 stop-loss: close the fused row-tile design, do not harvest"
+  },
+  "verdict": "MLP-only at full p10 is numerically sane (finite, no NaN, cos 0.99992 vs dense anchor) after the PHASE80 delta-ownership fix, but it is 12.9x SLOWER than the dense MLP (44.14 s vs 3.43 s/step): the rt=64 row-tile route re-reads fc1/fc2 weights per tile (148 GB/layer, 7.4 TB/forward) and the prologue/epilogue/WG-parallel launches are tiny. The Phase-79 video NaN was caused by the fused-MLP integration OOB (w.delta + r0*HIDDEN), NOT by the KV path (KV fused was only slow: 131.7 s vs 3.6 s dense). Per M1.2 stop-loss: no harvest; stop (no retry, no 8-step, no R=8192). Next: redesign (Phase 81) batch the MLP production into large GEMMs (M = chunk rows 8192 like the dense path: dense prologue -> oneDNN M=8192 GEMM -> fused SwiGLU/ConvRot/quant epilogue -> oneDNN M=8192 fc2) or accept dense; full-shape parity gate (P10_FUSED_PARITY_GATE=1) at full shape not run in this phase (would add a dense pass + host relL2 per chunk).",
+  "gpu_runs": 1,
+  "gpu_runs_detail": {"p80_mlp_only_step1": "rc=0, GATE PASS (resets 0->0, oops 0->0, oom 0->0, zombies 0->0, healthy 3->3), wall 77.48 s, forward 66,496.2 ms (attn 16,583.9 / kv 3,479.3 / mlp 44,139.5 / upload 88.2), final 80.4 ms, latents finite video+audio (0 NaN), video relL2 1.51e-2 / cos 0.99992 vs anchor be08db94, audio relL2 2.57e-2 / cos 0.99967; VRAM peak 24,827 MiB, host avail min 27,344 MiB, power 394 W, temps 60/56 C"},
+  "anomalies": ["MLP-only full p10 is 12.9x slower than the dense MLP (44.1 s vs 3.4 s/step) - rt=64 weight re-read; per M1.2 stop-loss -> stop (no harvest)", "video latent relL2 1.51e-2 / cos 0.99992 vs dense anchor (not bit-identical; consistent with per-layer fused delta parity ~2.8e-4 propagating over 50 layers; not verified with per-layer gate at full shape)"],
+  "closing_health": {"resets": "0->0", "oops": "0->0", "oom": "0->0", "zombies": "0->0", "healthy": "3->3", "gpu_idle_mib": 228, "host_avail_mib": 29039, "uptime_continuous": "up 12:12 (no reboot)"}
+}

@@ -21,7 +21,7 @@
 - 執行環境：Ubuntu / B70，owner 的 ComfyUI / model / venv 保持唯讀；新工具與建置放在 `/tmp`
 - 安全限制：保持 B70 開機、單 process / 單 queue / 單 handle、VRAM < 28 GiB、單一 kernel launch ≤ 98,304 work-items、SLM ≤ 131,072 B、device pointer only、event chain、fail-closed；遇 segfault / timeout / engine reset / Oops / OOM / zombie / SSH 無反應立即停手，不重試、不自行 reboot/poweroff。
 
-## 目前已完成（截至 2026-12-25，Phase 79）
+## 目前已完成（截至 2026-12-25，Phase 80）
 
 - **完整 XPU 移植**：xuan 的 MiniMax-H3 流程（DiT、text refiner、video/audio VAE、tokenizer、mux 等）已移植並在 B70 上跑通；相關 API / ABI 修復、精確 rounding、記憶體與 SLM 限制對齊都記錄在各 Phase 報告與 `xpu/phase*/patches/`。
 - **品質 parity（video gold parity MET）**：
@@ -44,6 +44,7 @@
   - Phase 78 tiny parity gate：KV v **2.069e-4 PASS**、MLP delta **6.30e-4 PASS**（Option A `P10_FUSED_FC1_F32=0` → bf16 fc1）、KV k **3.451e-3 FAIL**（gate 要求 ≤3.0e-3）。
   - **Phase 79（最新）**：修正 RNE `bf16_round` 與 SYCL `bfloat16` operand float-cast 後，tiny parity gate **PASS**：KV k **1.071776e-3**、v **2.069456e-4**、MLP delta **2.842292e-4**；**50 layers 全 PASS、zero fail-closed**，resets 0→0，VRAM peak 21,019 MiB。
   - **但 Phase 79 conditional 1-step fused-on cell（fused KV+MLP on）出現異常**：harness gate rc=0/resets 0→0，但 forward **192,265.4 ms** vs old **26,069.7 ms**（**7.4× slower**；kv 131,685.9 / mlp 42,076.4 / attn 16,149.0 ms），且 video latents **non-finite**（524,352 / 3,584,256 個 NaN；audio finite 但 relL2 4.06 vs anchor）。已停手：沒有 8-step / R=8192 / retry；fused toggles 保持 default off；待 Phase 80 診斷 full-shape fused NaN 與 `rt=32` weight-reread slowdown。
+- **Phase 80（Roadmap M1.2 結果）**：找到 Phase 79 video NaN 根因並修正（`w.delta + r0*HIDDEN` chunk 邊界 OOB，只改 fused_mlp 分支；patch `p80_p10_long_dit_mlp_delta_fix.patch`）。MLP-only full p10 1-step（KV=0）GATE PASS、latents 全 finite（video 0 NaN；vs old video relL2 1.51e-2/cos 0.99992、audio 2.57e-2），但 MLP **44.14 s vs dense 3.43 s（12.86× 慢）**：P68PROF 證實 `rt=64` 行瓦片每層重讀 148 GB 權重（7,398.8 GB/forward），oneDNN cache 只有 2 miss；依 Roadmap M1.2 止損線（需 ≥1.2 s/step 節省）**結案，不收割**；fused toggles 保持 default 0。若要做 MLP 加速，需改為 large M=8192 GEMM + fused epilogue，不再用 rt=64/32 行瓦片。
 - **其他**：聲學/影像 VAE、LoRA、checkpoint loader、Stage C/E、model-compat 等子模組已有 compile/host tests 與 Phase 報告；部分仍待 B70 GPU parity（見各 Phase 報告）。
 
 ## 目前遇到的主要問題（需要雲端強模型指路）
