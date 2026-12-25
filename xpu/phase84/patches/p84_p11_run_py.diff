@@ -1,0 +1,212 @@
+--- /tmp/xuan-xpu-p84/work/xpu/phase11/p11_run.py.p84.orig	2026-12-26 02:46:33.556329753 +0800
++++ /tmp/xuan-xpu-p84/work/xpu/phase11/p11_run.py	2026-12-26 02:51:47.686561151 +0800
+@@ -39,6 +39,20 @@
+ import numpy as np
+ import torch
+ 
++# ---- Phase-84 (item 340) env-gated profiling; default OFF -> no-op -------
++import p84_prof as PROF
++if PROF.enabled():
++    _p84_dir = os.path.dirname(os.path.abspath(__file__))
++    sys.path.insert(0, _p84_dir)
++    _impl = os.environ.get("P84_PROF_IMPL", os.path.join(_p84_dir, "p84_prof_impl.py"))
++    import importlib.util as _p84_ilu
++    _p84_spec = _p84_ilu.spec_from_file_location("p84_prof_impl", _impl)
++    _p84_impl = _p84_ilu.module_from_spec(_p84_spec)
++    _p84_spec.loader.exec_module(_p84_impl)
++    PROF.implementation = _p84_impl
++    _p84_impl.S["prof"] = _p84_impl.Prof()
++# ---------------------------------------------------------------------------
++
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ sys.path.insert(0, HERE)
+ sys.path.insert(0, os.path.join(HERE, "..", "phase6"))   # p6_layout.py (phase-6 PackedLayout, reused)
+@@ -60,7 +74,7 @@
+         "minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+ VIDEO_VAE = "/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors"
+ AUDIO_VAE = "/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_audio_vae_fp32.safetensors"
+-VENDOR = "/home/imbelliz/h3-intel/vendor/ComfyUI"
++VENDOR = os.environ.get("P84_VENDOR") or "/home/imbelliz/h3-intel/vendor/ComfyUI"
+ 
+ HIDDEN, TEXT_DIM, HEADS, HDIM, INNER, FFN = 5376, 5120, 56, 128, 7168, 14336
+ VIDEO_OUT, AUDIO_OUT = 96, 32
+@@ -167,54 +181,106 @@
+ # ---------------------------------------------------------------------------
+ def run_vae_stage(args, t_total0):
+     out_name = args.name or "xuan_xpu_p11"
++    _prof_on = PROF.enabled()
++    _p = PROF.implementation if _prof_on else None
++    if _prof_on:
++        _impl = _p
++        _pp = _impl.prof()
++        _pc = _impl._pc
++        _pp.ev("run_vae_stage_enter", t_ms=round((time.perf_counter() - t_total0) * 1e3, 3))
+     pt = args.latents_pt or os.path.join(args.out_dir, "final_latents.pt")
++    _t = _pc() if _prof_on else None
+     lat = torch.load(pt, map_location="cpu", weights_only=False)
++    if _prof_on:
++        _pp.add("t3.latents_torch_load", _t, _pc())
+     x_v = lat["video_latent"]; x_a_out = lat["audio_latent"]
+     timings = {"vae_stage": True}
+     print(f"[orch] vae stage: latents {tuple(x_v.shape)} / {tuple(x_a_out.shape)} from {pt} "
+           f"finite={bool(torch.isfinite(x_v).all())}/{bool(torch.isfinite(x_a_out).all())}", flush=True)
+ 
++    _t = _pc() if _prof_on else None
+     sys.path.insert(0, VENDOR)
+     import comfy.sd
+     import comfy.utils
+     import comfy.model_management as mm
++    if _prof_on:
++        _pp.add("t3.sys_path_comfy_import", _t, _pc())
++        _impl.install_vendor_hooks()
+ 
+     print("[orch] loading video VAE (int8 convrot, ComfyUI decoder on xpu) ...", flush=True)
+     t0 = time.time()
++    _t = _pc() if _prof_on else None
+     vsd, vmd = comfy.utils.load_torch_file(VIDEO_VAE, safe_load=True, return_metadata=True)
++    _t1 = _pc() if _prof_on else None
+     vvae = comfy.sd.VAE(sd=vsd, metadata=vmd, device=mm.vae_device(), dtype=torch.bfloat16)
++    if _prof_on:
++        _pp.add("t3.video_vae_load_file", _t, _t1)
++        _pp.add("t3.video_vae_construct", _t1, _pc())
+     timings["video_vae_load_s"] = time.time() - t0
+     print(f"[orch] video VAE loaded {timings['video_vae_load_s']:.1f}s", flush=True)
+ 
+     t0 = time.time()
++    torch_prof = _impl.torch_prof_cm() if _prof_on else None
+     with torch.no_grad():
++        _t = _pc() if _prof_on else None
+         vlat = x_v.to(device=mm.vae_device(), dtype=torch.float32)
+-        frames = vvae.decode(vlat)
++        if _prof_on:
++            _pp.add("t3.video_latent_to_device", _t, _pc())
++            _t = _pc()
++        if torch_prof is not None:
++            with torch_prof:
++                frames = vvae.decode(vlat)
++        else:
++            frames = vvae.decode(vlat)
++        if _prof_on:
++            _pp.add("t3.video_vae_decode_full", _t, _pc())
+     timings["video_vae_decode_s"] = time.time() - t0
+     print(f"[orch] video decoded {timings['video_vae_decode_s']:.1f}s shape={tuple(frames.shape)} "
+           f"range=[{frames.min():.3f},{frames.max():.3f}]", flush=True)
++    if _prof_on:
++        _t = _pc()
+     fr = (frames.clamp(0, 1) * 255).round().to(torch.uint8).cpu()
+     if fr.ndim == 5:
+         fr = fr[0]
++    if _prof_on:
++        _pp.add("t3.frames_to_uint8_cpu", _t, _pc())
++        del frames
++    _t = _pc() if _prof_on else None
+     np.save(os.path.join(args.out_dir, "frames_uint8.npy"), fr.numpy())
++    if _prof_on:
++        _pp.add("t3.np_save_frames_uint8_npy", _t, _pc())
++    _t = _pc() if _prof_on else None
+     try:
+         from PIL import Image
+         for idx in sorted(set((0, fr.shape[0] // 4, fr.shape[0] // 2, 3 * fr.shape[0] // 4, fr.shape[0] - 1))):
+             Image.fromarray(fr[idx].numpy(), "RGB").save(os.path.join(args.out_dir, f"preview_{idx:03d}.png"))
+     except Exception as e:
+         print("[orch] PIL preview skipped:", e)
++    if _prof_on:
++        _pp.add("t3.previews_pil_png", _t, _pc())
+ 
+     audio_wav = None
+     try:
+         print("[orch] loading audio VAE (fp32, ComfyUI) ...", flush=True)
+         t0 = time.time()
++        _t = _pc() if _prof_on else None
+         asd, amd = comfy.utils.load_torch_file(AUDIO_VAE, safe_load=True, return_metadata=True)
++        _t1 = _pc() if _prof_on else None
+         avae = comfy.sd.VAE(sd=asd, metadata=amd, device=mm.vae_device(), dtype=torch.float32)
++        if _prof_on:
++            _pp.add("t3.audio_vae_load_file", _t, _t1)
++            _pp.add("t3.audio_vae_construct", _t1, _pc())
+         timings["audio_vae_load_s"] = time.time() - t0
+         t0 = time.time()
+         with torch.no_grad():
++            _t = _pc() if _prof_on else None
+             alat = x_a_out.to(device=mm.vae_device(), dtype=torch.float32)
++            if _prof_on:
++                _pp.add("t3.audio_latent_to_device", _t, _pc())
++                _t = _pc()
+             audio_out = avae.decode(alat)
++            if _prof_on:
++                _pp.add("t3.audio_vae_decode_full", _t, _pc())
+         timings["audio_vae_decode_s"] = time.time() - t0
+         print(f"[orch] audio decoded {timings['audio_vae_decode_s']:.1f}s shape={tuple(audio_out.shape)}", flush=True)
+         audio_wav = audio_out.detach().cpu().float()
+@@ -227,6 +293,7 @@
+     out_mp4 = os.path.join(args.out_dir, out_name + ".mp4")
+     shape = fr.shape
+     t0 = time.time()
++    _t_mux = _pc() if _prof_on else None
+     container = av.open(out_mp4, mode="w")
+     vstream = container.add_stream("libx264", rate=fps)
+     vstream.width = shape[2]
+@@ -238,12 +305,16 @@
+         sr = 32000
+         astream = container.add_stream("aac", rate=sr)
+         astream.layout = "stereo"
++    _t_enc = _pc() if _prof_on else None
+     for i in range(shape[0]):
+         frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(fr[i].numpy()), format="rgb24")
+         for pkt in vstream.encode(frame):
+             container.mux(pkt)
+     for pkt in vstream.encode():
+         container.mux(pkt)
++    if _prof_on:
++        _pp.add("t3.mux_video_encode_loop", _t_enc, _pc())
++        _t_enc = _pc()
+     if audio_wav is not None:
+         a = audio_wav[0].float().clamp(-1, 1)
+         if a.ndim == 1:
+@@ -257,21 +328,46 @@
+             container.mux(pkt)
+         for pkt in astream.encode():
+             container.mux(pkt)
++    if _prof_on:
++        _pp.add("t3.mux_audio_encode", _t_enc, _pc())
++        _t_enc = _pc()
+     container.close()
++    if _prof_on:
++        _pp.add("t3.mux_close", _t_enc, _pc())
++    if _prof_on:
++        _pp.add("t3.mux_pyav", _t_mux, _pc())
+     timings["mux_s"] = time.time() - t0
+     timings["total_s"] = time.time() - t_total0
+     print(f"[orch] wrote {out_mp4} ({os.path.getsize(out_mp4)/1e6:.2f} MB) in total {timings['total_s']:.1f}s", flush=True)
+     if audio_wav is not None:
+         import wave
++        _t = _pc() if _prof_on else None
+         a = audio_wav[0].float().clamp(-1, 1)
+         pcm = (a.numpy() * 32767).astype(np.int16)
++        if _prof_on:
++            _pp.add("t3.wav_pcm_convert", _t, _pc())
++            _t = _pc()
+         with wave.open(os.path.join(args.out_dir, out_name + ".wav"), "wb") as w:
+             w.setnchannels(pcm.shape[-1] if pcm.ndim > 1 else 1)
+             w.setsampwidth(2)
+             w.setframerate(32000)
+             w.writeframes(pcm.tobytes())
++        if _prof_on:
++            _pp.add("t3.wav_write", _t, _pc())
+     json.dump(timings, open(os.path.join(args.out_dir, "timings_vae.json"), "w"), indent=1)
+     print("[orch] vae timings:", json.dumps(timings), flush=True)
++    if _prof_on:
++        _pp.ev("run_vae_stage_exit", t_ms=round((time.perf_counter() - t_total0) * 1e3, 3))
++        if torch_prof is not None and torch_prof.ok:
++            for sort_by, nm in (("self_cpu_time_total", "self_cpu"), ("self_xpu_time_total", "self_xpu"), ("cpu_time_total", "cpu_total")):
++                try:
++                    print("[p84-prof] torch_profiler_%s:" % nm, flush=True)
++                    print(torch_prof.table(sort_by=sort_by, row_limit=30), flush=True)
++                except Exception as e:
++                    print("[p84-prof] torch_profiler_%s error: %s" % (nm, e), flush=True)
++        PROF.run_section("p11_run_vae_stage", _pp.t0, _pp.marks(0),
++                         extra={"timings": timings, "events": _pp.events,
++                                "counters": _pp.cnt, "prof_env": _impl.prof_env()})
+ 
+ 
+ # ---------------------------------------------------------------------------

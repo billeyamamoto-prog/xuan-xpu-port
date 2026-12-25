@@ -1,0 +1,16 @@
+2026-12-26T02:52:48+08:00
+tag=p84_vae_profile_default_124f timeout=900
+P84_VAE_PROFILE=<unset> P84_PROF_SYNC=<unset> P84_PROF_TORCH=<unset> P84_OPT=<unset> P84_VENDOR=<unset>
+P11_ATTN_MICRO=<unset> P11_ATTN_MICRO_ALIAS=<unset> P11_ATTN_MICRO_CHUNK=<unset> P10_VSCALE=<unset>
+P10_VAE_TILE_SIZE=<unset> P10_VAE_CONV3D_ANY=<unset> P10_VAE_WEIGHT_RESIDENT=<unset> P10_VAE_OVERLAP_AUDIO_MUX=<unset>
+R9700_VAE_PROFILE=<unset>
+lib md5: 7451dda597980f80c4d8cfe64706d4e7  /tmp/xuan-xpu-p84/build/libp10dit.so
+src md5: 4954a0ad9502d311f5123e7a66113d37  /tmp/xuan-xpu-p84/work/xpu/phase11/p11_run.py
+aa50aa491a3489e84799fd98f09a166e  /tmp/xuan-xpu-p84/work/xpu/phase11/p84_prof.py
+dbd428e9e031c12a8f7af51701448ad3  /tmp/xuan-xpu-p84/work/xpu/phase11/p84_prof_impl.py
+524e57e29f4a09758139ad93b4fd2509  /tmp/xuan-xpu-p84/work/xpu/phase8/p8_run.py
+b1218f16ee53b4734ce98541a917592a  /tmp/xuan-xpu-p84/work/xpu/phase6/p6_layout.py
+vendor snapshot md5: 46834758bfc58a95c89706249fbc77ca fb5879f9f71a9d4ba4ceac0322e1bbe0 
+owner vendor md5: 46834758bfc58a95c89706249fbc77ca fb5879f9f71a9d4ba4ceac0322e1bbe0 
+latents: a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0  /tmp/xuan-xpu-p84/runs/p82_default_res8/out/final_latents.pt
+python: 2.15.0+xpu
