@@ -1,0 +1,11 @@
+--- p81_mon_summ.py	2026-12-26 01:28:07.685696074 +0800
++++ p82_mon_summ.py	2026-12-26 01:48:35.872256979 +0800
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+-"""Phase-81: summarize an xpu-smi mon.log (per-2s RAW blocks) and host_mem.log.
+-usage: python3 p81_mon_summ.py <mon.log> <host_mem.log> [json_out]
++"""Phase-82 (same parser as Phase-81): summarize an xpu-smi mon.log (per-2s RAW blocks) and host_mem.log.
++usage: python3 p82_mon_summ.py <mon.log> <host_mem.log> [json_out]
+ Same parsing as p75_mon_summ.py (+ biggest VRAM samples list)."""
+ import re, sys, json
+ def parse(mon):

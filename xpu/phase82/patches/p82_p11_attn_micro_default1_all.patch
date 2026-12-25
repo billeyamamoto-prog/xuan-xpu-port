@@ -1,0 +1,53 @@
+--- a/p11_attn_micro.cpp
++++ b/p11_attn_micro.cpp
+@@ -70,11 +70,18 @@
+ }
+ 
+ int micro_flags() {
++    // Phase-82 (Roadmap M1.3): default ON = bit 1 only (kMicroGemmSkip, the
++    // qkv-GEMM column skip with the alias staging; chunk stays 8192, alias
++    // default 1). Phase-81 B2: 8-step bit-identical, -904 ms/step (-3.47%),
++    // VRAM peak 24,491 MiB (<= 25.0 GiB). P11_ATTN_MICRO=0 restores the old
++    // (Phase-55 off) path bit-identically; =1/2/3 override as before.
++    // kMicroDefault is bit 1 only so the default is micro=1, never micro=3.
+     if (const char* e = std::getenv("P11_ATTN_MICRO")) {
+         const int v = std::atoi(e);
+         if (v > 0) return v & (kMicroGemmSkip | kMicroChunk16384);
++        return 0;
+     }
+-    return 0;
++    return kMicroDefault;
+ }
+ 
+ int micro_alias() {
+--- a/p11_attn_micro.hpp
++++ b/p11_attn_micro.hpp
+@@ -1,5 +1,6 @@
+ // p11_attn_micro.hpp — Phase-55 micro-optimization helpers for the Phase-10/11
+-// chunked DiT attention path (P11_ATTN_MICRO toggle, default OFF = current
++// chunked DiT attention path (P11_ATTN_MICRO toggle; Phase-82: default ON =
++// bit 1 only, kMicroDefault, see micro_flags(); P11_ATTN_MICRO=0 = the old
+ // path bit-identical).
+ //
+ // STATUS: implemented, NOT compiled — no DPC++/B70 in this environment; all
+@@ -49,11 +50,19 @@
+ void expand_q(sycl::queue& q, const bf16* qc, bf16* qkv, int64_t rows,
+               int64_t inner);
+ 
+-// P11_ATTN_MICRO bit flags (0 = off). Bit 1 (value 1): qkv GEMM column skip
++// P11_ATTN_MICRO bit flags. Bit 1 (value 1): qkv GEMM column skip
+ // (kvc/qc + scatters). Bit 2 (value 2): default chunk rows 8192 -> 16384.
+ // Values are read per call like the other P10_*/P11_* env knobs.
++// Phase-82: unset = kMicroDefault = bit 1 only (micro=1); explicitly 0 or
++// any value <= 0 = off (0), preserving the old path bit-identically.
+ int micro_flags();
+ 
++// Phase-82 default for micro_flags() when P11_ATTN_MICRO is unset: bit 1
++// only (NOT bit 2), so the default is micro=1 + alias default 1 + chunk
++// 8192. P11_ATTN_MICRO=0/1/2/3 override it; P11_ATTN_MICRO_ALIAS=0 and
++// P11_ATTN_MICRO_CHUNK keep their Phase-55b meaning.
++constexpr int kMicroDefault = 1;
++
+ // Phase 55b (Roadmap M1.3) — workspace aliasing for the bit-1 staging:
+ // P11_ATTN_MICRO_ALIAS: 1 (default) = when bit 1 is active, kvc/qc alias the
+ //   fc1 scratchpad (zero extra VRAM; lifetimes strictly disjoint — fc1 is

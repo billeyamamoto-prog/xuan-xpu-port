@@ -1,0 +1,9 @@
+2026-12-26T01:52:44+08:00
+tag=p82_default_res8 steps=8 sampler=res_multistep chunk=0 timeout=900
+P11_ATTN_MICRO=<unset> P11_ATTN_MICRO_ALIAS=<unset> P11_ATTN_MICRO_CHUNK=<unset> P10_VSCALE=<unset> P10_DUMP_QKVROPE=<unset> P10_DUMP_ATTN=<unset> P10_DBG_LAYER=<unset> P10_USE_FUSED_KV=<unset> P10_USE_FUSED_MLP=<unset>
+lib md5: 7451dda597980f80c4d8cfe64706d4e7  /tmp/xuan-xpu-p82/build/libp10dit.so
+src md5: 53f5b71f18480dcb304ff926354b3682  /tmp/xuan-xpu-p82/src/p10_long_dit.cpp
+a16ff95f999ac2be0e1fdd90cac661b8  /tmp/xuan-xpu-p82/src/p11_attn_micro.cpp
+47d1753b339022801293a640d1060190  /tmp/xuan-xpu-p82/src/p11_attn_micro.hpp
+python: 2.15.0+xpu
+icpx: 

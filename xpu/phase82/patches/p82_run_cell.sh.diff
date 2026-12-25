@@ -1,0 +1,38 @@
+--- p81_run_cell.sh	2026-12-26 01:27:38.461690692 +0800
++++ p82_run_cell.sh	2026-12-26 01:48:35.870256892 +0800
+@@ -1,14 +1,14 @@
+ #!/usr/bin/env bash
+-# Phase-75: gated 8-step full-cell (p11_run.py --stage dit) on /tmp/xuan-xpu-p75.
++# Phase-82: gated 8-step full-cell (p11_run.py --stage dit) on /tmp/xuan-xpu-p82 (default P11_ATTN_MICRO=1, alias default 1).
+ #   usage: bash ./p75_run_cell.sh <tag> <timeout_s> <steps> <sampler> <chunk> [extra env assignments...]
+ # Environment: P11_ATTN_MICRO (0 default old path / 3 = micro=1 + chunk 16384 when chunk=0),
+ #   P10_VSCALE (2^-12 = 0.000244140625), optional P10_DUMP_* etc.
+ # Rules: ONE process / ONE queue / ONE handle; timeout INT then KILL after 45 s grace;
+ #   baseline must be clean (resets=0 oops=0 oom=0 zombies=0); single xpu-smi monitor
+ #   sampler (2 s); gate before/after; no retry.
+-# Diff vs p74_run_cell.sh: R=/tmp/xuan-xpu-p81; --name xuan_p81_$TAG; leftover pgrep pattern allows p81.
++# Diff vs p81_run_cell.sh: R=/tmp/xuan-xpu-p82; --name xuan_p82_$TAG; leftover pattern message p82. P11_ATTN_MICRO unset now means lib default 1 (Phase-82 patch).
+ set -uo pipefail
+-R=/tmp/xuan-xpu-p81
++R=/tmp/xuan-xpu-p82
+ TAG="${1:?tag}"; TO="${2:-900}"; STEPS="${3:-8}"; SAMPLER="${4:-res_multistep}"; CHUNK="${5:-0}"
+ shift 5 || true
+ RUN="$R/runs/$TAG"
+@@ -27,7 +27,7 @@
+     echo "uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Temperature" | head -6
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover p81 python=$(pgrep -af "xpu/phase11/p11_run.py" | grep -v pgrep | wc -l)"
++    echo "-- leftover p82 python=$(pgrep -af "xpu/phase11/p11_run.py" | grep -v pgrep | wc -l)"
+   }
+ }
+ RES0=$(sudo -n dmesg | grep -c "Engine reset")
+@@ -62,7 +62,7 @@
+ timeout -k 45 --signal=INT "$TO" /home/imbelliz/h3-intel/.venv-xpu/bin/python xpu/phase11/p11_run.py \
+   --stage dit --te-dir "$R/te_124f" --out-dir "$RUN/out" \
+   --frames 124 --width 1344 --height 768 --steps "$STEPS" --sampler "$SAMPLER" --seed 4242 \
+-  --nlayers 50 --chunk "$CHUNK" --dit-lib "$R/build/libp10dit.so" --name "xuan_p81_$TAG" \
++  --nlayers 50 --chunk "$CHUNK" --dit-lib "$R/build/libp10dit.so" --name "xuan_p82_$TAG" \
+   > "$RUN/run.log" 2>&1
+ rc=$?
+ z1=$(date +%s.%N)

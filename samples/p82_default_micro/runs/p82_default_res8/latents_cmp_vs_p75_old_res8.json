@@ -1,0 +1,22 @@
+{
+ "video_latent": {
+  "relL2": 0.0,
+  "cos": 0.9999999999999998,
+  "bit_identical": true,
+  "max_abs_diff": 0.0,
+  "finite_a": true,
+  "finite_b": true,
+  "rms_a": 1.1462643724389354,
+  "rms_b": 1.1462643724389354
+ },
+ "audio_latent": {
+  "relL2": 0.0,
+  "cos": 0.9999999999999999,
+  "bit_identical": true,
+  "max_abs_diff": 0.0,
+  "finite_a": true,
+  "finite_b": true,
+  "rms_a": 0.5106080033499543,
+  "rms_b": 0.5106080033499543
+ }
+}

@@ -87,8 +87,9 @@
 
 #### M1.3 `P11_ATTN_MICRO=3` 記憶體瘦身與預設化
 
-- [ ] **Staging Buffer 複用（Workspace Aliasing）**：單 queue 串行架構下，Attention 執行期間 MLP 的大型 scratchpad 處於閒置狀態；將 `MICRO=3` 的 staging buffer 指派至共用 scratchpad pool，目標把 `+1,704 MiB` 的額外 VRAM 增量降至 **`~0–200 MiB`**。  
-- [ ] **Chunk Size 敏感度掃描**：若不共用 pool，測試 `chunk=8192` / `4096`（預期僅損失 `< 0.1 s/step`，即可拿回 `~850–1,250 MiB` 安全餘量）。當 VRAM Peak 回到 `≤ 25.0 GiB` 時，正式將 `MICRO=3` 設為預設。
+- [x] **Staging Buffer 複用（Workspace Aliasing）**（Phase 81：alias patch 上線，`P11_ATTN_MICRO_ALIAS` default 1；micro1+alias 8-step bit-identical、VRAM peak 24,491 MiB ≤25.0 GiB、−904 ms/step；micro3+alias 1-step 25,145 MiB）：單 queue 串行架構下，Attention 執行期間 MLP 的大型 scratchpad 處於閒置狀態；將 `MICRO=3` 的 staging buffer 指派至共用 scratchpad pool，目標把 `+1,704 MiB` 的額外 VRAM 增量降至 **`~0–200 MiB`**。  
+- [x] **Chunk Size 敏感度掃描**：`chunk=8192` 已驗（p74：micro1 1-step 25,216 ms vs micro3 chunk16384 25,066 ms；p75 micro3_res8 chunk 16384 26,295 MiB）；Phase 82：`P11_ATTN_MICRO_CHUNK=8192` override 生效（ws 2,808.2 MiB），`MICRO=3` + chunk 8192 + alias 8-step = 25,177.2 ms/step、VRAM peak 24,491 MiB、bit-identical（同 micro1 無分別，噪音內）。
+- [x] **預設化（Phase 82，item 310）**：`P11_ATTN_MICRO` default 由 0 改為 **1**（`kMicroDefault = 1`，bit 1 only；alias default 1、chunk 8192；`P11_ATTN_MICRO=0` 還原舊路徑 bit-identical；env 0/1/2/3、`ALIAS`、`CHUNK` override 保留）。B70 gated 8-step default（唔設 env）：bit-identical（sha256 a211c114…）、forward 25,137.2 ms/step（−932.5 ms、−3.58% vs p75 old）、VRAM peak 24,491 MiB（≤25.0 GiB）、0 事故。**正式預設＝micro1（唔係 MICRO=3）**：chunk 16384 的 micro3 8-step 未達 ≤25.0 GiB 實證（預期 ~25.6 GiB 級餘量薄）→ 留 Phase 83 如需要；Phase 82 報告 `XPU_PORT_PHASE82.md`。
 
 #### M1.4 Video VAE Decode（`55.37 s`）無損快贏優化
 
