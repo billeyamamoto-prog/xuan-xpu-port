@@ -1,0 +1,9 @@
+2026-12-26T01:30:01+08:00
+tag=p81_m1_alias_step1 steps=1 sampler=res_multistep chunk=0 timeout=600
+P11_ATTN_MICRO=1 P11_ATTN_MICRO_ALIAS=<unset> P11_ATTN_MICRO_CHUNK=<unset> P10_VSCALE=<unset> P10_DUMP_QKVROPE=<unset> P10_DUMP_ATTN=<unset> P10_DBG_LAYER=<unset> P10_USE_FUSED_KV=<unset> P10_USE_FUSED_MLP=<unset>
+lib md5: 7e504f86eab4915b77666a983e77d34f  /tmp/xuan-xpu-p81/build/libp10dit.so
+src md5: 53f5b71f18480dcb304ff926354b3682  /tmp/xuan-xpu-p81/src/p10_long_dit.cpp
+078a63e494967905c75e4b125a49fed8  /tmp/xuan-xpu-p81/src/p11_attn_micro.cpp
+c562e97e24d14d8a9c69c51ea02d421f  /tmp/xuan-xpu-p81/src/p11_attn_micro.hpp
+python: 2.15.0+xpu
+icpx: 

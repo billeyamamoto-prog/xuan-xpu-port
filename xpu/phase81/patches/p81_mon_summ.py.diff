@@ -1,0 +1,45 @@
+--- p75_mon_summ.py	2026-12-25 17:36:06.256036402 +0000
++++ p81_mon_summ.py	2026-12-25 17:36:05.066035412 +0000
+@@ -1,14 +1,10 @@
+ #!/usr/bin/env python3
+-"""Phase-75: summarize an xpu-smi mon.log (per-2s RAW blocks) and host_mem.log.
+-usage: python p75_mon_summ.py <mon.log> <host_mem.log> [json_out]
+-Prints peak GPU util / VRAM used / power / core+memory temps, and host MemAvailable min,
+-plus the count of RAW samples. Uses the max stated in each block's 'avg: X, min: Y, max: Z'
+-(or the scalar for utilization)."""
++"""Phase-81: summarize an xpu-smi mon.log (per-2s RAW blocks) and host_mem.log.
++usage: python3 p81_mon_summ.py <mon.log> <host_mem.log> [json_out]
++Same parsing as p75_mon_summ.py (+ biggest VRAM samples list)."""
+ import re, sys, json
+-
+ def parse(mon):
+     power, vram, temp_c, temp_m, util = [], [], [], [], []
+-    vram_peer = []
+     with open(mon, errors="replace") as f:
+         for ln in f:
+             m = re.search(r"GPU Power \(W\)\s+Tile 0: avg: (\d+), min: (\d+), max: (\d+)", ln)
+@@ -22,7 +18,6 @@
+             m = re.search(r"GPU Utilization \(%\)\s+Tile 0: (\d+)\s*$", ln)
+             if m: util.append(int(m.group(1)))
+     return {"power": power, "vram": vram, "temp_core": temp_c, "temp_mem": temp_m, "util": util}
+-
+ def host(hm):
+     av = []
+     for ln in open(hm, errors="replace"):
+@@ -31,14 +26,15 @@
+             try: av.append(int(p[2]))
+             except ValueError: pass
+     return av
+-
+ mon, hm = sys.argv[1], sys.argv[2]
+ d = parse(mon); av = host(hm)
++top = sorted(d["vram"])[-3:]
+ out = {
+  "raw_samples": len(d["power"]),
+  "power_peak_w": max(d["power"]) if d["power"] else None,
+  "power_avg_w": round(sum(d["power"]) / len(d["power"]), 1) if d["power"] else None,
+  "vram_peak_mib": max(d["vram"]) if d["vram"] else None,
++ "vram_top3_mib": top,
+  "vram_avg_mib": round(sum(d["vram"]) / len(d["vram"]), 1) if d["vram"] else None,
+  "temp_core_peak_c": max(d["temp_core"]) if d["temp_core"] else None,
+  "temp_mem_peak_c": max(d["temp_mem"]) if d["temp_mem"] else None,

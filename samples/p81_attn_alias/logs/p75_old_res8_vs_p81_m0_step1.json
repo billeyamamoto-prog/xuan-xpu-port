@@ -1,0 +1,22 @@
+{
+ "video_latent": {
+  "relL2": 1.1423145570189133,
+  "cos": 0.883261903676446,
+  "bit_identical": false,
+  "max_abs_diff": 5.816319227218628,
+  "finite_a": true,
+  "finite_b": true,
+  "rms_a": 1.1462643724389354,
+  "rms_b": 2.206457613481625
+ },
+ "audio_latent": {
+  "relL2": 0.8812042606679286,
+  "cos": 0.47462307031753465,
+  "bit_identical": false,
+  "max_abs_diff": 2.0943992137908936,
+  "finite_a": true,
+  "finite_b": true,
+  "rms_a": 0.5106080033499543,
+  "rms_b": 0.2639373172294661
+ }
+}

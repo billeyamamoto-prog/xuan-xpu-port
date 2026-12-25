@@ -1,0 +1,41 @@
+--- p75_run_cell.sh	2026-12-25 17:36:05.473035751 +0000
++++ p81_run_cell.sh	2026-12-25 17:36:04.299034774 +0000
+@@ -6,9 +6,9 @@
+ # Rules: ONE process / ONE queue / ONE handle; timeout INT then KILL after 45 s grace;
+ #   baseline must be clean (resets=0 oops=0 oom=0 zombies=0); single xpu-smi monitor
+ #   sampler (2 s); gate before/after; no retry.
+-# Diff vs p74_run_cell.sh: R=/tmp/xuan-xpu-p75; --name xuan_p75_$TAG; leftover pgrep pattern allows p74/p75.
++# Diff vs p74_run_cell.sh: R=/tmp/xuan-xpu-p81; --name xuan_p81_$TAG; leftover pgrep pattern allows p81.
+ set -uo pipefail
+-R=/tmp/xuan-xpu-p75
++R=/tmp/xuan-xpu-p81
+ TAG="${1:?tag}"; TO="${2:-900}"; STEPS="${3:-8}"; SAMPLER="${4:-res_multistep}"; CHUNK="${5:-0}"
+ shift 5 || true
+ RUN="$R/runs/$TAG"
+@@ -27,7 +27,7 @@
+     echo "uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Temperature" | head -6
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover p75 python=$(pgrep -af "xpu/phase11/p11_run.py" | grep -v pgrep | wc -l)"
++    echo "-- leftover p81 python=$(pgrep -af "xpu/phase11/p11_run.py" | grep -v pgrep | wc -l)"
+   }
+ }
+ RES0=$(sudo -n dmesg | grep -c "Engine reset")
+@@ -49,7 +49,7 @@
+ cat > "$RUN/env_snapshot.txt" <<ENV
+ $(date -Iseconds)
+ tag=$TAG steps=$STEPS sampler=$SAMPLER chunk=$CHUNK timeout=$TO
+-P11_ATTN_MICRO=${P11_ATTN_MICRO:-<unset>} P10_VSCALE=${P10_VSCALE:-<unset>} P10_DUMP_QKVROPE=${P10_DUMP_QKVROPE:-<unset>} P10_DUMP_ATTN=${P10_DUMP_ATTN:-<unset>} P10_DBG_LAYER=${P10_DBG_LAYER:-<unset>}
++P11_ATTN_MICRO=${P11_ATTN_MICRO:-<unset>} P11_ATTN_MICRO_ALIAS=${P11_ATTN_MICRO_ALIAS:-<unset>} P11_ATTN_MICRO_CHUNK=${P11_ATTN_MICRO_CHUNK:-<unset>} P10_VSCALE=${P10_VSCALE:-<unset>} P10_DUMP_QKVROPE=${P10_DUMP_QKVROPE:-<unset>} P10_DUMP_ATTN=${P10_DUMP_ATTN:-<unset>} P10_DBG_LAYER=${P10_DBG_LAYER:-<unset>} P10_USE_FUSED_KV=${P10_USE_FUSED_KV:-<unset>} P10_USE_FUSED_MLP=${P10_USE_FUSED_MLP:-<unset>}
+ lib md5: $(md5sum $R/build/libp10dit.so)
+ src md5: $(md5sum $R/src/p10_long_dit.cpp $R/src/p11_attn_micro.cpp $R/src/p11_attn_micro.hpp)
+ python: $(/home/imbelliz/h3-intel/.venv-xpu/bin/python -c 'import torch; print(torch.__version__)' 2>&1)
+@@ -62,7 +62,7 @@
+ timeout -k 45 --signal=INT "$TO" /home/imbelliz/h3-intel/.venv-xpu/bin/python xpu/phase11/p11_run.py \
+   --stage dit --te-dir "$R/te_124f" --out-dir "$RUN/out" \
+   --frames 124 --width 1344 --height 768 --steps "$STEPS" --sampler "$SAMPLER" --seed 4242 \
+-  --nlayers 50 --chunk "$CHUNK" --dit-lib "$R/build/libp10dit.so" --name "xuan_p75_$TAG" \
++  --nlayers 50 --chunk "$CHUNK" --dit-lib "$R/build/libp10dit.so" --name "xuan_p81_$TAG" \
+   > "$RUN/run.log" 2>&1
+ rc=$?
+ z1=$(date +%s.%N)

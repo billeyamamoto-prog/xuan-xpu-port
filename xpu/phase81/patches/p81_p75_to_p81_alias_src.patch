@@ -1,0 +1,132 @@
+--- a/p10_long_dit.cpp	2026-12-25 17:37:38.399114646 +0000
++++ b/p10_long_dit.cpp	2026-12-25 17:37:39.519115616 +0000
+@@ -230,6 +230,10 @@
+     // for the process (fail-closed) and the full-GEMM path runs.
+     bf16 *kvc = nullptr;              // [R, 2*INNER] bf16 (micro only)
+     bf16 *qc = nullptr;               // [R, INNER] bf16 (micro only)
++    // Phase 55b: when true, kvc/qc are offset views INTO w.fc1 (the MLP
++    // scratchpad, idle during the KV/Q passes) and must NOT be freed here —
++    // fc1's own free covers them. See the alias proof in MICRO_P55B.md.
++    bool kvc_aliased = false;
+     float* alpha = nullptr;           // [H*D] f32 ones (sidecar normAlpha)
+     int64_t alloc_bytes = 0;
+ };
+@@ -248,7 +252,18 @@
+     // 3 sidecar calls/layer instead of 5 (fewer full-K/V DRAM re-reads).
+     // Chunk invariance is bit-identical (measured, Phase 11: 4096 vs 8192);
+     // an explicit chunk_rows from the caller still wins in p10_reset.
+-    if (p11micro::micro_flags() & p11micro::kMicroChunk16384) return 16384;
++    // P11_ATTN_MICRO_CHUNK=<rows> (Phase 55b): explicit override for the micro
++    // default path — wins over bit 2, applies only when micro flags are
++    // active and the caller passed chunk_rows == 0. E.g. P11_ATTN_MICRO=1 +
++    // P11_ATTN_MICRO_CHUNK=8192 = GEMM column skip at the old chunk size
++    // (VRAM peak ~= MICRO=0 with the fc1 alias; p74: chunk 16384 is worth
++    // only ~0.15 s/step over chunk 8192).
++    const int micro_flags_v = p11micro::micro_flags();
++    if (micro_flags_v) {
++        const int64_t chunk_ov = p11micro::micro_chunk_override();
++        if (chunk_ov > 0) return chunk_ov;
++        if (micro_flags_v & p11micro::kMicroChunk16384) return 16384;
++    }
+     (void)S;
+     return 8192;
+ }
+@@ -292,10 +307,31 @@
+     // failure only disables the micro path (g_micro_ok = false) — the reset
+     // still succeeds with the full-GEMM layout.
+     g_micro_ok = false;
++    w.kvc_aliased = false;
+     if (p11micro::micro_flags() & p11micro::kMicroGemmSkip) {
+-        w.kvc = da(bf16{}, (size_t)R * 2 * INNER * 2);
+-        w.qc = da(bf16{}, (size_t)R * INNER * 2);
+-        g_micro_ok = (w.kvc && w.qc);
++        if (p11micro::micro_alias() && w.fc1) {
++            // Phase 55b workspace aliasing (Roadmap M1.3): kvc/qc alias the
++            // fc1 scratchpad, which is idle during the KV/Q passes. Lifetime
++            // proof (single in-order queue, submission order == execution
++            // order): within a block, the last read of kvc/qc is expand_q of
++            // the LAST Q chunk, which strictly precedes the first write of
++            // fc1 (fc1 GEMM of the FIRST MLP chunk); the last read of fc1 is
++            // the swiglu of the LAST MLP chunk, which strictly precedes the
++            // next block's first kvc write (KV GEMM). fc1 has no other
++            // readers/writers (grep: alloc, ok-checks, fc1 GEMM, swiglu,
++            // free). Sizes: kvc+qc = 3 x [R,INNER] bf16 units, fc1 =
++            // R x 2*FFN = 4 units (FFN = 2*INNER) -> fits for every R with
++            // one unit spare. Output-neutral: same kernels, same order, same
++            // bytes; zero extra VRAM. P11_ATTN_MICRO_ALIAS=0 disables.
++            w.kvc = w.fc1;
++            w.qc = w.fc1 + (int64_t)R * 2 * INNER;
++            w.kvc_aliased = true;
++            g_micro_ok = true;
++        } else {
++            w.kvc = da(bf16{}, (size_t)R * 2 * INNER * 2);
++            w.qc = da(bf16{}, (size_t)R * INNER * 2);
++            g_micro_ok = (w.kvc && w.qc);
++        }
+         if (g_micro_ok) {
+             // One-time zero of qkv: under the column skip the Q columns are
+             // not written by the KV-pass GEMM, so the very first chunk would
+@@ -323,7 +359,7 @@
+     for (int i = 0; i < 6; ++i) f(w.mod6[i]);
+     f(w.raw_adaln); f(w.kf); f(w.vf); f(w.qkv); f(w.attn); f(w.fc1); f(w.delta);
+     f(w.qi8); f(w.qscale); f(w.qf); f(w.of); f(w.alpha);
+-    f(w.kvc); f(w.qc);
++    if (!w.kvc_aliased) { f(w.kvc); f(w.qc); }   // aliased views live in fc1
+     g_micro_ok = false;
+     w = P10Ws{};
+ }
+--- a/p11_attn_micro.hpp	2026-12-25 17:37:38.784114980 +0000
++++ b/p11_attn_micro.hpp	2026-12-25 17:37:39.912115956 +0000
+@@ -54,6 +54,26 @@
+ // Values are read per call like the other P10_*/P11_* env knobs.
+ int micro_flags();
+ 
++// Phase 55b (Roadmap M1.3) — workspace aliasing for the bit-1 staging:
++// P11_ATTN_MICRO_ALIAS: 1 (default) = when bit 1 is active, kvc/qc alias the
++//   fc1 scratchpad (zero extra VRAM; lifetimes strictly disjoint — fc1 is
++//   written/read only in the MLP pass, kvc/qc only in the KV/Q passes, and
++//   the single in-order queue serializes them; proof in MICRO_P55B.md). The
++//   alias cannot change any output bit: same kernels, same submission order,
++//   same bytes — only the base address differs. Inert unless bit 1 is
++//   active, so P11_ATTN_MICRO=0 behavior is unchanged. 0/"off" = separate
++//   allocations (the Phase-55 layout, +3 x [R,INNER] bf16).
++int micro_alias();
++
++// P11_ATTN_MICRO_CHUNK: >0 overrides the micro-path default chunk rows (wins
++// over bit 2; used only when micro flags are active AND the caller passed
++// chunk_rows == 0). 0/unset = the bit-2 default. E.g. P11_ATTN_MICRO=1 +
++// P11_ATTN_MICRO_CHUNK=8192 runs the GEMM column skip at the old chunk size:
++// VRAM peak ~= MICRO=0 (with alias) while keeping the bulk of the speedup
++// (p74 1-step: micro1 25,216 ms vs micro3 25,066 ms -> chunk 16384 is worth
++// ~0.15 s/step).
++int64_t micro_chunk_override();
++
+ constexpr int kMicroGemmSkip = 1;
+ constexpr int kMicroChunk16384 = 2;
+ 
+--- a/p11_attn_micro.cpp	2026-12-25 17:37:39.195115335 +0000
++++ b/p11_attn_micro.cpp	2026-12-25 17:37:40.324116313 +0000
+@@ -77,4 +77,23 @@
+     return 0;
+ }
+ 
++int micro_alias() {
++    // Default 1: the alias is output-neutral (same kernels/order/bytes, only
++    // the staging base address moves into the idle fc1 scratchpad) and inert
++    // unless bit 1 is active. P11_ATTN_MICRO_ALIAS=0 restores the Phase-55
++    // separate-allocation layout (+3 x [R,INNER] bf16 workspace).
++    if (const char* e = std::getenv("P11_ATTN_MICRO_ALIAS")) {
++        return std::atoi(e) != 0;
++    }
++    return 1;
++}
++
++int64_t micro_chunk_override() {
++    if (const char* e = std::getenv("P11_ATTN_MICRO_CHUNK")) {
++        const long long v = std::atoll(e);
++        if (v > 0) return static_cast<int64_t>(v);
++    }
++    return 0;
++}
++
+ }  // namespace p11micro
