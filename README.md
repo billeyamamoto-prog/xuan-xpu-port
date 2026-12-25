@@ -21,7 +21,7 @@
 - 執行環境：Ubuntu / B70，owner 的 ComfyUI / model / venv 保持唯讀；新工具與建置放在 `/tmp`
 - 安全限制：保持 B70 開機、單 process / 單 queue / 單 handle、VRAM < 28 GiB、單一 kernel launch ≤ 98,304 work-items、SLM ≤ 131,072 B、device pointer only、event chain、fail-closed；遇 segfault / timeout / engine reset / Oops / OOM / zombie / SSH 無反應立即停手，不重試、不自行 reboot/poweroff。
 
-## 目前已完成（截至 2026-12-25，Phase 89）
+## 目前已完成（截至 2026-12-25，Phase 90）
 
 - **完整 XPU 移植**：xuan 的 MiniMax-H3 流程（DiT、text refiner、video/audio VAE、tokenizer、mux 等）已移植並在 B70 上跑通；相關 API / ABI 修復、精確 rounding、記憶體與 SLM 限制對齊都記錄在各 Phase 報告與 `xpu/phase*/patches/`。
 - **品質 parity（video gold parity MET）**：
@@ -54,6 +54,7 @@
 - **Phase 87（Roadmap M1.4 streaming chunked mux 首次驗證）**：NIMNIM vendor hook + runner streaming patch 已 clean apply、static/guard PASS；單次 gated run rc=0、gate PASS、resets 0→0、healthy 3，但 **streaming consumer 收到零 chunks → 600s timeout → fail-closed legacy re-mux**：wall 610.054s、decode 55.436s（不變）、mux 1.621s；輸出 mp4/wav/frames/previews 全部 byte-identical anchors。根因是 NIMNIM runner patch 的 P87.1：`_on_chunk = None` 未綁定到 `_on_chunk_finalize`，vendor hook 收到 None 不觸發；one-line fix 已在 `xpu/phase87/patches/p87_p11_stream_mux_patcher.py`，Phase 88 將套用後再做一次 gated streaming run。
 - **Phase 88（Roadmap M1.4 streaming chunked mux 成功）**：套用 P87.1 one-line fix 後 streaming mux 第一次成功（`enabled:true, fell_back:false, frames:124`）：**wall 61.646 s**（p86 65.372，**−3.726 s**）、total 60.345 s（−1.268 s）、decode 55.467 s、consumer 57.920 s 與 decode 重疊、t_uint8_d2h 0.173 s、t_mux 0.045 s；VRAM peak 6,329 MiB、host avail min 24,731 MiB、power 251 W、56/64°C；resets 0→0、healthy 3、0 事故；mp4 `3a4c13da…`／wav `d5bb3569…`／frames `75ce3e6a…`／5 previews **全部 byte-identical anchors（streaming-path mp4，非 fallback）**。Roadmap M1.4 目前 re-scope 為 VAE stage total 60.345 s／wall 61.646 s；仍需 default 切換/組合矩陣驗證才能預設開啟 streaming mux（目前需 env `P11_VAE_STREAM_MUX=1` 等）。
 - **Phase 89（Roadmap M1.4 預設化）**：`P11_VAE_STREAM_MUX`／`P11_VAE_ASYNC_IO`／`P11_VAE_AUDIO_THREAD` 的 unset default 改成 ON（env `=0` 可關閉；`P11_VAE_TIMERS` default OFF）；不設任何 `P11_VAE_*` env 的 gated default run：rc=0、streaming enabled/fell_back false/frames124、wall **61.710 s**、total **60.405 s**、decode 55.465 s、mux_s 57.8674（consumer 重疊）、VRAM 6,296 MiB、host avail min 24,945 MiB、power 251 W、56/64°C、resets 0→0、healthy 3；輸出全部 byte-identical anchors。備註：p89 gate 腳本曾因 TIMERS default OFF 誤印 GATE FAIL（run/invariants 正常，已修正腳本但未重跑）；legacy `STREAM_MUX=0`/combo/fail-closed trip test 未重驗。Roadmap M1.4 目前 VAE stage total 60.405 s／wall 61.710 s。
+- **Phase 90（目前最佳預設 E2E 實測）**：同一 session gated 序列（TE cache hit → DiT 8-step default micro1 → VAE default streaming/async/audio）：rc=0、GATE PASS、resets 0→0、healthy 3、0 事故；**DiT wall 218.970 s**（load 13.345／refiner 0.722／sampler 203.878；forward avg 25,120.4 ms/step）、**VAE wall 61.993 s**（total 60.616／decode 55.415／mux_s 57.90）→ **E2E 總 wall 280.963 s**（TE cache hit 未計 wall）；VRAM peak 24,491 MiB、host avail min 24,718 MiB、power 400 W、68/76°C；輸出全部 byte-identical anchors（latents `a211c114…`、mp4 `3a4c13da…`、wav `d5bb3569…`、frames `75ce3e6a…`）。**目前仍比 omni cold 267.57s 慢 13.39s（+5.0%）；Roadmap M1 ≤245s 差 35.96s（+14.7%）**。若加 TE cold 28.5s 估算 port cold≈309.5s。
 - **其他**：聲學/影像 VAE、LoRA、checkpoint loader、Stage C/E、model-compat 等子模組已有 compile/host tests 與 Phase 報告；部分仍待 B70 GPU parity（見各 Phase 報告）。
 
 ## 目前遇到的主要問題（需要雲端強模型指路）

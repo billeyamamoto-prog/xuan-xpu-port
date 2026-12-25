@@ -1,0 +1,12 @@
+{
+ "vae_stage": true,
+ "video_vae_load_s": 0.10283732414245605,
+ "video_vae_decode_s": 55.41472315788269,
+ "mux_s": 57.8967,
+ "stream_mux": {
+  "enabled": true,
+  "fell_back": false,
+  "frames": 124
+ },
+ "total_s": 60.61560297012329
+}
