@@ -93,9 +93,9 @@
 
 #### M1.4 Video VAE Decode（`55.37 s`）無損快贏優化
 
-- [ ] **補齊 VAE 細部 Profiling**：查明 Phase 52 中 `69.05 - (55.37 + 1.78 + 1.81) = 10.09 s` 的未明開銷（權重載入 / DiT 釋放 / Host↔Device 拷貝），並拆解 3D Conv、GroupNorm+SiLU 與 Reorder 佔比。  
+- [x] **補齊 VAE 細部 Profiling**（Phase 83–86：`XPU_PORT_PHASE86.md`）：查明 10.09 s 未明開銷（comfy import ~2.3 s、uint8/D2H 0.41、serial mux 1.59、audio 1.81 等）；拆解 3D Conv／GroupNorm+SiLU／Reorder 佔比（decode 55.41 s = GPU-bound，92.46 % device；無安全 lever）。  
 - [ ] **消除 oneDNN 3D Conv 隱形 Reorder**：全程改用 `ndhwc`（channels-last）或保留 oneDNN `any` blocked format 跨層傳遞，避免每層進出時在 `ncdhw` 與硬體格式間反覆搬移。  
-- [ ] **動態放大 VAE Tile Size \+ 管線化 Mux**：DiT 結束釋放權重後，利用空出的 \>20 GiB VRAM 放大 VAE spatial/temporal tile（大幅減少 overlap 重算），並將 Audio decode（1.78 s）與 FFmpeg/Mux（1.81 s）跟最後一個 Video chunk 非同步重疊。預期單此項即可省下 **`15–22 s`**。
+- [x] **動態放大 VAE Tile Size \+ 管線化 Mux**：Phase 87/88 落地 **streaming chunked mux**（vendor `on_chunk_finalize` hook + P87.1 一行修正；`P11_VAE_STREAM_MUX`）、Phase 85 host toggles（`P11_VAE_ASYNC_IO`、`P11_VAE_AUDIO_THREAD`、`P11_VAE_TIMERS`）；**Phase 89（item 390）**：三個 toggle 改 **default ON**（`!= "0"`；`P11_VAE_TIMERS` 維持 default off）＋一次 gated default run（唔設任何 `P11_VAE_*` env，`p89_vae_default_124f`）：rc=0、streaming `enabled true / fell_back false / frames 124`、**wall 61.710 s／total 60.405 s／decode 55.465 s**（vs p86 default-off 65.372／61.613：−3.662／−1.208）、輸出 byte-identical anchors、0 事故。**M1.4 收尾：default VAE stage ~60.4 s total／~61.7 s wall**（誠實 re-scope：≤48–54 s 需 decode device 工作 −7–13 s，無安全 lever；剩餘可選 audio CPU-in-thread ~−1.8 s）。報告 `XPU_PORT_PHASE89.md`；下一步 M2 xuan-serve／Plato Keys、M3 Spectral／Cache、M4 XeTLA。
 
 ---
 
@@ -128,6 +128,7 @@
 - **原理**：在 8-step `res_multistep` 的前 2～3 步（高噪聲、決定全局構圖與動態的粗略階段），將輸入 Video Latent（必要時含 Reference 空間維度）透過頻域 DCT 截斷或平滑雙線性/區域降採樣縮減至 **`0.5×`～`0.65×` 寬高**（Token 數 $N$ 降至原本的 `25%`～`42%`），調整對應 3D RoPE 步距後直接送入**現有的封閉 sidecar**；進入後 5～6 步細節成形期前再無縫升採樣回原尺寸並修正噪聲排程方差。  
 - **在 B70 上的威力**：因為 Attention 是 $O({N}^{2})$，當 $N$ 變為 `0.65×0.65 ≈ 0.42` 時，sidecar 耗時從 `16.8 s` 直接降為 **`~3.0–3.5 s`**（若 `0.5×` 更降至 **`~1.5 s`**）！前 3 步開啟即可直接省下 **`40–45 秒`**，且 launch 規模更小、VRAM 更省、完全零 Oops 風險。  
 - [ ] 提供 `--spectral [off|on|speed]` 開關：`off` 保證嚴格 Gold Parity；`on`（前 2 步 0.65×）追求畫質幾乎無損；`speed`（前 3–4 步 0.5×–0.65×）追求極致速度。
+  - **Phase 91（item 410）結果：未達品質 gate（`on` 時間命中、品質 FAIL）**：reconciled sketch 到 p90 tree（p91 copy；runner 4f4c518a…；`P11_SPECTRAL` default off；off inert／fail-closed fallback 在；guard＋NIMNIM host mirror 13/13＋CPU self-test PASS）。一次 gated 8-step `P11_SPECTRAL=on` `--stage dit` run（`spectral_on_124f`）：GATE PASS、rc=0、resets 0→0、healthy 3、0 fallback；**DiT wall 182.264 s（−36.71 s／−16.8 % vs p90 218.970）**、spectral steps forward 7,672／7,491 ms（attn 3,855／kv 1,592／mlp 1,514 avg）、VRAM peak 25,150 MiB（<28 GiB）、host avail min 27,664 MiB；**但 latents vs anchor a211c114：video relL2 1.1118（cos 0.3099）、audio 非 bit-identical（relL2 0.694）→ quality gate FAIL** → 依規則停手、**`speed` 冇跑、perceptual 未做**。CPU-side host-tensor probe（owner 批准）：`p10_reset(S')→forward→p10_reset(S)→forward` bit-exact（A/D）、S' tables well-formed、spectral I/O bookkeeping／audio detach 無偏差（C）、input reshape 正確（E）→ 排除 lib state／table／I/O；**最可能 root cause＝2/3 grid 對 model 係 OOD（NIMNIM §1f 早已預告 relL2 唔應作 gate）**（未直接證明）。報告 `XPU_PORT_PHASE91.md`；下一步 Phase 92：1-step velocity A/B 診斷、fallback plan（0.5× grid／step-0 only／video-only spectral）、perceptual 只在 relL2 過後、之後才 speed；`P11_SPECTRAL` default 維持 off。
 
 #### M3.2 針對 8-Step `res_multistep` 的 Block-Level Residual Cache（LiteCa / CacheDiT 適配）
 

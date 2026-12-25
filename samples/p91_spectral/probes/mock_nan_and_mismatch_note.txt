@@ -1,0 +1,11 @@
+Phase-91 probe development notes (owner-approved CPU-side work; host tensors only):
+- p91_cpu_so_reset_probe.py first attempt: p10_upload failed: "M mismatch" because the probe
+  called lib.reset(S, 2, 0) and lib.upload(..., M=1, ...).  The closed lib requires the M passed
+  to upload == the M of the last reset.  Fixed by using the same M; no lib change.
+- p91_probe_a.py first attempts: the synthetic inputs were all-zero text rows (text_emb = 0.0)
+  and zero tvals -> NaN outputs from the closed lib (not an engine fault: finite after the
+  probe fed non-zero text rows and the runner-style mod_segments_for(t) rows with
+  t_v = 0.5 / t_a = 1-time_shift_sigma(0.5,12,3)).  Also the first attempts re-drew random
+  projection rows per call which made A1 vs A1b/A3 differ; fixed by caching fixed input rows
+  per call (deterministic).  Final result: A1 == A1b == A3 bit-exact (video + audio).
+  These were probe-input issues, not lib/runner findings.

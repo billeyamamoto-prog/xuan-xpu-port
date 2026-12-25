@@ -1,0 +1,24 @@
+{
+ "probe": "A_reset_card_parity",
+ "S": 37740,
+ "low_S": 17020,
+ "comparisons": {
+  "A1_vs_A1b": {
+   "video_relL2": 0.0,
+   "audio_relL2": 0.0,
+   "video_bit_equal": true,
+   "audio_bit_equal": true,
+   "video_maxabs": 0.0,
+   "audio_maxabs": 0.0
+  },
+  "A1_vs_A3": {
+   "video_relL2": 0.0,
+   "audio_relL2": 0.0,
+   "video_bit_equal": true,
+   "audio_bit_equal": true,
+   "video_maxabs": 0.0,
+   "audio_maxabs": 0.0
+  },
+  "A1_vs_A2": null
+ }
+}

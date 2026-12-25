@@ -1,0 +1,186 @@
+--- a/xpu/phase11/p11_run.py
++++ b/xpu/phase11/p11_run.py
+@@ -571,6 +571,10 @@
+     ap.add_argument("--skip-vae", action="store_true")
+     ap.add_argument("--name", default=None, help="output basename")
+     ap.add_argument("--audio-carry", default="official", choices=["official", "legacy"])
++    ap.add_argument("--spectral", default=None, choices=[None, "off", "on", "speed"],
++                    help="M3.1 spectral tracing (default off = strict gold parity; env "
++                         "P11_SPECTRAL fallback): on = first 2 steps at 2/3 latent grid; "
++                         "speed = first 3 steps at 1/2 grid.")
+     ap.add_argument("--stage", default="all", choices=["all", "dit", "vae"],
+                     help="all = DiT + VAE decode + mux in this process (peak = DiT weights + VAE); "
+                          "dit = DiT sampling only (saves final_latents.pt + timings_dit.json, exits so "
+@@ -585,6 +589,9 @@
+     if args.ckpt is None:
+         args.ckpt = CKPT
+     out_name = args.name or "xuan_xpu_p11"
++    # M3.1 spectral mode: default off (byte-identical path); env fallback.
++    spectral_mode = args.spectral or os.environ.get("P11_SPECTRAL", "off").lower()
++    assert spectral_mode in ("off", "on", "speed"), spectral_mode
+ 
+     if args.stage == "vae":
+         return run_vae_stage(args, t_total0)
+@@ -625,6 +632,44 @@
+     tcos = tcos.contiguous().numpy().astype(np.float32)
+     tsin = tsin.contiguous().numpy().astype(np.float32)
+ 
++    # ---------------------------------------------------------------
++    # 2b. M3.1 spectral resolution states (P11_SPECTRAL on|speed; off = no-op).
++    # Each state is a full alternative packing: PackedLayout at the reduced
++    # latent grid (the sqrt-area position law is scale-covariant, so kept
++    # tokens sit on the trained position trajectory), its own cos/sin tables,
++    # segment offsets and S'. The lib is re-reset when the active state
++    # changes (p10_reset ~20-40 ms; oneDNN JITs the new GEMM shapes once).
++    # ---------------------------------------------------------------
++    spectral_states = {}
++    if spectral_mode != "off":
++        _plan = {"on": [(0, 2, 2.0 / 3.0)], "speed": [(0, 3, 0.5)]}[spectral_mode]
++        for (s0, s1, f) in _plan:
++            hl = max(2, int(lat_h * f) // 2 * 2)
++            wl = max(2, int(lat_w * f) // 2 * 2)
++            lay = L.PackedLayout(Ltext, latent_t, hl, wl, audio_t)
++            cs_l = L.rope_cos_sin(lay.position_ids, inv_freq)
++            seg_l = {k: (a, b) for a, b, k in lay.segments}
++            spectral_states[s1] = {          # keyed by LAST spectral step idx
++                "steps": (s0, s1), "S": lay.seq_len, "layout": lay,
++                "cosf": cs_l[0].contiguous().numpy().astype(np.float32),
++                "sinf": cs_l[1].contiguous().numpy().astype(np.float32),
++                "ta": seg_l["text"][0], "tb": seg_l["text"][1],
++                "aa": seg_l["audio"][0], "ab": seg_l["audio"][1],
++                "va": seg_l["video"][0], "vb": seg_l["video"][1],
++                "hl": hl, "wl": wl,
++            }
++        print(f"[orch] spectral mode={spectral_mode}: "
++              + "; ".join(f"steps {v['steps'][0]}-{v['steps'][1]-1} S'={v['S']} "
++                          f"grid {v['hl']}x{v['wl']}" for v in spectral_states.values()),
++              flush=True)
++    cur_reset = {"S": None}
++
++    def spectral_for(si):
++        for st in spectral_states.values():
++            if st["steps"][0] <= si < st["steps"][1]:
++                return st
++        return None
++
+     seg_of = {k: (a, b) for a, b, k in layout.segments}
+     ta, tb = seg_of["text"]
+     aa, ab = seg_of["audio"]
+@@ -683,20 +728,21 @@
+         x[va:vb] = ve
+         return x, msv + msa
+ 
+-    def mod_segments_for(sigma_v):
++    def mod_segments_for(sigma_v, lay=None):
++        lay = lay or layout
+         ts = max(float(sigma_v), 1e-6)
+         t_v = 1.0 - ts
+         t_a = 1.0 - L.time_shift_sigma(ts, SHIFT_V, SHIFT_A)
+         seg_t = {"text": t_v, "video": t_v, "audio": t_a,
+                  "cond": max(t_v, VISUAL_COND_TIMESTEP), "cond_audio": max(t_a, AUDIO_COND_TIMESTEP),
+                  "ref_img": max(t_v, VISUAL_COND_TIMESTEP), "ref_audio": max(t_a, AUDIO_COND_TIMESTEP)}
+-        used = {t_v, t_a} | {seg_t[kind] for _, _, kind in layout.segments}
++        used = {t_v, t_a} | {seg_t[kind] for _, _, kind in lay.segments}
+         unique_t = sorted(set(round(v, 6) for v in used))
+         if len(unique_t) < M_FIXED:
+             unique_t = unique_t + [unique_t[-1]] * (M_FIXED - len(unique_t))
+         t_row = {v: i for i, v in enumerate(unique_t)}
+         segs = []
+-        for a, b, kind in layout.segments:
++        for a, b, kind in lay.segments:
+             base = t_row[round(seg_t[kind], 6)] * 3
+             if kind == "text":
+                 tags = text_tags.view(-1).tolist()
+@@ -727,6 +773,7 @@
+         M_FIXED = max(M_FIXED, len(vals))
+     t0 = time.time()
+     lib.reset(S, M_FIXED, args.chunk)
++    cur_reset["S"] = S
+     timings["p10_reset_s"] = time.time() - t0
+     mi = lib.mem_info()
+     timings["p10_mem_mib"] = [round(x / 2**20, 1) for x in mi]
+@@ -770,11 +817,74 @@
+         out_a = carry_term + coef * raw_a
+         return raw_v, out_a
+ 
++    def model_step_spectral(x_v_c, x_a_c, sigma_v, st):
++        """M3.1 spectral variant: video forward at the reduced grid; the
++        velocity is upsampled (per-frame bilinear, out-of-place) to the full
++        grid BEFORE the scheduler sees it. Audio/text paths and all scheduler
++        math are unchanged. Fail-closed: any failure falls back to the
++        full-res step."""
++        try:
++            ts = max(float(sigma_v), 1e-6)
++            sigma_a = L.time_shift_sigma(ts, SHIFT_V, SHIFT_A)
++            carry = sigma_a / ts
++            if cur_reset["S"] != st["S"]:
++                lib.reset(st["S"], M_FIXED, args.chunk)
++                cur_reset["S"] = st["S"]
++            x_v_low = torch.nn.functional.interpolate(
++                x_v_c[0].reshape(24 * latent_t, 1, lat_h, lat_w),
++                size=(st["hl"], st["wl"]), mode="bilinear",
++                align_corners=False).reshape(1, 24, latent_t, st["hl"], st["wl"])
++            vrows_l = patchify_video(x_v_low).contiguous().numpy()
++            arows = pack_audio(x_a_c * carry).contiguous().numpy()
++            ve, msv = lib.embed(0, torch.from_numpy(vrows_l), torch.bfloat16)
++            ae, msa = lib.embed(1, torch.from_numpy(arows), torch.bfloat16)
++            timings["embed_ms"].append(msv + msa)
++            x = torch.empty((st["S"], HIDDEN), dtype=torch.bfloat16)
++            x[st["ta"]:st["tb"]] = text_emb
++            x[st["aa"]:st["ab"]] = ae
++            x[st["va"]:st["vb"]] = ve
++            unique_t, segs = mod_segments_for(ts, st["layout"])
++            seg_np = np.asarray([v for s in segs for v in s], dtype=np.int32)
++            tvals = torch.tensor(unique_t, dtype=torch.float32).numpy().astype(np.float32)
++            t0u = time.time()
++            lib.upload(x, seg_np, len(unique_t), tvals, st["cosf"], st["sinf"])
++            timings["upload_ms"].append((time.time() - t0u) * 1000.0)
++            vrows, arows, mblk, mfin, mattn, mkv, mmlp = lib.forward(
++                list(range(st["va"], st["vb"])), list(range(st["aa"], st["ab"])))
++            timings["forward_ms"].append(mblk)
++            timings["final_ms"].append(mfin)
++            timings["attn_ms"].append(mattn)
++            timings["kv_ms"].append(mkv)
++            timings["mlp_ms"].append(mmlp)
++            raw_v_low = -unpatchify_video(vrows, latent_t, st["hl"] // 2, st["wl"] // 2, 24)
++            raw_v = -torch.nn.functional.interpolate(
++                raw_v_low[0].reshape(24 * latent_t, 1, st["hl"], st["wl"]),
++                size=(lat_h, lat_w), mode="bilinear",
++                align_corners=False).reshape(1, 24, latent_t, lat_h, lat_w).to(raw_v_low.dtype)
++            raw_a = -unpack_audio(arows)
++            carry_term = (1.0 - audio_scale) * (x_a_c * carry)
++            coef = 1.0 + (audio_scale - 1.0) * sigma_a
++            out_a = carry_term + coef * raw_a
++            return raw_v, out_a
++        except Exception as e:   # fail-closed: full-res step instead
++            print(f"[orch] spectral step failed ({e!r}) -> full-res fallback",
++                  flush=True)
++            return model_step(x_v_c, x_a_c, sigma_v)
++
++    def model_step_auto(x_v_c, x_a_c, sigma_v, si):
++        st = spectral_for(si)
++        if st is None:
++            if cur_reset["S"] != S:
++                lib.reset(S, M_FIXED, args.chunk)
++                cur_reset["S"] = S
++            return model_step(x_v_c, x_a_c, sigma_v)
++        return model_step_spectral(x_v_c, x_a_c, sigma_v, st)
++
+     t0 = time.time()
+     if args.sampler == "euler":
+         for i in range(len(sigmas) - 1):
+             sigma, sigma_next = float(sigmas[i]), float(sigmas[i + 1])
+-            mv, ma = model_step(x_v, x_a, sigma)
++            mv, ma = model_step_auto(x_v, x_a, sigma, i)
+             x_v = x_v + mv * (sigma_next - sigma)
+             x_a = x_a + ma * (sigma_next - sigma)
+             print(f"[orch] euler step {i}: sigma {sigma:.5f} -> {sigma_next:.5f} done; "
+@@ -789,7 +899,7 @@
+         phi2 = lambda t: (phi1(t) - 1.0) / t if abs(t) > 1e-12 else 0.5
+         for i in range(len(sigmas) - 1):
+             sigma, sigma_next = float(sigmas[i]), float(sigmas[i + 1])
+-            mv, ma = model_step(x_v, x_a, sigma)
++            mv, ma = model_step_auto(x_v, x_a, sigma, i)
+             den_v = x_v - sigma * mv
+             den_a = x_a - sigma * ma
+             if old_denoised_v is None or sigma_next == 0.0:

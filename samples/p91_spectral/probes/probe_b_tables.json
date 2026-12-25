@@ -1,0 +1,9 @@
+{
+ "note": "probe B: S-prime table transmission; see stdout for finite/rms details",
+ "B1_full_nonfinite": 0,
+ "B2_low_nonfinite": 0,
+ "B3_low_fulltable_nonfinite": 0,
+ "B5_full_lowtable_nonfinite": 0,
+ "B5_vs_B1_rel": 0.2445829212665558,
+ "B1_vs_B2_na": null
+}

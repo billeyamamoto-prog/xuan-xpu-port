@@ -1,0 +1,9 @@
+{
+ "D2_nonfinite": 0,
+ "D3_nonfinite": 0,
+ "D1_D4_video_bitequal": true,
+ "D1_D4_audio_bitequal": true,
+ "D2_vs_D3_rel": 0.34155163168907166,
+ "text_row_diff": 0.0,
+ "audio_row_diff": 0.4863785207271576
+}
