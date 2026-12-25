@@ -1,0 +1,404 @@
+{
+ "label": "p86_decode_profile",
+ "total_ms": 64042.808,
+ "marks": [
+  {
+   "name": "sd.decode",
+   "total_ms": 57209.5941,
+   "n": 2
+  },
+  {
+   "name": "p86.decode_call_wall",
+   "total_ms": 55402.8698,
+   "n": 1
+  },
+  {
+   "name": "v.decode",
+   "total_ms": 55071.1704,
+   "n": 1
+  },
+  {
+   "name": "v.decode_temporal",
+   "total_ms": 55021.5666,
+   "n": 1
+  },
+  {
+   "name": "v._adaptive_decode",
+   "total_ms": 4175.4533,
+   "n": 7
+  },
+  {
+   "name": "v.tiled_decode",
+   "total_ms": 4175.4249,
+   "n": 7
+  },
+  {
+   "name": "v._decode_pixels",
+   "total_ms": 4116.8288,
+   "n": 56
+  },
+  {
+   "name": "vu.forward",
+   "total_ms": 4097.8932,
+   "n": 56
+  },
+  {
+   "name": "vu.block_forward",
+   "total_ms": 3864.3984,
+   "n": 2016
+  },
+  {
+   "name": "op.linear_input_act",
+   "total_ms": 3112.543,
+   "n": 8064
+  },
+  {
+   "name": "op.tw8.linear_input_act",
+   "total_ms": 2897.5279,
+   "n": 8064
+  },
+  {
+   "name": "op.ck.int8_linear",
+   "total_ms": 2875.7437,
+   "n": 8064
+  },
+  {
+   "name": "vu.post_attention",
+   "total_ms": 2176.5468,
+   "n": 2016
+  },
+  {
+   "name": "vu.attend",
+   "total_ms": 1681.4692,
+   "n": 2016
+  },
+  {
+   "name": "vu.ff_forward",
+   "total_ms": 1471.4491,
+   "n": 2016
+  },
+  {
+   "name": "op.eager.quantize_int8_rowwise",
+   "total_ms": 1007.3001,
+   "n": 8064
+  },
+  {
+   "name": "vu.rms_rope",
+   "total_ms": 536.9826,
+   "n": 2016
+  },
+  {
+   "name": "op.ck.rms_rope_split_half_",
+   "total_ms": 527.4892,
+   "n": 2016
+  },
+  {
+   "name": "op.eager.int8_matmul_accumulate",
+   "total_ms": 482.2295,
+   "n": 8064
+  },
+  {
+   "name": "op.mm.load_models_gpu",
+   "total_ms": 407.9499,
+   "n": 2
+  },
+  {
+   "name": "op.eager.rotate_activation",
+   "total_ms": 322.0665,
+   "n": 8064
+  },
+  {
+   "name": "op.eager.apply_input_act",
+   "total_ms": 207.835,
+   "n": 8064
+  },
+  {
+   "name": "vu.attention",
+   "total_ms": 143.099,
+   "n": 2016
+  },
+  {
+   "name": "op.cast_bias_weight",
+   "total_ms": 103.3836,
+   "n": 12096
+  },
+  {
+   "name": "op.eager.apply_residual",
+   "total_ms": 42.1089,
+   "n": 8064
+  },
+  {
+   "name": "vu.create_token_ids",
+   "total_ms": 31.4689,
+   "n": 56
+  },
+  {
+   "name": "mod.proj_out",
+   "total_ms": 24.0987,
+   "n": 56
+  },
+  {
+   "name": "op.eager.build_hadamard",
+   "total_ms": 14.2218,
+   "n": 8064
+  },
+  {
+   "name": "mod.x_embedder",
+   "total_ms": 13.4597,
+   "n": 56
+  },
+  {
+   "name": "mod.norm_out",
+   "total_ms": 1.8924,
+   "n": 56
+  },
+  {
+   "name": "vu.unpatchify",
+   "total_ms": 1.0042,
+   "n": 56
+  },
+  {
+   "name": "v._finalize_pixels",
+   "total_ms": 0.3752,
+   "n": 8
+  },
+  {
+   "name": "v._decode_tile_row",
+   "total_ms": 0.0914,
+   "n": 28
+  }
+ ],
+ "counters": {
+  "cnt._decode_tile_row": 28,
+  "v._decode_tile_row.max_shape": {
+   "dim": 84,
+   "ndim": 5,
+   "sizes": [
+    7,
+    16,
+    84
+   ]
+  },
+  "cnt.cast_bias_weight": 12096,
+  "cnt.apply_input_act": 8064,
+  "cnt.rotate_activation": 8064,
+  "cnt.quantize_int8_rowwise": 8064,
+  "cnt.int8_matmul_accumulate": 8064,
+  "cnt.int8_linear": 8064,
+  "cnt.linear_input_act": 8064,
+  "cnt.rms_rope": 2016,
+  "cnt.block_forward": 4088,
+  "cnt._decode_pixels": 56,
+  "v._decode_pixels.max_shape": {
+   "dim": 16,
+   "ndim": 5,
+   "sizes": [
+    7,
+    16,
+    16
+   ]
+  },
+  "cnt.tiled_decode": 7,
+  "v.tiled_decode.max_shape": {
+   "dim": 84,
+   "ndim": 5,
+   "sizes": [
+    7,
+    48,
+    84
+   ]
+  },
+  "cnt._adaptive_decode": 7,
+  "v._adaptive_decode.max_shape": {
+   "dim": 84,
+   "ndim": 5,
+   "sizes": [
+    7,
+    48,
+    84
+   ]
+  },
+  "v._finalize_pixels.max_shape": {
+   "dim": 1344,
+   "ndim": 5,
+   "sizes": [
+    17,
+    768,
+    1344
+   ]
+  },
+  "v.decode_temporal.max_shape": {
+   "dim": 84,
+   "ndim": 5,
+   "sizes": [
+    37,
+    48,
+    84
+   ]
+  },
+  "cnt.video_decode": 1,
+  "v.decode.max_shape": {
+   "dim": 84,
+   "ndim": 5,
+   "sizes": [
+    37,
+    48,
+    84
+   ]
+  }
+ },
+ "events": [
+  {
+   "t_ms": -1798174447929.865,
+   "n": "run_vae_stage_enter"
+  },
+  {
+   "t_ms": 1811.064,
+   "n": "vendor_hooks_installed"
+  },
+  {
+   "t_ms": 1811.09,
+   "n": 17
+  },
+  {
+   "t_ms": 1983.065,
+   "n": "decoder_hooks_installed=75"
+  },
+  {
+   "t_ms": 1983.07,
+   "n": "video_vae_construct",
+   "load_s": 0.1718
+  },
+  {
+   "t_ms": -1798174383887.886,
+   "n": "run_vae_stage_exit"
+  }
+ ],
+ "plan": {
+  "z_shape": [
+   1,
+   24,
+   37,
+   48,
+   84
+  ],
+  "pad_tokens": 0,
+  "num_chunks": 7,
+  "tokens_chunk_size": 5,
+  "token_overlap": 2,
+  "vae_ratio": 16,
+  "vae_ratio_t": 4,
+  "tile_size": 256,
+  "tile_overlap_min": 64,
+  "y_idx": [
+   0,
+   160,
+   336,
+   512
+  ],
+  "x_idx": [
+   0,
+   176,
+   352,
+   528,
+   704,
+   896,
+   1088
+  ],
+  "x_len": [
+   256,
+   256,
+   256,
+   256,
+   256,
+   256,
+   256
+  ],
+  "y_len": [
+   256,
+   256,
+   256,
+   256
+  ],
+  "y_overlap": [
+   96,
+   80,
+   80
+  ],
+  "x_overlap": [
+   80,
+   80,
+   80,
+   80,
+   64,
+   64
+  ],
+  "tiles_per_chunk": 28,
+  "tiles_total": 196,
+  "tile_px_hw": [
+   768,
+   1344
+  ]
+ },
+ "timings": {
+  "vae_stage": 1,
+  "video_vae_load_s": 0.1718,
+  "video_vae_decode_s": 55.4069,
+  "mux_s": 1.5848,
+  "total_s": 61.6133,
+  "p84_segments": {
+   "t_load_latents_s": 0.0091,
+   "t_comfy_import_s": 1.8102,
+   "t_video_load_s": 0.1718,
+   "t_decode_s": 55.4069,
+   "t_uint8_d2h_s": 0.4139,
+   "t_audio_load_s": 0.0739,
+   "t_audio_decode_s": 1.8069,
+   "t_av_import_s": 0.0455,
+   "t_mux_s": 1.5848,
+   "t_np_save_s": 4.8511,
+   "t_previews_s": 1.0886
+  }
+ },
+ "prof_env": {
+  "P86_VAE_DECODE_PROF": "1",
+  "P86_PROF_IMPL": null,
+  "P86_PROF_SYNC": null,
+  "P86_PROF_DUMP": null,
+  "P86_PROF_TORCH": null,
+  "P86_PROF_OPLIMIT": null,
+  "P11_VAE_TIMERS": "1",
+  "P11_VAE_ASYNC_IO": "1",
+  "P11_VAE_AUDIO_THREAD": "1"
+ },
+ "sync": false,
+ "sync_err": 0,
+ "installed": {
+  "op": [
+   "comfy.ops.linear_input_act",
+   "comfy.ops.cast_bias_weight",
+   "comfy_kitchen.int8_linear",
+   "eager.int8_linear",
+   "eager.quantize_int8_rowwise",
+   "eager._int8_matmul_accumulate",
+   "eager._apply_residual",
+   "eager._apply_input_act",
+   "eager._rotate_activation",
+   "eager._build_hadamard",
+   "int8_utils._rotate_activation",
+   "TensorWiseINT8Layout.linear_input_act",
+   "attention_pytorch",
+   "comfy.rmsnorm.rms_norm",
+   "model_management.load_models_gpu",
+   "ck.rms_rope_split_half_",
+   "ck.rms_rope_split_half"
+  ]
+ },
+ "frames_shape": [
+  1,
+  124,
+  768,
+  1344,
+  3
+ ]
+}

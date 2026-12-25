@@ -1,0 +1,16 @@
+2026-12-26T03:49:07+08:00
+tag=p86_decode_profile_default_124f timeout=900
+P86_VAE_DECODE_PROF=1 P86_VENDOR=/tmp/xuan-xpu-p86/vendor_snapshot/ComfyUI P86_PROF_SYNC=<unset> P86_PROF_TORCH=<unset>
+P11_VAE_TIMERS=1 P11_VAE_ASYNC_IO=1 P11_VAE_AUDIO_THREAD=1
+P11_ATTN_MICRO=<unset> P10_VSCALE=<unset>
+lib md5: 7451dda597980f80c4d8cfe64706d4e7  /tmp/xuan-xpu-p86/build/libp10dit.so
+src md5: cc7562769bfc878adcda66e7cfcd58f5  /tmp/xuan-xpu-p86/work/xpu/phase11/p11_run.py
+3b70db9420bedbac4c39e2bf6071e28a  /tmp/xuan-xpu-p86/work/xpu/phase11/p11_run.py.p86.orig
+fca2a092d50e0c5e6265f3d9319022de  /tmp/xuan-xpu-p86/work/xpu/phase11/p86_prof.py
+346f6290b0c699bcdbc846177e60ea45  /tmp/xuan-xpu-p86/work/xpu/phase11/p86_prof_impl.py
+vendor snapshot md5: 46834758bfc58a95c89706249fbc77ca  /tmp/xuan-xpu-p86/vendor_snapshot/ComfyUI/comfy/ldm/minimax/vae.py
+fb5879f9f71a9d4ba4ceac0322e1bbe0  /tmp/xuan-xpu-p86/vendor_snapshot/ComfyUI/comfy/sd.py
+096aeacedb7e12ff07d1c856c3d9a4d0  /tmp/xuan-xpu-p86/vendor_snapshot/ComfyUI/comfy/ops.py
+latents: a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0  /tmp/xuan-xpu-p86/runs/p82_default_res8/out/final_latents.pt
+python: 2.15.0+xpu
+icpx: 

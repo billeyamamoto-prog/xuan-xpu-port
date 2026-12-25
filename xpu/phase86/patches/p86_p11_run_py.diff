@@ -1,0 +1,109 @@
+--- p11_run.py.p86.orig	2026-12-26 03:46:57.971482449 +0800
++++ p11_run.py	2026-12-26 03:46:57.998338615 +0800
+@@ -40,6 +40,21 @@
+ import numpy as np
+ import torch
+ 
++# ---- Phase-86 (item 360) env-gated DECODE-INTERNAL profiling; default OFF ----
++import p86_prof as PROF
++if PROF.enabled():
++    _p86_dir = os.path.dirname(os.path.abspath(__file__))
++    sys.path.insert(0, _p86_dir)
++    _impl = os.environ.get("P86_PROF_IMPL", os.path.join(_p86_dir, "p86_prof_impl.py"))
++    import importlib.util as _p86_ilu
++    _p86_spec = _p86_ilu.spec_from_file_location("p86_prof_impl", _impl)
++    _p86_impl = _p86_ilu.module_from_spec(_p86_spec)
++    _p86_spec.loader.exec_module(_p86_impl)
++    PROF.implementation = _p86_impl
++    _p86_impl.S["prof"] = _p86_impl.Prof()
++    _p86_impl.atexit.register(_p86_impl.atexit_dump)
++# ---------------------------------------------------------------------------
++
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ sys.path.insert(0, HERE)
+ sys.path.insert(0, os.path.join(HERE, "..", "phase6"))   # p6_layout.py (phase-6 PackedLayout, reused)
+@@ -61,7 +76,7 @@
+         "minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+ VIDEO_VAE = "/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors"
+ AUDIO_VAE = "/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_audio_vae_fp32.safetensors"
+-VENDOR = "/home/imbelliz/h3-intel/vendor/ComfyUI"
++VENDOR = os.environ.get("P86_VENDOR") or "/home/imbelliz/h3-intel/vendor/ComfyUI"
+ 
+ HIDDEN, TEXT_DIM, HEADS, HDIM, INNER, FFN = 5376, 5120, 56, 128, 7168, 14336
+ VIDEO_OUT, AUDIO_OUT = 96, 32
+@@ -168,6 +183,12 @@
+ # ---------------------------------------------------------------------------
+ def run_vae_stage(args, t_total0):
+     out_name = args.name or "xuan_xpu_p11"
++    _prof_on = PROF.enabled()
++    _p86 = PROF.implementation if _prof_on else None
++    _pp = _p86.prof() if _prof_on else None
++    _pc = _p86._PC if _prof_on else None
++    if _prof_on:
++        _pp.ev("run_vae_stage_enter", t_ms=round((time.perf_counter() - t_total0) * 1e3, 3))
+     pt = args.latents_pt or os.path.join(args.out_dir, "final_latents.pt")
+     lat = torch.load(pt, map_location="cpu", weights_only=False)
+     x_v = lat["video_latent"]; x_a_out = lat["audio_latent"]
+@@ -192,6 +213,9 @@
+     import comfy.utils
+     import comfy.model_management as mm
+     _mark("t_comfy_import_s", t_total0)  # cumulative from t_total0: torch.load + comfy imports
++    if _prof_on:
++        _p86.install_vendor_hooks()
++        _p86.install_op_hooks()
+ 
+     print("[orch] loading video VAE (int8 convrot, ComfyUI decoder on xpu) ...", flush=True)
+     t0 = time.time()
+@@ -199,12 +223,25 @@
+     vvae = comfy.sd.VAE(sd=vsd, metadata=vmd, device=mm.vae_device(), dtype=torch.bfloat16)
+     timings["video_vae_load_s"] = time.time() - t0
+     _mark("t_video_load_s", t0)
++    if _prof_on:
++        _p86.install_decoder_op_hooks(getattr(vvae, 'first_stage_model', None))
++        _pp.ev('video_vae_construct', load_s=round(timings["video_vae_load_s"], 4))
+     print(f"[orch] video VAE loaded {timings['video_vae_load_s']:.1f}s", flush=True)
+ 
+     t0 = time.time()
++    _plan = None
++    if _prof_on:
++        try:
++            _plan = _p86.plan_for_decode(vvae, x_v.shape)
++        except Exception as _e:
++            _plan = {"plan_error": repr(_e)}
+     with torch.no_grad():
+         vlat = x_v.to(device=mm.vae_device(), dtype=torch.float32)
++        if _prof_on:
++            _t_d = _pc()
+         frames = vvae.decode(vlat)
++        if _prof_on:
++            _pp.add("p86.decode_call_wall", _t_d, _pc())
+     if _timers and torch.xpu.is_available():
+         torch.xpu.synchronize()  # measurement only: include the async queue drain in the decode timer
+     timings["video_vae_decode_s"] = time.time() - t0
+@@ -217,6 +254,13 @@
+     if fr.ndim == 5:
+         fr = fr[0]
+     _mark("t_uint8_d2h_s", t0)
++    if _prof_on:
++        try:
++            _p86.write_summary(os.path.join(args.out_dir, "p86_decode_profile.json"),
++                               timings=timings, plan=_plan,
++                               extra={"frames_shape": [int(v) for v in frames.shape]})
++        except Exception as _e:
++            print("[p86-prof] write_summary failed:", _e, flush=True)
+ 
+     art_err = []
+ 
+@@ -339,6 +383,12 @@
+             w.writeframes(pcm.tobytes())
+     json.dump(timings, open(os.path.join(args.out_dir, "timings_vae.json"), "w"), indent=1)
+     print("[orch] vae timings:", json.dumps(timings), flush=True)
++    if _prof_on:
++        _pp.ev("run_vae_stage_exit", t_ms=round((time.perf_counter() - t_total0) * 1e3, 3))
++        _p86.write_summary(os.path.join(args.out_dir, "p86_decode_profile.json"),
++                           timings=timings, plan=_plan,
++                           extra={"frames_shape": [int(v) for v in frames.shape]})
++        _p86._JSON_OUT["written"] = True
+ 
+ 
+ # ---------------------------------------------------------------------------

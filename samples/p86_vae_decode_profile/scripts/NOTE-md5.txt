@@ -1,0 +1,9 @@
+cc7562769bfc878adcda66e7cfcd58f5  work/xpu/phase11/p11_run.py
+3b70db9420bedbac4c39e2bf6071e28a  work/xpu/phase11/p11_run.py.p86.orig
+fca2a092d50e0c5e6265f3d9319022de  work/xpu/phase11/p86_prof.py
+346f6290b0c699bcdbc846177e60ea45  work/xpu/phase11/p86_prof_impl.py
+5252b727fbd80067bdc4a4d863ab6bc2  p86_patch_p11.py
+564f40cce5673e747268b32fc0d97b86  p86_run_vae.sh
+46834758bfc58a95c89706249fbc77ca  vendor_snapshot/ComfyUI/comfy/ldm/minimax/vae.py
+fb5879f9f71a9d4ba4ceac0322e1bbe0  vendor_snapshot/ComfyUI/comfy/sd.py
+096aeacedb7e12ff07d1c856c3d9a4d0  vendor_snapshot/ComfyUI/comfy/ops.py
