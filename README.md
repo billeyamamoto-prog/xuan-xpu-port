@@ -8,6 +8,7 @@
 
 - **原始引擎（upstream）**：<https://github.com/yixuzang01-design/xuan>
 - **效能比較目標（official XPU stack）**：<https://github.com/intel/llm-scaler/tree/main/omni>
+- **技術 Roadmap（來自雲端模型建議）**：[`ROADMAP.md`](./ROADMAP.md)
 - **本移植的階段報告**：`XPU_PORT_PHASE*.md`、`XPU_PORT_POC.md`
 - **各階段程式碼 / patch / work tree**：`xpu/phase*/`
 - **實驗紀錄、golden 對照與樣本**：`samples/`（大型 `.npy`／`.bf16` 陣列未納入 git，詳見 [`samples/README.md`](./samples/README.md)）
