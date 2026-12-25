@@ -1,0 +1,20 @@
+[ 20%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 40%] Linking CXX executable test_kernels_oracle
+[100%] Built target test_kernels_oracle
+[100%] Built target test_xmx_tiling
+[ 20%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 40%] Linking CXX executable test_xmx_emulation
+[100%] Built target test_xmx_emulation
+[ 20%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 40%] Linking CXX executable test_end_to_end
+[100%] Built target test_end_to_end
+[ 20%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/sycl_kernels.cpp.o
+[ 40%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/tests/host_mmap_reader_test.cpp.o
+[ 80%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/xmx_fastpath.cpp.o
+[ 80%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/qwen3vl_encoder_xpu.cpp.o
+[100%] Linking CXX executable xpu_qwen3vl_encoder_host_mmap_test
+[100%] Built target xpu_qwen3vl_encoder_host_mmap_test
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_gemm_test.dir/tests/host_gemm_modes_test.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_gemm_test.dir/src/sycl_kernels.cpp.o
+[100%] Linking CXX executable xpu_qwen3vl_encoder_host_gemm_test
+[100%] Built target xpu_qwen3vl_encoder_host_gemm_test

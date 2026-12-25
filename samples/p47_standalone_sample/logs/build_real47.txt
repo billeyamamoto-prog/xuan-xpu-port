@@ -1,0 +1,179 @@
+make: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[1]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[  3%] Built target xpu_vmm_staging_allocator_host
+[  3%] Built target xpu_addguide_multiref_host
+[  3%] Built target test_xmx_tiling
+[  4%] Built target xpu_av_vd
+[  6%] Built target test_xmx_p41_repro
+[  9%] Built target test_end_to_end
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 11%] Built target xpu_qwen3vl_encoder_host_gemm_test
+[ 13%] Built target xpu_video_vae_encode
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 16%] Built target xpu_missing_modules_host
+[ 21%] Built target test_kernels_oracle
+[ 21%] Built target test_xmx_emulation
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 24%] Built target xpu_qwen3vl_encoder_host_mmap_test
+[ 35%] Built target xpu_longctx
+[ 35%] Built target xpu_qwen3vl_encoder_host
+[ 37%] Built target xpu_bf16_attn_host
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 42%] Built target xpu_fusion
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 44%] Built target xpu_lora_upscale
+[ 45%] Built target xpu_cross_attn_grounding_host
+[ 47%] Built target xpu_elementwise_host
+[ 47%] Built target xpu_preprocess_host
+[ 48%] Built target xpu_conditioning_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 50%] Built target xpu_controlnet_host
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 56%] Built target xpu_audio_vae_encode_host
+[ 54%] Built target xpu_lora_upscale_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 60%] Built target xpu_xmx_kernels_host
+[ 60%] Built target test_vmm_staging_allocator
+[ 61%] Built target xpu_sparse_attn_host
+[ 62%] Built target xpu_vae_perf_opt_host
+[ 63%] Built target xpu_te_vae_stage_runtime_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 64%] Built target xpu_addguide_reinject_sycl_kernels_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 67%] Built target xpu_conditioning_elementwise_sycl_kernels_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 70%] Built target xpu_pipeline
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 72%] Built target muxer
+[ 73%] Built target xpu_preprocess_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 74%] Built target xpu_elementwise_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 75%] Built target tokenize
+[ 76%] Built target xpu_audio_vae_encode_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 77%] Built target xpu_conditioning_test
+[ 78%] Built target convert_weights
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 79%] Built target sample_schedule
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 80%] Built target xpu_controlnet_test
+[ 81%] Built target xpu_sparse_attn_test
+[ 82%] Built target xpu_vae_perf_opt_test
+[ 83%] Built target xpu_lora_upscale_sycl_kernels_test
+[ 84%] Built target test_stage_runtime
+[ 86%] Built target xpu_xmx_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 87%] Built target xpu_addguide_reinject_sycl_kernels_test
+[ 89%] Built target xpu_cross_attn_grounding_test
+[ 90%] Built target xpu_conditioning_elementwise_sycl_kernels_test
+[ 92%] Built target xpu_pipeline_integration_host
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 93%] Built target xpu_pipeline_integration_test
+[ 94%] Built target xpu_cli_runner_host
+[ 94%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_p43_dit_adapter_test.dir/tests/test_p43_dit_adapter.cpp.o
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Entering directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 95%] Built target xpu_pipeline_stages_test
+[ 96%] Built target xpu_p43_real_adapters_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[ 97%] Built target xpu_cli_runner_test
+[ 98%] Built target xpu_cli_runner
+[100%] Linking CXX executable xpu_p43_dit_adapter_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+[100%] Built target xpu_p43_dit_adapter_test
+make[1]: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'
+make: Leaving directory '/tmp/xuan-xpu-p47/snap/xpu-superbuild/build_real47'

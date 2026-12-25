@@ -1,0 +1,6 @@
+run_id,stack,cold_warm,variant,wall_s,wall_client_s,queue_wait_s,te_encode_cold_s,dit_load_s,sampler_s,per_step_s,text_refiner_s,video_vae_decode_s,audio_vae_decode_s,mux_s,derived_dit_total_s,peak_vram_mib,host_rss_mib,zombies_delta,oops_delta,outputs,notes
+omni_res8_a_cold01,omni,cold,full,267.57,271.679,0.0,,,,,,,,,,28805,20049.92,,0,1,
+omni_res8_a_warm01,omni,warm,full,5.005,5.005,0.0,,,,,,,,,,24950,20049.92,,0,1,
+omni_res8_a_warm02,omni,warm,full,5.004,5.004,0.0,,,,,,,,,,24950,20060.16,,0,1,
+port_port_res8_port_cold01,port,cold,full,298.114,,,,11.340872526168823,211.9971580505371,26.141,0.8983490467071533,55.53981614112854,1.8060534000396729,1.9915251731872559,,,7756.7,0,0,,DiT+VAE separate processes; weights re-opened each run by design
+port_port_res8_port_warm01,port,warm,full,292.654,,,,9.168613910675049,212.44178128242493,26.206,0.8081700801849365,55.53715443611145,1.7926506996154785,1.9359469413757324,,,7775.1,0,0,,DiT+VAE separate processes; weights re-opened each run by design

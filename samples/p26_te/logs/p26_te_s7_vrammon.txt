@@ -1,0 +1,64 @@
+22:12:15   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:15   GPU Memory Used (MiB)        Tile 0: avg: 508, min: 415, max: 601, current: 601            
+22:12:16   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:16   GPU Memory Used (MiB)        Tile 0: avg: 415, min: 415, max: 415, current: 415                    
+22:12:17   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:17   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+22:12:19   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:19   GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+22:12:20   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:20   GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228                    
+22:12:21   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:21   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+22:12:23   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:23   GPU Memory Used (MiB)        Tile 0: avg: 415, min: 415, max: 415, current: 415                    
+22:12:24   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:24   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+22:12:25   GPU Utilization (%)          Tile 0: 0                                                         
+22:12:25   GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228                
+22:12:26   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:26   GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+22:12:28   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:28   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+22:12:29   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:29   GPU Memory Used (MiB)        Tile 0: avg: 415, min: 415, max: 415, current: 415            
+22:12:30   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:30   GPU Memory Used (MiB)        Tile 0: avg: 478, min: 476, max: 479, current: 479            
+22:12:32   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:32   GPU Memory Used (MiB)        Tile 0: avg: 386, min: 293, max: 479, current: 293            
+22:12:33   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:33   GPU Memory Used (MiB)        Tile 0: avg: 293, min: 293, max: 293, current: 293            
+22:12:34   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:34   GPU Memory Used (MiB)        Tile 0: avg: 293, min: 293, max: 293, current: 293            
+22:12:35   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:35   GPU Memory Used (MiB)        Tile 0: avg: 479, min: 479, max: 479, current: 479                    
+22:12:37   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:37   GPU Memory Used (MiB)        Tile 0: avg: 479, min: 479, max: 479, current: 479            
+22:12:38   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:38   GPU Memory Used (MiB)        Tile 0: avg: 386, min: 293, max: 479, current: 293            
+22:12:39   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:39   GPU Memory Used (MiB)        Tile 0: avg: 293, min: 293, max: 293, current: 293                    
+22:12:41   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:41   GPU Memory Used (MiB)        Tile 0: avg: 386, min: 293, max: 479, current: 293            
+22:12:42   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:42   GPU Memory Used (MiB)        Tile 0: avg: 386, min: 293, max: 479, current: 479                    
+22:12:43   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:43   GPU Memory Used (MiB)        Tile 0: avg: 479, min: 479, max: 479, current: 479            
+22:12:45   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:45   GPU Memory Used (MiB)        Tile 0: avg: 386, min: 293, max: 479, current: 293            
+22:12:46   GPU Utilization (%)          Tile 0: 100                                                   
+22:12:46   GPU Memory Used (MiB)        Tile 0: avg: 25182, min: 25182, max: 25182, current: 25182    
+22:12:47   GPU Utilization (%)          Tile 0: 0                                                                               
+22:12:47   GPU Memory Used (MiB)        Tile 0: avg: 25368, min: 25368, max: 25368, current: 25368                              
+22:12:48   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:48   GPU Memory Used (MiB)        Tile 0: avg: 25275, min: 25182, max: 25368, current: 25368    
+22:12:50   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:50   GPU Memory Used (MiB)        Tile 0: avg: 25368, min: 25368, max: 25368, current: 25368            
+22:12:51   GPU Utilization (%)          Tile 0: 0                                                             
+22:12:51   GPU Memory Used (MiB)        Tile 0: avg: 25275, min: 25182, max: 25368, current: 25182            
+22:12:52   GPU Utilization (%)          Tile 0: 0                                                     
+22:12:52   GPU Memory Used (MiB)        Tile 0: avg: 25182, min: 25182, max: 25182, current: 25182    
+22:12:54   GPU Utilization (%)          Tile 0: 100                                                                   
+22:12:54   GPU Memory Used (MiB)        Tile 0: avg: 25499, min: 25499, max: 25499, current: 25499                    
+22:12:55   GPU Utilization (%)          Tile 0: 100                                                   
+22:12:55   GPU Memory Used (MiB)        Tile 0: avg: 25406, min: 25313, max: 25499, current: 25499    

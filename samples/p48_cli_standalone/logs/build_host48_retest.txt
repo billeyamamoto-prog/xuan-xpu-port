@@ -1,0 +1,37 @@
+make: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[1]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[  8%] Built target xpu_preprocess_host
+[ 16%] Built target xpu_vmm_staging_allocator_host
+[ 41%] Built target xpu_missing_modules_host
+[ 58%] Built target xpu_elementwise_host
+[ 58%] Built target xpu_conditioning_host
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 58%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/dit_adapter.cpp.o
+[ 66%] Linking CXX static library libxpu_pipeline.a
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 83%] Built target xpu_pipeline
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 91%] Built target xpu_pipeline_integration_host
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[100%] Linking CXX executable xpu_p43_dit_adapter_test
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[100%] Built target xpu_p43_dit_adapter_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[1]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'

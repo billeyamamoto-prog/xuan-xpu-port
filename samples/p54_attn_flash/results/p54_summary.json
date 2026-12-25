@@ -1,0 +1,79 @@
+{
+ "phase": 54,
+ "item": 181,
+ "b70_tree": "/tmp/xuan-xpu-p54 (kept)",
+ "p52_tree_untouched": true,
+ "base_md5": {
+  "p10_long_dit.cpp": "8d38ce558ab3a749afd3675ba2aed8e4",
+  "p10_build.py": "078f473ad869b0324bce5391a51c7442",
+  "build_p10.sh": "04e77a09414940bf03f00bd7f8ae3754"
+ },
+ "lib_md5": {
+  "p54": "9f7524fe5de0b80aee95b934390b3b3a",
+  "baseline_unpatched": "6a666eff4dddfb74b94cb156997a8bbd"
+ },
+ "host_ref_tests": {
+  "cpp": "9/9 PASS (after 2 ref bug fixes)",
+  "python_mirror": "9/9 PASS (unmodified)"
+ },
+ "selftest": {
+  "flash_capable": "PASS",
+  "flash_selftest_relL2": 9.42e-05,
+  "bkv128_small_shape": "PASS"
+ },
+ "p10_attn_bench_ms_per_iter_cell_S38710_R8192": {
+  "old": 301.711,
+  "new_bkv64": 4496.957,
+  "slowdown_x": 14.9
+ },
+ "p10_attn_bench_tflops": {
+  "old": 135.4,
+  "new_bkv64": 9.1
+ },
+ "engine_util_during_new": 100,
+ "gated_cell": {
+  "old_res8": {
+   "per_step_s": 26.124,
+   "attn_ms_avg": 16905,
+   "diT_wall_s": 222.536,
+   "vram_peak_mib": 24316,
+   "avail_min_mib": 28109,
+   "latents_vs_p52_warm01": "bit_identical (relL2 0.0)"
+  },
+  "step1_new": {
+   "forward_ms": 225559.1,
+   "attn_ms": 216464.5,
+   "latents_vs_old_relL2": {
+    "video": 0.041295,
+    "audio": 0.051515
+   }
+  },
+  "new_res8": {
+   "rc": 0,
+   "dit_stage_wall_s": 1812.659,
+   "per_step_s": 224.882,
+   "attn_ms_avg": 216008,
+   "vram_peak_mib": 24713,
+   "avail_min_mib": 28403,
+   "latents_vs_old_res8": {
+    "video": {
+     "relL2": 0.17605,
+     "cos": 0.98458
+    },
+    "audio": {
+     "relL2": 0.067,
+     "cos": 0.99786
+    }
+   },
+   "gate": "clean 1/0/2/0/3"
+  }
+ },
+ "incidents": {
+  "engine_resets": "1->1",
+  "oops": "0->0",
+  "oom_kill": "2->2",
+  "zombies": "0->0",
+  "owner_healthy": 3
+ },
+ "decision": "keep default old. new backend: compiles+runs, numerics correct vs host-ref (9.4e-5), but perf FAIL band 14.9x slower (9.1 vs 135.4 TFLOP/s; engine util 100% memory-bound); 8-step new-vs-old latents relL2 video 0.176/audio 0.067 (gate <=4e-2 FAIL; delta traced to old f16 sidecar precision, not new bug)."
+}

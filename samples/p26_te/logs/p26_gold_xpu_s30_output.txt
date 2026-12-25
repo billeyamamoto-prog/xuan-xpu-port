@@ -1,0 +1,5 @@
+[gold] checkpoint loaded 0.0s tensors=1602 meta={"num_hidden_layers": 50, "output": "unnormalized_hidden_after_layer_50"}
+[gold] CLIP loaded on xpu:0: 4.5s
+[gold] tokens=30 ids=[32, 6884, 6552, 315, 264, 11340, 74642, 518, 63819, 25, 22360, 19948, 31631, 35192, 29273, 29388, 264, 9104, 291, 9798, 21944, 11, 342, 70423, 12671, 3403, 279, 296, 11757, 13]
+[gold] encode 2.45s cond=(1, 30, 5120) dtype=torch.float32 extra=['pooled_output', 'minimax_token_tags']
+[gold] wrote /tmp/xuan-xpu-p26/gold_s30.npz hidden=(30, 5120) finite=True mean=0.13380 std=39.79604

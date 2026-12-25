@@ -1,0 +1,14 @@
+--- a/xpu-longctx/include/xpu_longctx_xpu.hpp
++++ b/xpu-longctx/include/xpu_longctx_xpu.hpp
+@@ -43,6 +43,11 @@
+     int32_t sink_kv1 = 4;
+     bool diagonal = true;            // |kb - qb_diag| <= 1 永遠精確
+     bool sliding_window = false;     // 時域滑動窗 (context window)
++    // phase 19: the XMX fast path (and the scalar kernel's mask) use a causal
++    // mask (keys with t > query row are skipped); the config struct was missing
++    // this flag, so the XMX call referenced an undeclared cfg.causal once
++    // XPU_USE_XMX_KERNELS was actually defined/set.
++    bool causal = true;              // causal mask (tt > my_q skipped)
+     int32_t window_frames = 16;      // 最近幾個 latent frame 參與注意
+     bool prefix_reuse = true;        // 複用 static prefix KV (d_h_static_)
+     bool chunked_final = true;       // chunked FinalLayer 投影

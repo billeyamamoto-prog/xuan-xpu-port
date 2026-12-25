@@ -1,0 +1,73 @@
+{
+ "phase": 56,
+ "item": 190,
+ "b70_tree": "/tmp/xuan-xpu-p56 (kept)",
+ "base_tree": "/tmp/xuan-xpu-p54 (untouched), /tmp/xuan-xpu-p52 (untouched), bot-2/NIMNIM originals untouched",
+ "patches": {
+  "p56_fixes_xpu-dit-perf-opt.patch": "src/dit_perf_opt.cpp: qkv_out -> q_out (3x undeclared) + extra param in launch_fused_final_gather_linear removed + B13 device wiring (launch_fused_kv_projection / launch_fused_mlp_swiglu now call detail_kernels::* with internal tiling) + mr<0 OOB fix in kernel 1",
+  "p56_fixes_dit_perf_opt.hpp.patch": "launch_qk_rmsnorm_rope_gather_tile gains __hip_half* q_out parameter (matching the body that already wrote Q to qkv_out)",
+  "p56_fixes_test_dit_perf_opt.patch": "tests: std::string->const char* (2x), kRmsEps -> 1e-5f, missing vscale arg (2 calls)",
+  "p56_corrected_p10_fused_integration.patch": "CORRECTED rewrite of bot-2 p10-dit-fused-integration.patch (the bot patch was structurally broken: dup signature line, missing for(r0) loop open, stray lines, dup g_p10.push_back); also passes global w.mod_row (not +r0) with row_offset"
+ },
+ "compile": {
+  "icpx_perfopt_r0": "rc=1, 3 errors qkv_out undeclared",
+  "icpx_perfopt_r1": "rc=0, 0 errors, 10 deprecated get_pointer warnings (before wiring)",
+  "p56_build": "rc=0, 0 errors, libp10dit.so md5 1f3ee34e2c4f7e653a1572f47e82e814 (final: with wiring+mrfix) / f143c811957e36dbedacf5f8f03b0855 (pre-wiring, used for default-off cell)",
+  "warnings": "barrier deprecated x15, get_pointer deprecated x14, main macro redefined x2, self-comparison x2 (pre-existing)"
+ },
+ "host_tests_gxx": {
+  "passed": 55,
+  "failed": 0,
+  "skipped": 0,
+  "note": "after test file fixes; run twice (pre/post wiring)"
+ },
+ "default_off_gated": {
+  "run": "step1_defaultoff (1344x768, 124f, res_multistep, 1 step, seed 4242, TE cached, --stage dit)",
+  "rc": 0,
+  "dit_stage_wall_s": 37.269,
+  "per_step_s": 26.113,
+  "forward_ms": [
+   26113.42
+  ],
+  "attn_ms": 16743.68,
+  "kv_ms": 3615.33,
+  "mlp_ms": 3435.35,
+  "latents_vs_p54_step1_old": "video relL2 0.0 bit_identical true; audio relL2 0.0 bit_identical true; file md5 61339235e15960e326bb6a9b008324d6 == p54 baseline",
+  "vram_peak_mib": 23895,
+  "avail_min_mib": 28377,
+  "gate": "resets 1->1, oops 0, oom 2, zombies 0, healthy 3 (clean)"
+ },
+ "fused": {
+  "reachability_static": "chunk 8192 -> KV wrapper cap R*ceil(inner/8)=7,340,032 > 98,304 -> fail-closed; MLP R*ceil(ffn/8)=14,680,064 > 98,304 -> fail-closed. Reachable only when R<=109 (KV) / R<=54 (MLP). Default 8192 therefore fail-closed by design.",
+  "device_kernel_caps": "prologue WI=R (1 WG per row, SLM 22.5KB); qkv gemm WI=R*21504 -> must tile to R<=4 (86,016 WI); qk rope gather WI=R*56 -> R<=1755; mlp swiglu WI=R (1 WG per row, SLM ffn*4+g*4+ffn=72.7KB); final tile WI=R*out_dim",
+  "small_harness_attempt": "SEGFAULT in host ref_kv_projection (harness bug: device USM DitLayerWeights passed to host ref) -> xe bcs engine reset 1->2; no parity numbers obtained",
+  "parity_relL2": null,
+  "fused_run_on_p10": "not attempted (would need R<=109 and device-wired wrappers; scalar kernels are very slow)"
+ },
+ "incident": {
+  "what": "xpu_p56_fused_small_test segfault (host ref_kv_projection reading device USM) -> xe engine reset bcs",
+  "resets": "1 -> 2",
+  "oops": "0",
+  "oom": "2",
+  "zombies": "0",
+  "owner_healthy": 3,
+  "uptime": "continuous (no reboot)",
+  "same_pattern_as_baseline_reset": true
+ },
+ "open_items_phase57": [
+  "fused-vs-dense relL2 gate (not measured; small harness needs host-ref pointers fix; or build standalone fused-vs-validated kernel harness)",
+  "fused internal tiling to allow chunk_rows=8192 (KV gemm R<=4 per tile; MLP per-row 1 WG extremely slow) + perf",
+  "kernel 3/4 precision vs validated (validated qk-rope rounds to bf16 intermediates; kernel 3 is f32; validated convrot radix-4 vs kernel radix-2; validated fc1 GEMM output bf16-rounded before SwiGLU; kernel recomputes in f32)",
+  "ref_kv_projection/ref_mlp_swiglu treat mod_row<0 as quantized zeros; validated kernel skips modulation (kernel 1 fixed to validated semantics; ref remains different)",
+  "attention redesign or return to old 135.4 TFLOP/s path",
+  "p50c/d/e verification, B18/B19 owner items, phase51-integration on real tree, full-module GPU parity"
+ ],
+ "b70_state_after": "GPU idle 228 MiB (transient 415 MiB during stats sample); xpu-smi ps no data; no residual GPU/probe process; resets=2; oops=0; oom=2; zombies=0; healthy=3; uptime continuous (up since 2026-12-22 16:40, no reboot); host MemAvailable ~30 GiB",
+ "coordinator_decision": "(a) stop all GPU work, no retry this phase (incl. corrected harness)",
+ "not_done": [
+  "fused-vs-dense relL2 gate (not measured)",
+  "corrected harness (prepared: host-copy DitLayerWeights for ref; not run per decision a)",
+  "fused run on p10 runner (chunk<=109/54)",
+  "perf of fused paths"
+ ]
+}

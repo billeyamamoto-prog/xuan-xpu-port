@@ -1,0 +1,36 @@
+{
+  "phase": 55,
+  "date_utc": "2026-12-24T22:28Z",
+  "b70_tree": "/tmp/xuan-xpu-p55 (retained, 4.1 MB)",
+  "stack": "pristine->p53 (p53_fixes_* from /tmp/xuan-xpu-p53/fixed_*) -> p54 (nimnim_p54/patches/p54-compile-fixes_*.patch) -> p55 (xpu/phase55/patches/p55_fixes_*.patch)",
+  "p54_apply_check": {"xpu-av-vd":"CLEAN","xpu-video-vae-encode":"CLEAN","xpu-vae-perf-opt":"CLEAN"},
+  "p54_apply_result_identical_to_nimnim_fixed": true,
+  "p55_patches_apply_clean_to_p54_fixed": {"xpu-av-vd":"CLEAN","xpu-video-vae-encode":"CLEAN"},
+  "icpx_2026_2_1_syntax": {
+    "xpu-av-vd": {"cmd":"icpx -fsycl -std=c++20 -fsyntax-only -I include -I src -I ../xpu-vae-perf-opt/include src/av_vd_xpu.cpp src/sycl_kernels.cpp", "rc":0, "errors":0, "rounds":8},
+    "xpu-video-vae-encode": {"onednn_conv3d":{"rc":0},"rest":{"rc":0},"test":{"rc":0}, "rounds":5},
+    "xpu-vae-perf-opt": {"rc":0,"errors":0}
+  },
+  "host_tests": {
+    "xpu-vae-perf-opt": {"g++_shim":"61 passed / 0 failed (was 54/5 in Phase 53; NIMNIM test-side p54 fixes applied)"},
+    "xpu-video-vae-encode": {"g++_shim_asan":"12 passed / 0 failed / 0 skipped", "g++_shim":"12 passed / 0 failed"},
+    "xpu-av-vd": {"g++_shim_asan":"9 passed / 0 failed"},
+    "regression": {
+      "xpu-dit-lora":"11 run 11 passed 0 failed (ALL PASSED)",
+      "xpu-model-compat":"8 run 8 passed 0 failed (ALL PASSED)",
+      "xpu-stage-c-upscale":"passed=32 failed=0",
+      "xpu-stage-e-detailx2":"passed=32 failed=0",
+      "xpu-h3-ckpt-loader":"141 checks, 5 failed (same 5 as Phase 53; message-substring/marker disputes)"
+    }
+  },
+  "silent_wrong_latents_mean_std": "test_load_populates_latents_mean_std -> 5 PASS (load() rc=0, schema.*.size()==z_channels, values match file). Ordering bug fix (check after copy).",
+  "optional_dit_perf_opt_icpx": {"applied_review3_patch": true, "rc":1, "errors":3, "note":"qkv_out undeclared in kernel 2 (pre-existing bot-2 defect, not review3-introduced)"},
+  "findings": [
+    "av-vd probe reads latents_mean/std as JSON text; real H3 VAE safetensors store F16 [24]/[32] tensors -> probe(real file) returns latents_mean/std mismatch (pre-existing; not a compile fix)",
+    "av-vd reader has no U8 dtype mapping (dt=-1 -> 2 bytes/elem)",
+    "vve groupnorm_stats/groupnorm_silu_fused base offset bug: tt*thw -> tt*hw (ASAN heap-buffer-overflow OOB read on last channel, tt>0)",
+    "vve detail_safetensors parse_string index-break (by-value) -> parse failed for all files",
+    "vve latents_mean/std size-check ordering (checked schema before copying) -> load() always failed"
+  ],
+  "b70_state_after": "uptime continuous, GPU idle 228 MiB, resets 1 (baseline), oops 0, oom-kill 2 (00:44:59Z, pre-session), zombies 0, owner containers healthy 3"
+}

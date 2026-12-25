@@ -1,0 +1,36 @@
+{
+ "run_id": "port_port_res8_port_warm01",
+ "stack": "port",
+ "variant": "full",
+ "dit_start_ts": 1798137467.6066222,
+ "vae_end_ts": 1798137760.2597697,
+ "sampler": 212.44178128242493,
+ "dit_load_s": 9.168613910675049,
+ "text_refiner_s": 0.8081700801849365,
+ "steps_ms": [
+  26295.285748,
+  26175.984937999998,
+  26206.693463,
+  26218.223851,
+  26206.528796,
+  26207.498175,
+  26173.677625,
+  26164.123183
+ ],
+ "per_step_s": 26.206,
+ "video_vae_decode_s": 55.53715443611145,
+ "audio_vae_decode_s": 1.7926506996154785,
+ "mux_s": 1.9359469413757324,
+ "vae_stage_total_s": 67.73581790924072,
+ "total_before_vae_s": 222.47981595993042,
+ "dit_stage_wall_s": 223.607,
+ "vae_stage_wall_s": 69.047,
+ "te_dir": "/tmp/xuan-xpu-p52/te_124f",
+ "te_cold_s": null,
+ "rc_dit": 0,
+ "rc_vae": 0,
+ "zombies": {
+  "zombies_before": 0,
+  "zombies_after": 0
+ }
+}

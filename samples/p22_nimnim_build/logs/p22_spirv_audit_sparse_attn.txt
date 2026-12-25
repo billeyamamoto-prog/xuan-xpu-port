@@ -1,0 +1,9 @@
+total instructions: 1948
+OpVariable storage classes (counts): {1: 7, 7: 4}
+OpTypePointer storage classes (counts): {1: 2, 7: 12, 8: 3, 5: 5, 4: 5}
+OpControlBarrier: 20 OpMemoryBarrier: 0
+CooperativeMatrixMulAdd(op4457): 5
+OpControlBarrier 20
+OpCooperativeMatrixLengthKHR 3
+OpCooperativeMatrixMulAddKHR 5
+opcodes >=4000: {4456: 3, 4458: 2, 4457: 5, 4459: 2}

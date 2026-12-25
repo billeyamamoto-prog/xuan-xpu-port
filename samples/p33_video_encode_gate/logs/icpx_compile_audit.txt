@@ -1,0 +1,14 @@
+Phase 33 build/compile audit (B70, oneAPI 2026.2.1 icpx, dnnl 2026.1.1; compile-only, no GPU run):
+  cd /tmp/xuan-xpu-p33/work/xpu-video-vae-encode
+  icpx -fsycl -O3 -std=c++20 -I include -I src -c src/video_vae_encode_xpu.cpp   -> rc 0
+  icpx -fsycl -O3 -std=c++20 -I include -I src -c src/sycl_kernels.cpp          -> rc 0
+  icpx -fsycl -O3 -std=c++20 -I include -I src -c src/enc_planners.cpp          -> rc 0
+  icpx -fsycl -O3 -std=c++20 -DXPU_VAE_USE_ONEDNN=1 -I include -I src -I $DNNL/include -c src/onednn_conv3d.cpp -> rc 0
+  full scalar smoke link: smoke_video_encode_p33_scalar -> rc 0
+  full oneDNN smoke link (-DXPU_VAE_USE_ONEDNN=1 -ldnnl): smoke_video_encode_p33_onednn -> rc 0
+  host CPU stub (g++ 13.3 -std=c++20 -O2 -I tests/cpu_sycl ...):
+     p33_pad_tests        RESULT pass=92 fail=0
+     p32_bounds_tests     RESULT pass=50 fail=0
+     p32_host_harness 17x16x16: moments[48,5,1,1] relL2 8.77e-7 vs torch oracle, violations=0, launches 173, max_global 98304
+     p32_chunk_probe 17x64x64: out[48,5,4,4] total_launches=1645 total_wi=156,760,992 max_global=98304 over_cap=0
+  (no SPIR-V inspection tool run; the module has no nd_range / local_accessor / SLM: all range<1>.)

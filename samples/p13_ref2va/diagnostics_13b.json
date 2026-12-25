@@ -1,0 +1,37 @@
+{
+  "what": "Phase-13b: Ref2VA accuracy — root cause of the remaining error budget found (Intel XPU gold operator) and the full-precision (dequant bf16 GEMM) path implemented + measured; same scenario as phase 9/13 (S=11221, step0 sigma=1, seed 1, prompt/refs from samples/p9_ref2va).",
+  "root_cause_found": {
+    "vendor_gold_path": "comfy.model_management.supports_int8_compute() returns False for Intel XPU (comfy/model_management.py: 'if is_intel_xpu(): return False') -> get_disabled_quant_formats adds int8_tensorwise -> every quantized Linear has _full_precision_mm=True -> comfy.ops.linear_input_act / Linear.forward dequantizes the int8 ConvRot weight (dequantize_int8_convrot_weight: dequant f32 * un-rotate per 256-group Hadamard) to bf16 and calls torch.nn.functional.linear (plain bf16 GEMM, f32 accumulation). NO int8 activation quantisation on the gold path on this machine.",
+    "our_int8_path": "phase-9 xpu_i8_gemm_bf16: RMSNorm+mod+ConvRot int8 quantisation (per-row, clamp +-127) -> int8 GEMM -> bf16. Its operator differs from gold's dequantised-bf16 operator by ~6.3e-3 (layer-0 qkv), 1.24e-2 (out_proj/oproj_out), 1.42e-2 (block 0 isolated).",
+    "verification": {
+      "gold_qkv_vs_bf16_gemm_with_dequantised_unrotated_weights_relL2": 3.48e-05,
+      "gold_qkv_vs_bf16_gemm_eq_frac": 0.99979,
+      "gold_qkv_vs_comfy_kitchen_int8_linear_relL2": 4.70e-03,
+      "our_fp_gemm_on_gold_attn_in_vs_gold_qkv_relL2": 9.0e-05,
+      "our_fp_dequant_unrotate_weight_vs_torch_dequantize_int8_convrot_weight_relL2": 3.2e-05,
+      "old_int8_qkv_pre_vs_gold_qkv_relL2": 6.323e-03
+    }
+  },
+  "adaln_probe": {
+    "t_emb_ours_vs_gold_max_abs": 0.0,
+    "mod6_tables_ours_bf16_vs_gold_f32_relL2": "2.16e-3..2.45e-3 (bf16 rounding level; the tables match)",
+    "raw_adaln_ours_f32_vs_gold_f32_relL2": 1.61e-03,
+    "mod_segments_equal": true,
+    "note": "phase-13's 'modulation discrepancy 2.3x' was an artefact of a hook-name clash in p13_gold_dump.py: the attn_pre hook was also registered on blk.mlp, so attn_in_blk0 was overwritten by the MLP input (mlp_in rms 0.108). The real attn input (gold L0_attn_module_in rms 0.2405) matches our mod6 reconstruction (rel 1.0e-2 with our bf16 tables; 6.1e-3 with gold's f32 tables) -> the modulation path is aligned; the remaining ~6e-3 is bf16 rounding of norm1/mod (torch RMSNorm reduction order), not a code bug."
+  },
+  "fp_path_implementation": {
+    "files": "xpu/phase13/p13b_dit.cpp (p13b_open/p13b_forward_fp/p13b_close/p13b_dump_fp_weight/p13b_gemm_fp)",
+    "operator": "per layer/GEMM: dequantize int8 ConvRot weight -> un-rotate per 256-group Hadamard (f32 acc) -> bf16 (SYCL kernel, chunked rows <=98304 work-items) -> oneDNN bf16 GEMM (p6 Bf16Gemm); bf16 RMSNorm+mod prologue; bf16 SwiGLU; attention unchanged (f16 sidecar). Memory: extra scratch only (max weight 28672*5376 bf16 = 308 MB + activation buffers), weights stay int8 (19.3 GB).",
+    "oneDNN_queue_sync_bug": "oneDNN's SYCL stream wait does not order against the in-order sycl queue: the bf16 GEMM was flaky (wrong/nan rows for some M, e.g. 129/130/133/150) without an extra sycl-queue task after the GEMM; fixed by enqueueing a trivial single_task on the queue after each GEMM (standalone test: all M 64..11221 -> rel 9.0e-5..1.0e-4)."
+  },
+  "results": {
+    "isolated_layer0_block": {"int8": 0.014232, "fp": 0.010359, "gold": "after_blk0", "note": "fp block on gold in_blk0"},
+    "chain_gold_packed_h_50_layers": {"int8_velocity_video_relL2": 0.11863, "fp_velocity_video_relL2": 0.058228, "fp_velocity_audio_relL2": 0.030543, "int8_audio": 0.03392, "fp_chain_final_hidden_vs_gold_after_blk49": 0.103372},
+    "fp_chain_per_layer_relL2_vs_gold": {"0": 0.010359, "1": 0.006990, "2": 0.007391, "3": 0.007441, "5": 0.007184, "10": 0.006774, "20": 0.010056, "30": 0.026628, "35": 0.068290, "40": 0.37732, "45": 0.23675, "49": 0.103372},
+    "step0_velocity_full_pipeline_our_packed_x": {"int8_velocity_video_relL2": 0.069382, "fp_velocity_video_relL2": 0.070067, "gold_velocity_video_rms": 1.48467, "fp_velocity_video_rms": 1.53197, "sanity_noise_v_vs_gold_x_relL2": 0.0},
+    "step0_attribution_fp": {"our_packed_x": 0.070067, "our_packed_x_with_gold_text_rows": 0.093338, "gold_packed_h": 0.058255, "gold_packed_except_target_rows_ours": 0.088447, "our_packed_vs_gold_packed_relL2": 0.003373, "our_text_vs_gold_text_relL2": 0.009641},
+    "attention_emulation": {"torch_f32_attention_with_bf16_out_proj_vs_gold_attn_module_out_relL2": 2.7369e-03, "note": "qkv = gold qkv_blk0; qk-rmsnorm+rope bf16; f32 softmax per head; out_proj = bf16 gemm with dequantised weight"},
+    "timings": {"fp_chain_50_layers_block_ms": 18915.1, "fp_step0_block_ms": 15698.5, "int8_block_ms": 3675.8, "fp_final_ms": 13.4, "int8_final_ms": 14.06, "fp_gemm_qkv_ms": 244.7, "note": "fp is ~4.3x slower than int8 per forward (dequant+unrotate kernel per GEMM, +oneDNN bf16 GEMM instead of int8 GEMM)"}
+  },
+  "conclusion": "The fp (gold-operator) path fixes the GEMM (qkv 6.3e-3 -> 9e-5) and halves the chain-with-gold-input velocity (0.119 -> 0.058), but the step0 velocity with our own packed x is unchanged (6.94e-2 -> 7.0e-2) because the input rounding differences (text refiner text_emb 9.6e-3, ref rows etc.) and the per-layer bf16 rounding (norm1/mod 6e-3, attention 2.7e-3) dominate and the conditioning is chaotic. x1e-2 not reached."
+}

@@ -1,0 +1,27 @@
+--- a/xpu-superbuild/CMakePresets.json
++++ b/xpu-superbuild/CMakePresets.json
+@@ -61,21 +61,21 @@
+       "displayName": "Build host targets",
+       "description": "Build all host-configured targets.",
+       "configurePreset": "host",
+-      "jobs": "${logicalProcessors}"
++      "jobs": 6
+     },
+     {
+       "name": "b70",
+       "displayName": "Build B70 targets",
+       "description": "Build all B70/SYCL-configured targets.",
+       "configurePreset": "b70",
+-      "jobs": "${logicalProcessors}"
++      "jobs": 6
+     },
+     {
+       "name": "host-minimal",
+       "displayName": "Build host-minimal targets",
+       "description": "Build host-configured targets without tests.",
+       "configurePreset": "host-minimal",
+-      "jobs": "${logicalProcessors}"
++      "jobs": 6
+     }
+   ],
+   "testPresets": [

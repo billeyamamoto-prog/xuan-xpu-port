@@ -1,0 +1,3 @@
+probe 5.48s dim=2048 layers=36 F=8192 heads=32 z=24
+plan: weight_bytes=9694125312 ws_tile=781938944 out_elems=5505024
+RESULT t=7 h=16 w=16 mode=both probe_s=5.48 stage_s=0.80 base_ms=2865 fast_ms=1533 relL2=1.253423e-02 maxabs=6.039e-01 nonfinite=0 PASS

@@ -1,0 +1,19 @@
+key,value
+run_id,port_port_res8_port_cold01
+stack,port
+variant,full
+cold_warm,cold
+wall_s,298.114
+te_encode_cold_s,
+dit_load_s,11.340872526168823
+sampler_s,211.9971580505371
+per_step_s,26.141
+text_refiner_s,0.8983490467071533
+video_vae_decode_s,55.53981614112854
+audio_vae_decode_s,1.8060534000396729
+mux_s,1.9915251731872559
+peak_vram_mib,
+host_rss_mib,7756.7
+zombies_delta,0
+notes,DiT+VAE separate processes; weights re-opened each run by design
+oops_delta,0

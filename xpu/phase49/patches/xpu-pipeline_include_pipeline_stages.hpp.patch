@@ -1,0 +1,17 @@
+--- /tmp/xuan-xpu-p48/xpu-pipeline/include/pipeline_stages.hpp	2026-12-24 15:03:34.207078364 +0800
++++ /tmp/xuan-xpu-p49/xpu-pipeline/include/pipeline_stages.hpp	2026-12-24 19:40:52.802552335 +0800
+@@ -315,9 +315,11 @@
+ bool stage_a_tokenize(const StageARequest& req, ITokenizer* tok,
+                       StageAOutput& out, std::string* err = nullptr);
+ 
+-// Build the synthetic mrope position ids [3, S] (row-major, 3 rows of S):
+-// row 0 = flat token position, row 1 = temporal, row 2 = spatial (all 0 for
+-// a plain text prompt; reference media would fill temporal/spatial).
++// Build the synthetic mrope position ids [3, S] (row-major, 3 rows of S).
++// Phase 49 (item 141): owner gold convention for text-only input is three
++// identical rows 0..S-1 (ComfyUI text-only position_ids broadcast to all
++// three mrope axes).  (The phase-42 version left rows 1/2 zero -> TE hidden
++// differed from owner gold relL2 3.5e-3; fixed.)
+ void stage_a_make_mrope(int32_t S, std::vector<int64_t>& pos);
+ 
+ // Run the TE encode call for Stage A (ITextEncoder::encode). The TE must be

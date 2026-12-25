@@ -1,0 +1,114 @@
+diff -ruN '--exclude=*.tar.gz' xpu-video-vae-encode/CMakeLists.txt /tmp/p17snap/xpu-video-vae-encode/CMakeLists.txt
+--- a/xpu-video-vae-encode/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
++++ b/xpu-video-vae-encode/CMakeLists.txt	2026-12-23 06:02:56.184807535 +0000
+@@ -2,7 +2,7 @@
+ project(xpu_video_vae_encode LANGUAGES CXX)
+ 
+ set(XPU_VAE_ENCODE_VERSION "0.1.0")
+-set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD 20)  # phase 17: sources use std::bit_cast (C++20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+@@ -15,17 +15,24 @@
+ endif()
+ 
+ # SYCL (DPC++). Prefer CMake's FindSYCL; fall back to a manual include path.
++# phase 17: target_compile_options() must come AFTER add_library() — the call
++# was here before the target existed, so CMake 3.28 aborts configure; the
++# actual -fsycl option is applied below, after the target is created.
+ find_package(SYCL QUIET)
+ if(SYCL_FOUND)
+-    target_compile_options(xpu_video_vae_encode PRIVATE $<COMPILE_LANGUAGE:CXX:-fsycl>)
++    message(STATUS "video-vae-encode: SYCL found (${SYCL_LIBRARY})")
+ else()
+     message(STATUS "FindSYCL not found; assuming dpcpp/icpx driver handles -fsycl")
+ endif()
+ 
+ # oneDNN (dnnl) — optional for the production conv/GroupNorm swap. Prototype
+ # uses pure SYCL kernels, so oneDNN is not required to build.
++# phase 17: never force XPU_VAE_USE_ONEDNN=ON behind the user's back — an
++# explicit -DXPU_VAE_USE_ONEDNN=OFF on the command line must win; otherwise
++# the oneDNN 2026.1 target name mismatch (DNNL::dnnl vs dnnl::dnnl) breaks
++# the build for users who only want the pure-SYCL prototype.
+ find_package(dnnl QUIET)
+-if(dnnl_FOUND)
++if(dnnl_FOUND AND NOT DEFINED XPU_VAE_USE_ONEDNN)
+     set(XPU_VAE_USE_ONEDNN ON CACHE BOOL "Use oneDNN convolution/GroupNorm primitives")
+     mark_as_advanced(XPU_VAE_USE_ONEDNN)
+ endif()
+diff -ruN '--exclude=*.tar.gz' xpu-video-vae-encode/include/video_vae_encode_xpu.hpp /tmp/p17snap/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp
+--- a/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp	2026-12-23 02:39:31.000000000 +0000
++++ b/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp	2026-12-23 06:48:38.978382967 +0000
+@@ -31,6 +31,9 @@
+     int32_t total_res_blocks = 0;
+     int32_t num_downsamples = 0;
+     int32_t spatial_ratio = 1;      // 16
++    int32_t spatial_downsample_factor = 1;  // phase 17: same as spatial_ratio (driver sets/reads it)
++    int32_t temporal_downsample_factor = 1;  // phase 17: same as temporal_ratio
++    int32_t out_channels = 0;                // phase 17: driver reads schema.out_channels
+     int32_t temporal_ratio = 1;     // 4
+     int32_t clip_length = 17;
+     int32_t token_drop = 3;
+@@ -87,6 +90,9 @@
+     ~VideoVaeEncoderXpu();
+     VideoVaeEncoderXpu(const VideoVaeEncoderXpu&) = delete;
+     VideoVaeEncoderXpu& operator=(const VideoVaeEncoderXpu&) = delete;
++    // phase 17: the .cpp defines these out-of-line; the header had no declaration.
++    VideoVaeEncoderXpu(VideoVaeEncoderXpu&&) noexcept;
++    VideoVaeEncoderXpu& operator=(VideoVaeEncoderXpu&&) noexcept;
+ 
+     // Pure CPU: mmap safetensors + probe architecture from tensor keys (zero GPU calls).
+     bool load(const std::string& safetensors_path, std::string* err = nullptr);
+diff -ruN '--exclude=*.tar.gz' xpu-video-vae-encode/src/detail_safetensors.hpp /tmp/p17snap/xpu-video-vae-encode/src/detail_safetensors.hpp
+--- a/xpu-video-vae-encode/src/detail_safetensors.hpp	2026-12-22 15:03:04.000000000 +0000
++++ b/xpu-video-vae-encode/src/detail_safetensors.hpp	2026-12-23 06:34:48.033974339 +0000
+@@ -195,7 +195,9 @@
+                 if (!parse_string(s, i, mk)) return false;
+                 i = find_ws(s, i + 1);
+                 if (i >= s.size() || s[i] != ':') return false;
+-                if (!parse_string(s, i + 1, mv)) return false;
++                size_t vi = i + 1;  // phase 17: parse_string takes size_t&
++                if (!parse_string(s, vi, mv)) return false;
++                i = vi;
+                 metadata_.emplace_back(mk, mv);
+                 i = find_ws(s, i + 1);
+                 if (i < s.size() && s[i] == ',') ++i;
+diff -ruN '--exclude=*.tar.gz' xpu-video-vae-encode/src/sycl_kernels.cpp /tmp/p17snap/xpu-video-vae-encode/src/sycl_kernels.cpp
+--- a/xpu-video-vae-encode/src/sycl_kernels.cpp	2026-12-22 15:05:33.000000000 +0000
++++ b/xpu-video-vae-encode/src/sycl_kernels.cpp	2026-12-23 05:46:49.816887682 +0000
+@@ -88,7 +88,7 @@
+                 }
+             }
+         }
+-        out[g] = spec.fuse_silu ? (acc / (1.0f + std::expf(-acc))) : acc;
++        out[g] = spec.fuse_silu ? (acc / (1.0f + std::exp(-acc))) : acc;
+     });
+ }
+ 
+@@ -146,7 +146,7 @@
+         const float sc = gamma[ch] * rstd[j];
+         const float sh = beta[ch] - static_cast<float>(mean[j]) * sc;
+         const float y = x * sc + sh;
+-        out[g] = y / (1.0f + std::expf(-y));
++        out[g] = y / (1.0f + std::exp(-y));
+     });
+ }
+ 
+diff -ruN '--exclude=*.tar.gz' xpu-video-vae-encode/src/video_vae_encode_xpu.cpp /tmp/p17snap/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+--- a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-23 03:05:23.000000000 +0000
++++ b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-23 06:38:50.985477495 +0000
+@@ -27,6 +27,13 @@
+ 
+ namespace {
+ 
++// phase 17: the driver uses HostTensor (host-side weight copy) but the module
++// never defined it.  Minimal definition: shape + f32 data.
++struct HostTensor {
++    std::vector<int64_t> shape;
++    std::vector<float> data;
++};
++
+ constexpr float kImgMean[3] = {0.485f, 0.456f, 0.406f};
+ constexpr float kImgStd[3] = {0.229f, 0.224f, 0.225f};
+ 

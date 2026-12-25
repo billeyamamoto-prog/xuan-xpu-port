@@ -1,0 +1,119 @@
+--- staging/p10_long_dit.cpp.orig	2026-12-25 10:59:31.551692874 +0000
++++ final/phase10/p10_long_dit.cpp	2026-12-25 11:01:41.663864881 +0000
+@@ -70,6 +70,9 @@
+ 
+ #include <dnnl.hpp>
+ #include <dnnl_sycl.hpp>
++// Phase-55 micro-optimizations (P11_ATTN_MICRO: bit 1 = qkv GEMM column skip
++// via compact outputs + pure-copy scatters; bit 2 = default chunk 16384).
++#include "p11_attn_micro.hpp"
+ #include <dlfcn.h>
+ #include <algorithm>
+ #include <cmath>
+@@ -219,15 +222,33 @@
+     int8_t* qi8 = nullptr;            // [R, 21504]
+     float* qscale = nullptr;          // [R]
+     f16 *qf = nullptr, *of = nullptr; // [R, inner]
++    // P11_ATTN_MICRO bit 1 (value 1): compact qkv-GEMM outputs for the column
++    // skip. kvc = [R, 2*INNER] (K,V cols, weights rows [INNER,3*INNER)),
++    // qc = [R, INNER] (Q cols, weights rows [0,INNER)); scatters place them
++    // into the strided qkv layout so rope/gather are untouched. Allocated
++    // only when the flag is set at reset; on alloc failure micro is disabled
++    // for the process (fail-closed) and the full-GEMM path runs.
++    bf16 *kvc = nullptr;              // [R, 2*INNER] bf16 (micro only)
++    bf16 *qc = nullptr;               // [R, INNER] bf16 (micro only)
+     float* alpha = nullptr;           // [H*D] f32 ones (sidecar normAlpha)
+     int64_t alloc_bytes = 0;
+ };
+ 
++// Fail-closed state for the micro path: set once per process at p10_reset
++// (single-handle-per-process rule makes the global safe — same pattern as
++// g_stage). False = the flag-1 GEMM column skip must not run.
++static bool g_micro_ok = false;
++
+ static inline int64_t p10_chunk_default(int64_t S) {
+     // xuan: kLongSeqAttnChunkRows = 16384, mlp chunk 16384 (S > 84000).
+     // We use one row chunk size for attention and MLP (simpler workspace);
+     // 8192 keeps chunk buffers ~0.66 GiB and oneDNN primitive per shape ~
+     // one extra entry per GEMM (M=R), cache hit for all 50 layers.
++    // P11_ATTN_MICRO bit 2 (value 2): default 16384 (xuan's own chunk rows) —
++    // 3 sidecar calls/layer instead of 5 (fewer full-K/V DRAM re-reads).
++    // Chunk invariance is bit-identical (measured, Phase 11: 4096 vs 8192);
++    // an explicit chunk_rows from the caller still wins in p10_reset.
++    if (p11micro::micro_flags() & p11micro::kMicroChunk16384) return 16384;
+     (void)S;
+     return 8192;
+ }
+@@ -267,6 +288,22 @@
+     w.of = da(f16{}, (size_t)R * INNER * 2);
+     w.alpha = da(float{}, (size_t)INNER * 4);
+     if (w.alpha) q.fill(w.alpha, 1.0f, (size_t)INNER);
++    // P11_ATTN_MICRO bit 1: compact qkv-GEMM outputs. Fail-closed: an alloc
++    // failure only disables the micro path (g_micro_ok = false) — the reset
++    // still succeeds with the full-GEMM layout.
++    g_micro_ok = false;
++    if (p11micro::micro_flags() & p11micro::kMicroGemmSkip) {
++        w.kvc = da(bf16{}, (size_t)R * 2 * INNER * 2);
++        w.qc = da(bf16{}, (size_t)R * INNER * 2);
++        g_micro_ok = (w.kvc && w.qc);
++        if (g_micro_ok) {
++            // One-time zero of qkv: under the column skip the Q columns are
++            // not written by the KV-pass GEMM, so the very first chunk would
++            // rope uninitialized bytes (harmless but unclean — the values are
++            // provably dead). ~0.6 ms once per reset.
++            q.memset(w.qkv, 0, (size_t)R * 3 * INNER * 2).wait();
++        }
++    }
+     bool ok = w.x && w.mod_row && w.final_mod_row && w.cosf && w.sinf && w.tvals && w.te &&
+               w.kf && w.vf && w.qkv && w.attn && w.fc1 && w.delta && w.qi8 && w.qscale &&
+               w.qf && w.of && w.alpha && w.raw_adaln;
+@@ -286,6 +323,8 @@
+     for (int i = 0; i < 6; ++i) f(w.mod6[i]);
+     f(w.raw_adaln); f(w.kf); f(w.vf); f(w.qkv); f(w.attn); f(w.fc1); f(w.delta);
+     f(w.qi8); f(w.qscale); f(w.qf); f(w.of); f(w.alpha);
++    f(w.kvc); f(w.qc);
++    g_micro_ok = false;
+     w = P10Ws{};
+ }
+ 
+@@ -338,7 +377,18 @@
+         const int64_t rows = std::min(R, S - r0);
+         launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
+                                                   w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++        if (g_micro_ok) {
++            // P11_ATTN_MICRO bit 1: compute only the K,V columns (weights
++            // rows [INNER, 3*INNER)) into the compact kvc buffer, then a
++            // pure-copy scatter into qkv[:, INNER:3*INNER]. Kept columns are
++            // bit-identical to the full-GEMM run (per-column independence of
++            // the int8 GEMM); the discarded Q columns were never consumed.
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv + (int64_t)INNER * HIDDEN, w.qscale,
++                             bw.wsqkv + INNER, 0, nullptr, nullptr, w.kvc, rows, HIDDEN, 2 * INNER, &q, &impl);
++            p11micro::expand_kv(q, w.kvc, w.qkv, rows, INNER);
++        } else {
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++        }
+         launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
+                                        rows, HEADS, HDIM, ROT_DIM, EPS, q);
+         gather_qkv_f16_rows(w.qkv, w.qf, w.kf, w.vf, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
+@@ -355,7 +405,19 @@
+         const int64_t rows = std::min(R, S - r0);
+         launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
+                                                   w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++        if (g_micro_ok) {
++            // P11_ATTN_MICRO bit 1: compute only the Q columns (weights rows
++            // [0, INNER)) into the compact qc buffer, then a pure-copy
++            // scatter into qkv[:, 0:INNER]. Q columns are bit-identical to
++            // the full-GEMM run. The K,V columns keep the KV pass's values
++            // for the same rows (roped once) and are re-roped in place by
++            // the unchanged rope kernel — never consumed (the extract kernel
++            // reads Q only; the next chunk's KV-pass expand rewrites them).
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qc, rows, HIDDEN, INNER, &q, &impl);
++            p11micro::expand_q(q, w.qc, w.qkv, rows, INNER);
++        } else {
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++        }
+         launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
+                                        rows, HEADS, HDIM, ROT_DIM, EPS, q);
+         if (dbg_dir && dbg_layer >= 0 && dump_qkv && (dbg_layer == dbg_layer) && r0 == 0) {

@@ -1,0 +1,206 @@
+--- a/samples/p66_minharness/tree/dit_perf_opt.cpp
++++ b/samples/p67_minharness/tree/dit_perf_opt.cpp
+@@ -389,12 +389,13 @@
+ }
+ 
+ size_t mlp_workspace_bytes(int32_t R, int32_t hidden, int32_t ffn) {
+-    // qi8 [R,hidden] i8 + qscale [R] f32 + fc1 [R,2*ffn] bf16 +
++    // qi8 [R,hidden] i8 + qscale [R] f32 + fc1 [R,2*ffn] f32 (PHASE67: f32
++    // fc1 output from xpu_i8_gemm_f32; was bf16 = 2x smaller) +
+     // swiglu [R,ffn] bf16 + fc2 input [R,ffn] i8 + delta [R,hidden] bf16
+     size_t b = 0;
+     b += static_cast<size_t>(R) * hidden;                 // qi8 i8
+     b += static_cast<size_t>(R) * 4;                      // qscale f32
+-    b += static_cast<size_t>(R) * 2 * ffn * 2;            // fc1 bf16 [R,28672]
++    b += static_cast<size_t>(R) * 2 * ffn * 4;            // fc1 f32 [R,28672]
+     b += static_cast<size_t>(R) * ffn * 2;                // swiglu bf16
+     b += static_cast<size_t>(R) * ffn;                    // fc2 input i8
+     b += static_cast<size_t>(R) * hidden * 2;             // delta bf16
+@@ -632,7 +633,7 @@
+                     k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                 }
+                 v_persistent[orow * inner + h * D + d] =
+-                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d], not vrow[h*D+d]
++                    (__hip_half)(vrow[h * D + d] * vscale);  // PHASE67: vrow[h*D+d] (p65 validated ref; vrow is the V-segment base, no head offset)
+             }
+         }
+     }
+@@ -1043,7 +1044,8 @@
+     // PHASE64-F1 row-tiling: wrapper is the gate for ANY chunk_rows R.
+     // Per-launch numbers:
+     //   prologue    R_t * 256 WI (1 WG/row; per-WG SLM 23,552 B at default)
+-    //   fc1 GEMM    xpu_i8_gemm_bf16 oneDNN/XMX — single fast call per tile
++    //   fc1 GEMM    xpu_i8_gemm_f32 (PHASE67 f32 output) or xpu_i8_gemm_bf16
++    //               oneDNN/XMX — single fast call per tile
+     //   mlp epilogue R_t * 256 WI (SwiGLU+ConvRot+quant, 1 WG/row over ffn)
+     //   fc2 GEMM    xpu_i8_gemm_bf16 oneDNN/XMX — single fast call per tile
+     //   SLM         max(prologue 23,552, epilogue 72,704) * R_t <= 131,072 => R_t <= 1
+@@ -1101,17 +1103,27 @@
+     const int64_t rt = std::min(rt_pro, rt_epi);
+     // MLP does not write k/v persistent; no Sp bound needed.
+ 
++    // PHASE67: fc1 GEMM output dtype.  With cfg.use_xmx_gemm (oneDNN/XMX) and
++    // cfg.f32_fc1_output the fc1 GEMM is xpu_i8_gemm_f32 -> f32 buffer (no
++    // intermediate bf16 rounding; matches the f32 host reference).  Otherwise
++    // (scalar fallback, or f32_fc1_output=false) the p66 path is unchanged:
++    // bf16 fc1 output from xpu_i8_gemm_bf16 / scalar tiled GEMM.
++    const bool fc1_f32 = cfg.use_xmx_gemm && cfg.f32_fc1_output;
++
+     // per-tile scratch (device USM; freed before return)
+     int8_t* d_qi8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * hidden, q);
+     float* d_qscale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+-    __hip_bfloat16* d_fc1 = sycl::malloc_device<__hip_bfloat16>(
+-        static_cast<size_t>(R) * fc1_combined, q);
++    __hip_bfloat16* d_fc1 = fc1_f32 ? nullptr
++        : sycl::malloc_device<__hip_bfloat16>(static_cast<size_t>(R) * fc1_combined, q);
++    float* d_fc1_f32 = fc1_f32
++        ? sycl::malloc_device<float>(static_cast<size_t>(R) * fc1_combined, q) : nullptr;
+     int8_t* d_sq8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * ffn, q);
+     float* d_sq_scale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+-    if (!d_qi8 || !d_qscale || !d_fc1 || !d_sq8 || !d_sq_scale) {
++    if (!d_qi8 || !d_qscale || (!d_fc1 && !d_fc1_f32) || !d_sq8 || !d_sq_scale) {
+         if (d_qi8) sycl::free(d_qi8, q);
+         if (d_qscale) sycl::free(d_qscale, q);
+         if (d_fc1) sycl::free(d_fc1, q);
++        if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+         if (d_sq8) sycl::free(d_sq8, q);
+         if (d_sq_scale) sycl::free(d_sq_scale, q);
+         if (result) result->err = "mlp: device scratch allocation failed";
+@@ -1133,9 +1145,36 @@
+         ev_prologue.wait();
+         if (prof && result) result->prof_prologue_ms += p66_now_ms() - tp0;
+         // 2) fc1 gate/up GEMM via oneDNN/XMX int8 GEMM:
+-        //    fc1[rows,2*ffn] = bf16_rne( qi8[rows,hidden] @ wfc1[2*ffn,hidden]^T
+-        //                                * qscale[rows] * wfc1.scale[2*ffn] )
+-        if (cfg.use_xmx_gemm) {
++        //    fc1[rows,2*ffn] = qi8[rows,hidden] @ wfc1[2*ffn,hidden]^T
++        //                      * qscale[rows] * wfc1.scale[2*ffn]
++        //    PHASE67: f32 output (xpu_i8_gemm_f32, no intermediate bf16 cast)
++        //    when cfg.f32_fc1_output (default); else p66 bf16_rne output.
++        if (cfg.use_xmx_gemm && fc1_f32) {
++            // PHASE67: fc1 gate/up GEMM with f32 output (xpu_i8_gemm_f32):
++            //    fc1[rows,2*ffn] = (qi8[rows,hidden] @ wfc1[2*ffn,hidden]^T
++            //                       * qscale[rows] * wfc1.scale[2*ffn])   (f32, no bf16 cast)
++            const double tg0 = prof ? p66_now_ms() : 0.0;
++            int rc = xpu_i8_gemm_f32(
++                d_qi8 + static_cast<size_t>(r0) * hidden,
++                w.wfc1.weight, d_qscale + r0, w.wfc1.scale,
++                0, nullptr,
++                d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
++                static_cast<int64_t>(rows), static_cast<int64_t>(hidden),
++                static_cast<int64_t>(fc1_combined),
++                &q, &impl);
++            if (result) {
++                result->xmx_gemm_calls += 1;
++                if (rc != 0 && result->xmx_rc == 0) result->xmx_rc = rc;
++                if (impl) result->gemm_impl = impl;
++                if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
++            }
++            if (rc != 0) {
++                sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1_f32, q);
++                sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
++                if (result) result->err = "mlp: xpu_i8_gemm_f32 fc1 failed rc=" + std::to_string(rc);
++                return false;
++            }
++        } else if (cfg.use_xmx_gemm) {
+             const double tg0 = prof ? p66_now_ms() : 0.0;
+             int rc = xpu_i8_gemm_bf16(
+                 d_qi8 + static_cast<size_t>(r0) * hidden,
+@@ -1169,10 +1208,15 @@
+         // 3) MLP epilogue: SwiGLU + ConvRot + rowwise int8 quant -> sq8[rows,ffn]
+         //    WI = rows (1 WG/row); SLM = per-WG.
+         const double te0 = prof ? p66_now_ms() : 0.0;
+-        sycl::event ev_epi = detail_kernels::launch_fused_mlp_epilogue_tile(
+-            q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
+-            d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
+-            static_cast<int32_t>(rows), hidden, ffn, group);
++        sycl::event ev_epi = fc1_f32
++            ? detail_kernels::launch_fused_mlp_epilogue_tile_f32in(
++                  q, d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
++                  d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                  static_cast<int32_t>(rows), hidden, ffn, group)
++            : detail_kernels::launch_fused_mlp_epilogue_tile(
++                  q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
++                  d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                  static_cast<int32_t>(rows), hidden, ffn, group);
+         ++launches;
+         ev_epi.wait();
+         if (result) { result->epilogue_launches += 1; if (prof) result->prof_epilogue_ms += p66_now_ms() - te0; }
+@@ -1196,7 +1240,9 @@
+                 if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+             }
+             if (rc != 0) {
+-                sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1, q);
++                sycl::free(d_qi8, q); sycl::free(d_qscale, q);
++                if (d_fc1) sycl::free(d_fc1, q);
++                if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+                 sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
+                 if (result) result->err = "mlp: xpu_i8_gemm_bf16 fc2 failed rc=" + std::to_string(rc);
+                 return false;
+@@ -1214,7 +1260,8 @@
+     q.wait();
+     sycl::free(d_qi8, q);
+     sycl::free(d_qscale, q);
+-    sycl::free(d_fc1, q);
++    if (d_fc1) sycl::free(d_fc1, q);
++    if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+     sycl::free(d_sq8, q);
+     sycl::free(d_sq_scale, q);
+ 
+@@ -1751,7 +1798,7 @@
+ 
+ // ---------------------------------------------------------------------------
+ // 4b) Fused MLP epilogue tile: SwiGLU + ConvRot + rowwise int8 quant.
+-//    Input:  fc1_out [rows, 2*ffn] bf16  (gate=[0,ffn), up=[ffn,2*ffn))
++//    Input:  fc1_out [rows, 2*ffn] bf16 or f32 (PHASE67 f32 variant; gate=[0,ffn), up=[ffn,2*ffn))
+ //    Output: sq8   [rows, ffn]   int8   (quantized SwiGLU+ConvRot)
+ //            sq_scale [rows]     f32    (rowwise quant scale)
+ //    Called after fc1 GEMM (oneDNN/XMX) and before fc2 GEMM.
+@@ -1760,11 +1807,16 @@
+ //    SLM per WG: swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
+ //      ffn=14336,g=256 => (14336+14336+256)*4 = 115,712 bytes <= 131,072. OK.
+ // ---------------------------------------------------------------------------
+-sycl::event launch_fused_mlp_epilogue_tile(
+-    queue& q, const __hip_bfloat16* fc1_out,
++namespace {
++// PHASE67: the epilogue body is shared by the bf16-input (p66) and f32-input
++// (xpu_i8_gemm_f32) variants; TIn = __hip_bfloat16 or float, read as float
++// (static_cast<float>) exactly like the host reference.
++template <typename TIn>
++sycl::event launch_fused_mlp_epilogue_tile_impl(
++    queue& q, const TIn* fc1_out,
+     int8_t* sq8_out, float* sq_scale_out,
+     int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
+-    using T = __hip_bfloat16;
++    using T = TIn;
+     const int32_t g = (group_size > 0) ? group_size : ffn;
+     const size_t wg_size = 256;
+     // SLM per WG: swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
+@@ -1841,7 +1893,27 @@
+             });
+     });
+ }
++}  // namespace (PHASE67 epilogue_impl)
+ 
++// PHASE67: p66 entry point (bf16 fc1 input) — unchanged behaviour; named
++// kernel instance for the bf16 TIn.
++sycl::event launch_fused_mlp_epilogue_tile(
++    queue& q, const __hip_bfloat16* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    return launch_fused_mlp_epilogue_tile_impl<__hip_bfloat16>(
++        q, fc1_out, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
++}
++
++// PHASE67: f32 fc1 input variant (from xpu_i8_gemm_f32) — same epilogue
++// arithmetic, now on the unrounded f32 fc1 values.
++sycl::event launch_fused_mlp_epilogue_tile_f32in(
++    queue& q, const float* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    return launch_fused_mlp_epilogue_tile_impl<float>(
++        q, fc1_out, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
++}
+ 
+ // 5) Fused final tile: modulate(fp32) + linear proj [R,hidden]x[out_dim,hidden]
+ //    -> f32 out [R,out_dim]. One work-item per output element.

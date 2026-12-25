@@ -1,0 +1,21 @@
+Phase 23 — recorded values BEFORE the phase-23 fixes (for the report)
+=====================================================================
+conv_transpose1d (first GPU smoke, phase-22 code as-is):
+    RESULT op=convt1d relL2=1.2102e+00 maxabs=8.1250e-01 finite=yes PASS 671.025 ms
+  (the first reference also had the bias placement wrong; after correcting the
+   reference bias placement the mismatch remained:)
+    RESULT op=convt1d relL2=1.2395e+00 maxabs=8.1250e-01 finite=yes PASS 18.871 ms
+  Root cause: dst descriptor strides {2,1} instead of {2,oL}.
+  After fix: relL2=2.3178e-03 maxabs=1.9531e-03 PASS.
+  (first call 671 ms / 394 ms incl. oneDNN primitive creation/JIT; warm 18.8 ms)
+
+attn_projection (phase-22 code as-is):
+    RESULT op=attnp relL2=5.8012e-01 maxabs=3.9502e-01 finite=yes PASS 57.586 ms
+  Root cause: bias descriptor {1,N} used for a per-channel bias (bias[C]).
+  After fix (bias_over_m): relL2=0.0000e+00 maxabs=0.0000e+00 PASS 59.016 ms.
+
+null-bias (ad-hoc nobias_dbg2, linear and conv1d without bias):
+    linear nobias ok=0 err=linear_bf16: pointer 2 is not device USM (host pointers crash the driver)
+    conv1d nobias ok=0 err=conv1d_bf16: pointer 2 is not device USM (host pointers crash the driver)
+  => fast path silently fell back (returned false) whenever bias == nullptr.
+  After fix: linear nobias ok=1 err= ; conv1d nobias ok=1 err=

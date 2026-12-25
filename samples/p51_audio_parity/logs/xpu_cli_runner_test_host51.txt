@@ -1,0 +1,92 @@
+=== CLI argument parsing ===
+  PASS parse minimal valid args
+  PASS model_dir set
+  PASS prompt set
+  PASS default frames 124
+  PASS default steps 20
+  PASS default width 1344
+  PASS default height 768
+  PASS default output
+  PASS default use_real_modules false
+  PASS reject missing --model-dir
+  PASS reject missing --prompt
+  PASS parse all optional flags
+  PASS negative_prompt
+  PASS 2 ref images
+  PASS 1 ref video
+  PASS 1 ref audio
+  PASS ref size max
+  PASS addguide frame_idx
+  PASS addguide audio guide
+  PASS absolute controlnet hint kept
+  PASS controlnet scale
+  PASS width 1920
+  PASS height 1088p override
+  PASS frames snapped up to 17k+5 (249 -> 260)
+  PASS seed
+  PASS steps
+  PASS sampler
+  PASS res_multistep
+  PASS two_pass
+  PASS out_1088p
+  PASS allow_fallback
+  PASS custom output
+  PASS custom audio output
+  PASS use_real_modules
+  PASS no_fusion
+  PASS no_longctx
+  PASS no_timings
+  PASS no_vram
+  PASS no_errors
+  PASS timeout 300
+  PASS phase 48: parse standalone real-path flags
+  PASS dump_video_path
+  PASS dump_audio_path
+  PASS dump_summary_path
+  PASS seed_initial_latent
+  PASS te_max_seq_len 256
+  PASS cfg_scale 1.5
+  PASS denoise 0.5
+  PASS shift_v 7
+  PASS shift_a 2
+  PASS dense_steps 2
+  PASS lock_audio
+  PASS cond_video_latent_path
+  PASS cond_audio_latent_path
+  PASS ref_cond_dummy
+  PASS print_plan
+  (passed=56 failed=0)
+=== frame snapping (17k+5 series) ===
+  PASS parse --frames 100
+  PASS frames 100 -> 107 (17k+5)
+  PASS parse --frames 124
+  PASS frames 124 already 17k+5 (17*7+5=124)
+  (passed=60 failed=0)
+=== VRAM budget estimation ===
+  PASS vram budget estimate > 0
+  PASS default vram budget 32768 MiB
+  PASS custom vram budget
+  (passed=63 failed=0)
+=== runner init/run/cleanup (host stub mode) ===
+  PASS runner.init (host stub)
+  PASS pipeline non-null after init
+  PASS run returns success on host stub (partial)
+  PASS out_path set
+  PASS runner.cleanup called (no crash)
+  (passed=68 failed=0)
+=== phase 48: CLI real-path options (host stub init) ===
+  PASS init (host stub, ref_cond_dummy)
+  PASS init built 3 ref blocks (RefImage/RefAudio/RefVideo)
+  PASS ref_blocks[0] = RefImage
+  PASS ref_blocks[1] = RefAudio T=2
+  PASS ref_blocks[2] = RefVideo rt=1
+  PASS ref block geometry: [24,1,4,4] at 64x64
+  PASS run reaches the device boundary (host stub, ref_cond_dummy)
+  PASS init (preflight-only)
+[preflight] prepare ok; plan fits 1; no device run (preflight-only)
+  PASS preflight-only returns success without run()
+=== timeout handling ===
+  PASS run with timeout does not crash
+  (passed=78 failed=0)
+
+=== Results: passed=78 failed=0 ===

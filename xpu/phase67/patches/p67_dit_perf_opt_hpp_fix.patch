@@ -1,0 +1,53 @@
+--- a/samples/p66_minharness/tree/dit_perf_opt.hpp
++++ b/samples/p67_minharness/tree/dit_perf_opt.hpp
+@@ -96,6 +96,20 @@
+     int64_t M, int64_t K, int64_t N,
+     sycl::queue* q, const char** impl_out);
+ 
++// PHASE67: f32-output variant of the same oneDNN/XMX int8 GEMM (s8 x s8 ->
++// f32, FP32 accumulation via XMX dot, per-row/per-col scales).  Same symbol
++// signature as the definition in xpu/src/xpu_i8_gemm.cpp (which also carries
++// the bf16/f16 entry points); C linkage is on the symbol itself, declared here
++// inside namespace xpu_dit_perf_opt.  The fused MLP fc1 GEMM uses this (see
++// DitPerfOptConfig::f32_fc1_output) so the SwiGLU epilogue sees the unrounded
++// f32 fc1 result, matching the f32 host reference; fc2 keeps the bf16 output.
++//   out[M,N] = (a[M,K] int8 @ w[N,K] int8^T) * a_scale[M] * w_scale[N]
++extern "C" int xpu_i8_gemm_f32(
++    const int8_t* a_i8, const int8_t* w_i8, const float* a_scale,
++    const float* w_scale, int w_scale_scalar, const float* bias,
++    float* out_f32, int64_t M, int64_t K, int64_t N,
++    sycl::queue* q, const char** impl_out);
++
+ // ---------------------------------------------------------------------------
+ // H3 / MiniMax-H3 DiT dimension constants (public architecture facts, p5/p10)
+ // ---------------------------------------------------------------------------
+@@ -132,6 +146,13 @@
+     bool use_xmx_gemm = true;                // use oneDNN/XMX int8 GEMM for fused GEMM
+                                              // (fast hardware path; requires oneDNN lib).
+                                              // false => scalar SYCL GEMM (slow, ref only).
++    // PHASE67: fc1 GEMM f32 output (xpu_i8_gemm_f32, dst f32) -> the MLP
++    // epilogue reads f32 fc1 values (no intermediate bf16 cast), matching the
++    // f32 host reference (ref_mlp_swiglu).  Only consulted when
++    // use_xmx_gemm == true; the fc2 GEMM keeps the bf16 output (the delta is
++    // bf16 in both the device path and the host reference).  Default true;
++    // P67_F32_FC1_OUT=0 (or --bf16-fc1) reverts to the p66 bf16 fc1 output.
++    bool f32_fc1_output = true;
+     bool pinned_staging_reuse = false;       // reuse pinned staging buffer across runs
+ 
+     int32_t chunk_rows = 8192;               // row chunk for long sequences (S=37,740)
+@@ -596,6 +617,15 @@
+     int8_t* sq8_out, float* sq_scale_out,
+     int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
+ 
++// PHASE67: same epilogue kernel with an f32 fc1 input (from xpu_i8_gemm_f32;
++// no intermediate bf16 rounding).  fc1_f32 [rows, 2*ffn] f32, gate=[0,ffn),
++// up=[ffn,2*ffn).  SLM/WI/wrapper caps are identical to the bf16-input
++// variant.  Used by launch_fused_mlp_swiglu when cfg.f32_fc1_output is true.
++sycl::event launch_fused_mlp_epilogue_tile_f32in(
++    queue& q, const float* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
++
+ // Fused final: modulate fp32 + linear proj [R,hidden]x[out_dim,hidden]
+ // -> f32 out [R,out_dim]. One work-item per output element.
+ // WI = R * out_dim (enforced <= 98,304).

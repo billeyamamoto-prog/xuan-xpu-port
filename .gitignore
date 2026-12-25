@@ -46,3 +46,7 @@ scripts/__pycache__/
 __pycache__/
 *.pyc
 *.log
+
+# Large generated sample binary arrays (excluded from git; see samples/README.md)
+*.npy
+*.bf16

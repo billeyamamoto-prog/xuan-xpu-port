@@ -1,0 +1,54 @@
+--- a/xpu/phase6/p6_dit.cpp	2026-12-24 14:10:43.502040456 +0800
++++ b/xpu/phase6/p6_dit.cpp	2026-12-24 16:10:39.423389548 +0800
+@@ -443,6 +443,51 @@
+     return (int)g_p6.size() - 1;
+ }
+ 
++// phase 47 (item 134): ADDITIVE weight release for the staged pipeline.
++// The validated p6_close() only frees the small scratch/top-level buffers
++// ("device memory is reclaimed by process exit (weights are large; free
++// top-level only)").  A staged pipeline (DiT stage -> VAE decoder stage, one
++// 32 GiB device) needs the DiT weights (≈19.5 GiB) released at the DiT stage
++// boundary.  p6_release_weights(h) frees every device weight tensor the p6
++// loader allocated (block weights/scales/norms/adaln, final layer, condition
++// weights: patch proj copies, cond_proj, token_refiner) and nulls the
++// pointers.  The DiT math/load code is untouched; calling it on an already
++// closed/released handle is a no-op.  p6_close(h) frees the remaining
++// (top-level scratch) buffers.
++extern "C" void p6_release_weights(int h) {
++    if (h < 0 || h >= (int)g_p6.size() || !g_p6[h]) return;
++    P6Ctx* x = g_p6[h];
++    sycl::queue& q = x->c.q;
++    for (auto& b : x->c.dw.blocks) {
++        for (auto** p : {&b.wqkv, &b.wo, &b.wfc1, &b.wfc2}) { if (*p) { sycl::free(*p, q); *p = nullptr; } }
++        for (auto** p : {&b.wsqkv, &b.wso, &b.wsfc1, &b.wsfc2}) { if (*p) { sycl::free(*p, q); *p = nullptr; } }
++        for (auto** p : {&b.n1, &b.n2, &b.qn, &b.kn}) { if (*p) { sycl::free(*p, q); *p = nullptr; } }
++        for (auto** p : {&b.aw, &b.ab}) { if (*p) { sycl::free(*p, q); *p = nullptr; } }
++    }
++    auto& dw = x->c.dw;
++    // (split per pointer type — the same-type lists)
++    for (float** p : {&dw.ttable, &dw.video_out_w, &dw.video_out_b, &dw.audio_out_w, &dw.audio_out_b,
++                      &x->video_patch_w, &x->video_patch_b, &x->audio_patch_w, &x->audio_patch_b,
++                      &x->video_patch_b_bf, &x->audio_patch_b_bf, &x->video_patch_w_bf32,
++                      &x->audio_patch_w_bf32}) {
++        if (*p) { sycl::free(*p, q); *p = nullptr; }
++    }
++    for (bf16** p : {&dw.final_norm, &x->video_patch_w_bf, &x->audio_patch_w_bf,
++                     &x->cond_proj_w, &x->cond_proj_b, &x->ref_final_norm}) {
++        if (*p) { sycl::free(*p, q); *p = nullptr; }
++    }
++    for (uint16_t** p : {&dw.final_aw, &dw.final_ab}) {
++        if (*p) { sycl::free(*p, q); *p = nullptr; }
++    }
++    for (RefBlock& r : x->ref) {
++        for (bf16** p : {&r.n1, &r.n2, &r.qkv, &r.wo, &r.fc1, &r.fc2, &r.qn, &r.kn}) {
++            if (*p) { sycl::free(*p, q); *p = nullptr; }
++        }
++    }
++    q.wait();
++    x->cond_loaded = false;
++}
++
+ extern "C" void p6_close(int h) {
+     if (h < 0 || h >= (int)g_p6.size()) return;
+     // device memory is reclaimed by process exit (weights are large; free top-level only)

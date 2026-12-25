@@ -1,0 +1,8 @@
+2026-12-24T02:57:59Z (B70)
+uptime: up 1 day, 18:17 (continuous; no reboot)
+reset_count: 30  (was 29 before Phase 41 GPU work -> +1: one bcs engine reset in probe_p39lib)
+oops_count: 6    (unchanged)
+zombie: 0
+healthy containers: 3 (open-webui, artex-postgres-1, artex-docker-socket-proxy-1)
+GPU Utilization: 0% ; GPU Memory Used: 228-415 MiB (idle)
+gpu_work_after_incident: NONE (no GPU job after reset 29->30)

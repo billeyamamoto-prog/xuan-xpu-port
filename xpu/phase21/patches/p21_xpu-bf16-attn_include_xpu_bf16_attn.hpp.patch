@@ -1,0 +1,37 @@
+--- a/xpu-bf16-attn/include/xpu_bf16_attn.hpp	2026-12-23 08:42:33.000000000 +0000
++++ b/xpu-bf16-attn/include/xpu_bf16_attn.hpp	2026-12-23 10:43:36.545761065 +0000
+@@ -63,6 +63,34 @@
+     float attn_scale,
+     const Bf16AttnConfig& cfg = Bf16AttnConfig{});
+ 
++// ---------------------------------------------------------------------------
++// Phase 21: host-side launch plan (no device touch, CPU-auditable).
++// ---------------------------------------------------------------------------
++// The scalar flash kernel is a plain nd_range<1> with NO SLM and NO barrier:
++// one work-group per (q-row, head) output row, lws work-items per group (each
++// work-item owns the d-elements d0, d0+lws, ...; D <= 128).  `slm_bytes` is 0.
++// `ok` is false (and err, if given, explains) when the shape cannot be launched
++// inside the 98,304 work-item cap or the D <= 128 scalar limit.
++struct LaunchPlan {
++    bool ok = false;
++    int32_t lws = 0;          // work-group size actually planned
++    int32_t rows = 0;         // S * H  (one work-group per row)
++    int64_t gws = 0;          // lws * rows  (<= 98,304)
++    int64_t work_items = 0;   // == gws
++    int64_t slm_bytes = 0;    // 0 for the scalar kernel
++    int32_t shared_wg = 1;    // work-groups share one output row
++    bool causal = false;
++    bool output_f16 = false;
++    float attn_scale = 0.0f;
++};
++
++bool bf16_flash_launch_plan(int32_t S, int32_t H, int32_t D, bool causal,
++                            bool output_f16, float attn_scale,
++                            LaunchPlan* plan, std::string* err);
++
++bool bf16_flash_launch_plan(int32_t S, int32_t H, int32_t D, bool causal,
++                            bool output_f16, float attn_scale, LaunchPlan* plan);
++
+ // Worst-case device bytes for (S, H, D) — activation input+output only; no
+ // extra SxS matrix. Caller can size its VMM pool with this.
+ size_t bf16_flash_workspace_bytes(int32_t S, int32_t H, int32_t D,

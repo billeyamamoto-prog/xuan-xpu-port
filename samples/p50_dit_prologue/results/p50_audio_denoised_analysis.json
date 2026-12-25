@@ -1,0 +1,11 @@
+{
+ "note": "Phase 50 audio analysis (denoised semantics). gold guider predict_noise returns denoised x0 = x - sigma*v (sigma=1 => final sample); process_latent_out divides audio by audio_scale=4. Verified: 4*gold_final_audio_latent == step0_v_packed audio (lstsq residual 0.0, rms 0.659 = 4*0.1647). gold: out_vendor[1]=(1-scale)*ia*carry+(1+(scale-1)*sigma_a)*(-raw); sigma=1: carry=1, sigma_a=1, scale=4 -> fa = (ia - out_vendor)/4 = ia + raw_gold. So audio_scale cancels in the returned latent at sigma=1; our pipeline latent = ia - v_pred = ia + raw (adapter negates rows) has the same form -> p49b not needed at sigma=1 (p49b trial without the final /scale inflated audio 4x: 0.1808 -> 0.7230). Multi-step sigma<1 needs carry + recombination + /scale together (open, Phase 51).",
+ "gold_raw_audio_rms": 0.11697,
+ "cli_raw_audio": {"relL2_vs_gold_raw": 0.7648, "cos": 0.8049, "rms": 0.15057},
+ "probe_out_a_vs_gold_raw": {"relL2": 0.4277, "cos": 0.9222, "rms_probe": 0.12922},
+ "probe_out_v_vs_gold_raw_video": {"relL2": 0.0439, "cos": 0.9991},
+ "cli_video": {"relL2": 0.0347, "cos": 0.9994},
+ "layer49_audio_rows_relL2_vs_gold": 0.1165,
+ "layer49_video_rows_relL2_vs_gold": 0.0607,
+ "audio_head_sensitivity": "torch gold final layer on our state: video rel 0.0429, audio rel 0.7989 (only audio rows swapped gives 0.7989)"
+}

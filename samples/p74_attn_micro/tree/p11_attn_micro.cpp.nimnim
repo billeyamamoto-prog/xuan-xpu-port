@@ -1,0 +1,80 @@
+// p11_attn_micro.cpp — Phase-55 micro-optimization kernels (pure copy).
+// See p11_attn_micro.hpp for the contract. [B70]: implemented, NOT compiled —
+// build with oneAPI DPC++ 2026.2 on the B70 (added to build_p10.sh by the
+// patch). Core SYCL only: parallel_for + nd_item + get_global_id — the same
+// subset the validated p10 helper kernels (e.g. the qf extract in
+// p10_long_dit.cpp) already use on this stack.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+#include "p11_attn_micro.hpp"
+
+#include <sycl/sycl.hpp>
+
+#include <cstdlib>
+
+namespace p11micro {
+
+namespace {
+
+constexpr int32_t kThreadsPerWG = 256;
+constexpr int32_t kMaxWorkgroups = 384;   // 384 * 256 = 98,304 work-items cap
+
+class MicroExpandKv {};
+class MicroExpandQ {};
+
+// Grid-stride scatter: dst[r*dst_stride + col0 + c] = src[r*src_stride + c]
+// for r in [0, rows), c in [0, cols). Both buffers are bf16 device memory.
+// One launch covers the whole [rows, cols) element space with 98,304
+// work-items striding through it (the p10 chunk shapes give 117M/235M
+// elements per chunk — far above the cap, hence the loop).
+// KernelName is a distinct type per instantiation (SYCL requires unique
+// kernel names for distinct parallel_for sites).
+template <bool IsKv, typename KernelName>
+void expand_impl(sycl::queue& q, const bf16* src, bf16* qkv, int64_t rows,
+                 int64_t inner) {
+    const int64_t cols = IsKv ? (2 * inner) : inner;       // compact row stride
+    const int64_t col0 = IsKv ? inner : 0;                 // qkv column offset
+    const int64_t dst_stride = 3 * inner;                  // qkv row stride
+    const int64_t n = rows * cols;
+    if (n <= 0) return;
+    const int32_t wgs = kMaxWorkgroups;                    // 384 (>= slots always)
+    const int64_t gid_total = int64_t(wgs) * kThreadsPerWG;
+    const bf16* sp = src;
+    bf16* dp = qkv;
+    q.submit([&](sycl::handler& hd) {
+        hd.parallel_for<KernelName>(
+            sycl::nd_range<1>(sycl::range<1>(size_t(gid_total)),
+                              sycl::range<1>(kThreadsPerWG)),
+            [=](sycl::nd_item<1> it) {
+                const int64_t gid = static_cast<int64_t>(it.get_global_id(0));
+                for (int64_t i = gid; i < n; i += gid_total) {
+                    const int64_t r = i / cols;
+                    const int64_t c = i - r * cols;
+                    dp[r * dst_stride + col0 + c] = sp[i];
+                }
+            });
+    });
+}
+
+}  // namespace
+
+void expand_kv(sycl::queue& q, const bf16* kvc, bf16* qkv, int64_t rows,
+               int64_t inner) {
+    expand_impl</*IsKv=*/true, MicroExpandKv>(q, kvc, qkv, rows, inner);
+}
+
+void expand_q(sycl::queue& q, const bf16* qc, bf16* qkv, int64_t rows,
+              int64_t inner) {
+    expand_impl</*IsKv=*/false, MicroExpandQ>(q, qc, qkv, rows, inner);
+}
+
+int micro_flags() {
+    if (const char* e = std::getenv("P11_ATTN_MICRO")) {
+        const int v = std::atoi(e);
+        if (v > 0) return v & (kMicroGemmSkip | kMicroChunk16384);
+    }
+    return 0;
+}
+
+}  // namespace p11micro

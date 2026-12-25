@@ -1,0 +1,15 @@
+--- date (pre-run snapshot, taken before the first phase-21 GPU attempt)
+Wed Dec 23 18:47 UTC 2026
+--- uptime
+ 18:47:08 up 1 day,  2:06,  3 users,  load average: 0.40, 0.36, 0.31
+--- xpu-smi
+  GPU Utilization (%)          Tile 0: 0
+  Compute Engines Util (%)     Tile 0: 0
+  GPU Power (W)                Tile 0: avg: 58, min: 57, max: 59, current: 57
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228
+--- zombie
+0
+--- docker healthy count
+3
+--- dmesg Engine reset
+21

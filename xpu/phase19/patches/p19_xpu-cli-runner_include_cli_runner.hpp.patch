@@ -1,0 +1,27 @@
+--- a/xpu-cli-runner/include/cli_runner.hpp
++++ b/xpu-cli-runner/include/cli_runner.hpp
+@@ -173,7 +173,9 @@
+     static int run_cli_main(int argc, char** argv);
+ 
+ private:
+-    std::unique_ptr<xpu_pipeline::Pipeline> pipeline_;
++    // phase 19: shared ownership so a timeout worker can hold a reference to
++    // the pipeline independently of the runner object; init() fills it.
++    std::shared_ptr<xpu_pipeline::Pipeline> pipeline_;
+     CLIConfig cfg_;
+     bool initialized_ = false;
+     std::string stage_error_;
+@@ -187,6 +189,13 @@
+     // Run with optional timeout (std::thread + condition_variable).
+     bool run_with_timeout(CLIResult& result, std::string* err);
+ 
++    // phase 19: pipeline execution body (no timeout wrapper).  Runs against
++    // the shared, heap-owned pipeline pointer so a timed-out worker never
++    // touches the runner's stack or mutates *this after detach/join.
++    bool run_body(std::shared_ptr<xpu_pipeline::Pipeline> pl,
++                  const CLIConfig& cfg, bool* initialized_flag,
++                  CLIResult& result, std::string* err);
++
+     // Estimate VRAM usage from module plan_device_bytes() calls.
+     size_t estimate_vram_mib() const;
+ 

@@ -1,0 +1,19 @@
+--- a/xpu-cross-attn-grounding/tests/test_cross_attn_grounding.cpp
++++ b/xpu-cross-attn-grounding/tests/test_cross_attn_grounding.cpp
+@@ -211,11 +211,14 @@
+     if (!ok) return;
+ 
+     // Verify cached values match source (on host, pointers are host-accessible)
++    // phase 19: compare through the returned cached pointers (ck_dev / cv_dev);
++    // the local ck/cv vectors were never written (the old test read zeros).
+     bool k_match = true, v_match = true;
+     for (size_t i = 0; i < kv_nel; ++i) {
+-        if (ck[i] != k[i]) k_match = false;
+-        if (cv[i] != v[i]) v_match = false;
++        if (ck_dev[i] != k[i]) k_match = false;
++        if (cv_dev[i] != v[i]) v_match = false;
+     }
++    (void)ck; (void)cv;
+     check(k_match, "cached K matches source");
+     check(v_match, "cached V matches source");
+     check(ca.kv_cached(), "kv_cached() true after cache");

@@ -1,0 +1,688 @@
+diff -ruN modules/xpu-vae-perf-opt/include/vae_perf_opt.hpp fixed_xpu-vae-perf-opt/include/vae_perf_opt.hpp
+--- modules/xpu-vae-perf-opt/include/vae_perf_opt.hpp	2026-12-25 00:48:27.000000000 +0800
++++ fixed_xpu-vae-perf-opt/include/vae_perf_opt.hpp	2026-12-25 03:30:27.697453138 +0800
+@@ -27,6 +27,7 @@
+ 
+ #include <cstdint>
+ #include <cstddef>
++#include <cstring>
+ #include <string>
+ #include <vector>
+ 
+@@ -35,6 +36,36 @@
+ using namespace sycl;
+ 
+ // ---------------------------------------------------------------------------
++// bf16 type used across this module (matches the team convention in
++// xpu-sparse-attn / xpu-qwen3vl-encoder: a self-defined 2-byte wrapper, also
++// valid in DPC++ device passes; SYCL itself provides no __hip_bfloat16).
++// The delivered module used the NAME without any definition — every TU failed
++// to compile. Defined here once, with the size static_assert (P41 lesson).
++// ---------------------------------------------------------------------------
++#if !defined(__hip_bfloat16__) && !defined(__HIP_PLATFORM_AMD__) && \
++    !defined(__HIP_PLATFORM_NVIDIA__)
++struct __hip_bfloat16 {
++    uint16_t bits;
++    __hip_bfloat16() : bits(0) {}
++    explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) : bits(0) {  // RNE
++        uint32_t u; std::memcpy(&u, &v, sizeof(u));
++        if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++            bits = static_cast<uint16_t>((u >> 16) | 0x0040u);  // keep NaN
++        } else {
++            u += 0x7fffu + ((u >> 16) & 1u);
++            bits = static_cast<uint16_t>(u >> 16);
++        }
++    }
++    operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float f; std::memcpy(&f, &u, sizeof(f)); return f;
++    }
++};
++static_assert(sizeof(__hip_bfloat16) == 2, "__hip_bfloat16 must be 2 bytes");
++#endif
++
++// ---------------------------------------------------------------------------
+ // Precision mode
+ // ---------------------------------------------------------------------------
+ 
+diff -ruN modules/xpu-vae-perf-opt/src/vae_perf_opt.cpp fixed_xpu-vae-perf-opt/src/vae_perf_opt.cpp
+--- modules/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-25 00:53:37.000000000 +0800
++++ fixed_xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-25 04:11:46.629120932 +0800
+@@ -68,6 +68,34 @@
+         base += count;
+     }
+ }
++
++// Chunked nd_range launch for the fused ops: the delivered code computed
++// `global` from min(total, kMaxWorkItems) and submitted ONCE, so any op whose
++// output exceeded 98,304 elements (every real VAE decode shape) silently
++// computed only the first chunk and left the rest of the output stale.
++// This helper chunks like for_each_1d but keeps the nd_item body style.
++template <typename Fn>
++void launch_capped_1d(queue& q, int64_t total, Fn&& body, size_t local = 256) {
++    if (total <= 0) return;
++    int64_t base = 0;
++    while (base < total) {
++        const int64_t count = (total - base < static_cast<int64_t>(kMaxWorkItems))
++                                  ? (total - base)
++                                  : static_cast<int64_t>(kMaxWorkItems);
++        const size_t global =
++            static_cast<size_t>(((count + static_cast<int64_t>(local) - 1) /
++                                  static_cast<int64_t>(local)) *
++                                 static_cast<int64_t>(local));
++        const int64_t b = base;
++        q.submit([&](handler& cgh) {
++            cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
++                const int64_t gid = static_cast<int64_t>(it.get_global_linear_id()) + b;  // Phase 53: nd_item has no get_linear_id() (icpx error); SYCL 2020 name is get_global_linear_id()
++                if (gid < total) body(gid);
++            });
++        });
++        base += count;
++    }
++}
+ }  // namespace
+ 
+ // ------------------------------------------------------------------
+@@ -121,18 +149,8 @@
+     // This compiles only with DPC++ (icpx -fsycl). On host without DPC++,
+     // XPU_USE_XMX_KERNELS is not defined, so this block is skipped.
+     const int64_t total_out = static_cast<int64_t>(N) * Cout * out_T * out_H * out_W;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+ 
+             // Decompose output index: [n, oc, ot, oh, ow]
+             const int64_t ow_per_oh = out_W;
+@@ -176,7 +194,7 @@
+                 static_cast<size_t>(oc) * out_T * out_H * out_W +
+                 (static_cast<size_t>(ot) * out_H + oh) * out_W + ow;
+             output[oidx] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -216,18 +234,8 @@
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+     const int64_t total_out = static_cast<int64_t>(N) * Cout * out_L;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+ 
+             const int64_t ow_per_oc = out_L;
+             const int64_t oc_per_n = Cout * out_L;
+@@ -255,7 +263,7 @@
+                 static_cast<size_t>(n) * Cout * out_L +
+                 static_cast<size_t>(oc) * out_L + ol;
+             output[oidx] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -298,18 +306,8 @@
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+     const int64_t total_out = static_cast<int64_t>(N) * Cout * out_L;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+ 
+             const int64_t ow_per_oc = out_L;
+             const int64_t oc_per_n = Cout * out_L;
+@@ -348,7 +346,7 @@
+                 static_cast<size_t>(n) * Cout * out_L +
+                 static_cast<size_t>(oc) * out_L + ol;
+             output[oidx] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -382,18 +380,8 @@
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+     const int64_t total_out = static_cast<int64_t>(M) * N;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+ 
+             const int64_t m = gid / N;
+             const int64_t n = gid - m * N;
+@@ -408,7 +396,7 @@
+                        bf16_to_f32(weight[widx].bits);
+             }
+             output[gid] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -446,18 +434,9 @@
+ #ifndef __SYCL_DEVICE_ONLY__
+     // One work-item per (query, head) pair; each computes all D dims.
+     const int64_t total_out = static_cast<int64_t>(Sq) * H;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
++
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+ 
+             const int64_t sq = gid / H;
+             const int64_t h = gid - sq * H;
+@@ -490,7 +469,7 @@
+                          bf16_to_f32(K[((sk * H + h) * D + dd)].bits);
+                 }
+                 s *= (1.0f / std::sqrtf(static_cast<float>(D)));
+-                float p = expf(s - m_i);
++                float p = std::exp(s - m_i);
+                 l_i += p;
+                 for (int32_t dd = 0; dd < D; ++dd) {
+                     acc[dd] += p *
+@@ -504,7 +483,7 @@
+                     static_cast<size_t>(h) * D + static_cast<size_t>(dd)] =
+                     __hip_bfloat16(f32_to_bf16_rne(acc[dd] * inv_l));
+             }
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -549,27 +528,19 @@
+     }
+ 
+     // ---- Kernel 1: intermediate = silu(x@w1+b1) * (x@w2+b2) ----
+-    // One work-item per (seq, ffn_inner)
++    // One work-item per (seq, ffn_inner). (FIX: `bias` was an undeclared
++    // identifier here — b1/b2/b3 are the actual parameters.)
+     const int64_t total_inter = static_cast<int64_t>(seq) * ffn_inner;
+-    const int64_t total_wi1 = (total_inter <= static_cast<int64_t>(kMaxWorkItems))
+-                                  ? total_inter
+-                                  : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global1 = ((total_wi1 + static_cast<int64_t>(local) - 1) /
+-                            static_cast<int64_t>(local)) *
+-                           static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global1, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_inter) return;
++
++    launch_capped_1d(q, total_inter, [=](int64_t gid) {
++        {
+ 
+             const int64_t s = gid / ffn_inner;
+             const int32_t f = gid - s * ffn_inner;
+ 
+             // gate_val = dot(x[s,:], w1[:,f]) + b1[f]
+-            float g = bias ? bf16_to_f32(b1[f].bits) : 0.0f;
+-            float u = bf16_to_f32(b2[f].bits);
++            float g = b1 ? bf16_to_f32(b1[f].bits) : 0.0f;
++            float u = b2 ? bf16_to_f32(b2[f].bits) : 0.0f;
+             for (int32_t dd = 0; dd < dim; ++dd) {
+                 const size_t xidx =
+                     static_cast<size_t>(s) * dim + static_cast<size_t>(dd);
+@@ -581,29 +552,20 @@
+                 u += bf16_to_f32(x[xidx].bits) * bf16_to_f32(w2[w2idx].bits);
+             }
+             // silu(g) = g * sigmoid(g)
+-            float sg = 1.0f / (1.0f + expf(-g));
++            float sg = 1.0f / (1.0f + std::exp(-g));
+             float gate_act = g * sg;
+             intermediate[gid] = __hip_bfloat16(f32_to_bf16_rne(gate_act * u));
+-        });
++        }
+     });
+ 
+     // ---- Kernel 2: out = intermediate @ w3 + b3 ----
+     // One work-item per (seq, dim)
+     const int64_t total_out = static_cast<int64_t>(seq) * dim;
+-    const int64_t total_wi2 = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                  ? total_out
+-                                  : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t global2 = ((total_wi2 + static_cast<int64_t>(local) - 1) /
+-                            static_cast<int64_t>(local)) *
+-                           static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global2, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
+ 
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+             const int64_t s = gid / dim;
+-            const int32_t d = gid - s * dim;
++            const int32_t d = static_cast<int32_t>(gid - s * dim);
+ 
+             float acc = b3 ? bf16_to_f32(b3[d].bits) : 0.0f;
+             for (int32_t f = 0; f < ffn_inner; ++f) {
+@@ -615,9 +577,12 @@
+                        bf16_to_f32(w3[widx].bits);
+             }
+             out[gid] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+ 
++    // FIX: drain before free (was: free immediately after async submits —
++    // the kernels may still be reading/writing `intermediate`).
++    q.wait();
+     sycl::free(intermediate, q);
+     return true;
+ #else
+@@ -693,7 +658,7 @@
+         codes[static_cast<size_t>(b) * num_quantizers * Ta +
+               static_cast<size_t>(qq) * Ta + t] = best_k;
+ 
+-        float* qout = quant_out +
++        __hip_bfloat16* qout = quant_out +   // Phase 53: quant_out is __hip_bfloat16* (was float* -> cannot convert)
+             static_cast<size_t>(b) * latent_dim * Ta +
+             static_cast<size_t>(qq) * codebook_dim * Ta;
+         const __hip_bfloat16* cbk = cb + static_cast<size_t>(best_k) * codebook_dim;
+@@ -722,21 +687,11 @@
+         return fail(err, "qkv_linear_bf16: XMX linear disabled or FP32 mode");
+     }
+     const int64_t total_out = seq * 3 * dim;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+ 
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
+-
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+             const int64_t s = gid / (3 * dim);
+             const int64_t rem = gid - s * 3 * dim;
+             const int32_t qkv_part = static_cast<int32_t>(rem / dim);
+@@ -750,7 +705,7 @@
+                 acc += bf16_to_f32(x[iidx].bits) * bf16_to_f32(w_qkv[widx].bits);
+             }
+             qkv_out[gid] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -791,39 +746,32 @@
+     }
+ 
+     const int64_t total_attn = seq * heads;
+-    const int64_t total_wi = (total_attn <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_attn
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+ 
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_attn) return;
++    launch_capped_1d(q, total_attn, [=](int64_t gid) {
++        {
+ 
+             const int64_t s = gid / heads;
+             const int32_t h = static_cast<int32_t>(gid - s * heads);
+ 
+             const __hip_bfloat16* q_ptr = qkv + static_cast<size_t>(s) * 3 * dim +
+                                           static_cast<size_t>(h) * hdim;
+-            const __hip_bfloat16* k_ptr = qkv + static_cast<size_t>(s) * 3 * dim +
+-                                          static_cast<size_t>(dim) +
+-                                          static_cast<size_t>(h) * hdim;
+-            const __hip_bfloat16* v_ptr = qkv + static_cast<size_t>(s) * 3 * dim +
+-                                          static_cast<size_t>(2 * dim) +
+-                                          static_cast<size_t>(h) * hdim;
++            // FIX: K/V must be indexed per KEY/VALUE ROW t (base at row-0
++            // offset dim / 2*dim, row stride 3*dim). The delivered code
++            // anchored the base at row s and stepped by dim, reading K/V
++            // from wrong rows for every t > 0.
++            const __hip_bfloat16* k_base = qkv + static_cast<size_t>(dim) +
++                                           static_cast<size_t>(h) * hdim;
++            const __hip_bfloat16* v_base = qkv + static_cast<size_t>(2 * dim) +
++                                           static_cast<size_t>(h) * hdim;
+ 
+             float m_i = -1e30f;
+             for (int64_t t = 0; t < seq; ++t) {
+                 float s2 = 0.0f;
+                 for (int32_t d = 0; d < hdim; ++d) {
+                     s2 += bf16_to_f32(q_ptr[d].bits) *
+-                         bf16_to_f32(k_ptr[static_cast<size_t>(t) * dim + d].bits);
++                         bf16_to_f32(k_base[static_cast<size_t>(t) * 3 * dim + d].bits);
+                 }
+                 s2 *= scale;
+                 m_i = (std::max)(m_i, s2);
+@@ -836,13 +784,13 @@
+                 float s2 = 0.0f;
+                 for (int32_t d = 0; d < hdim; ++d) {
+                     s2 += bf16_to_f32(q_ptr[d].bits) *
+-                         bf16_to_f32(k_ptr[static_cast<size_t>(t) * dim + d].bits);
++                         bf16_to_f32(k_base[static_cast<size_t>(t) * 3 * dim + d].bits);
+                 }
+                 s2 *= scale;
+-                float p = std::expf(s2 - m_i);
++                float p = std::exp(s2 - m_i);
+                 l_i += p;
+                 for (int32_t d = 0; d < hdim; ++d) {
+-                    acc[d] += p * bf16_to_f32(v_ptr[static_cast<size_t>(t) * dim + d].bits);
++                    acc[d] += p * bf16_to_f32(v_base[static_cast<size_t>(t) * 3 * dim + d].bits);
+                 }
+             }
+             float inv_l = (l_i > 0.0f) ? (1.0f / l_i) : 0.0f;
+@@ -851,7 +799,7 @@
+                          static_cast<size_t>(h) * hdim + d] =
+                     __hip_bfloat16(f32_to_bf16_rne(acc[d] * inv_l));
+             }
+-        });
++        }
+     });
+ #else
+     return fail(err, "attention_outproj_bf16: not for device-side call");
+@@ -861,20 +809,11 @@
+ #endif  // XPU_USE_XMX_KERNELS
+ 
+     const int64_t total_out = seq * dim;
+-    const int64_t total_wi2 = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                  ? total_out
+-                                  : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t global2 = ((total_wi2 + static_cast<int64_t>(local) - 1) /
+-                            static_cast<int64_t>(local)) *
+-                           static_cast<size_t>(local);
+ 
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global2, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
+-
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+             const int64_t s = gid / dim;
+             const int32_t d = static_cast<int32_t>(gid - s * dim);
+ 
+@@ -885,7 +824,7 @@
+                 acc += bf16_to_f32(attn_tmp[iidx].bits) * bf16_to_f32(o_w[widx].bits);
+             }
+             attn_out[gid] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+ #else
+     return fail(err, "attention_outproj_bf16: not for device-side call (pass 2)");
+@@ -894,6 +833,9 @@
+     return fail(err, "attention_outproj_bf16: XMX kernels not compiled (no -DXPU_USE_XMX_KERNELS)");
+ #endif  // XPU_USE_XMX_KERNELS
+ 
++    // FIX: drain the queue before freeing the temporary (the delivered code
++    // freed attn_tmp right after an async submit — use-after-free).
++    q.wait();
+     sycl::free(attn_tmp, q);
+     return true;
+ }
+@@ -928,18 +870,12 @@
+ 
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
++    // FIX: `local` was undeclared in this scope (compile error under
++    // XPU_USE_XMX_KERNELS); launches now go through the chunked helper.
+     const int64_t total_inter = seq * ffn_inner;
+-    const int64_t total_wi1 = (total_inter <= static_cast<int64_t>(kMaxWorkItems))
+-                                  ? total_inter
+-                                  : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t global1 = ((total_wi1 + static_cast<int64_t>(local) - 1) /
+-                            static_cast<int64_t>(local)) *
+-                           static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global1, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_inter) return;
++
++    launch_capped_1d(q, total_inter, [=](int64_t gid) {
++        {
+             const int64_t s = gid / ffn_inner;
+             const int32_t f = static_cast<int32_t>(gid - s * ffn_inner);
+ 
+@@ -952,23 +888,15 @@
+                 g += bf16_to_f32(x[xidx].bits) * bf16_to_f32(w1[w1idx].bits);
+                 u += bf16_to_f32(x[xidx].bits) * bf16_to_f32(w2[w2idx].bits);
+             }
+-            float sg = 1.0f / (1.0f + std::expf(-g));
++            float sg = 1.0f / (1.0f + std::exp(-g));
+             gate_up[gid] = __hip_bfloat16(f32_to_bf16_rne((g * sg) * u));
+-        });
++        }
+     });
+ 
+     const int64_t total_out = seq * dim;
+-    const int64_t total_wi2 = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                  ? total_out
+-                                  : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t global2 = ((total_wi2 + static_cast<int64_t>(local) - 1) /
+-                            static_cast<int64_t>(local)) *
+-                           static_cast<size_t>(local);
+-
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global2, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
++
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+             const int64_t s = gid / dim;
+             const int32_t d = static_cast<int32_t>(gid - s * dim);
+ 
+@@ -980,7 +908,7 @@
+             }
+             const float r = residual ? bf16_to_f32(residual[gid].bits) : 0.0f;
+             out[gid] = __hip_bfloat16(f32_to_bf16_rne(acc + r));
+-        });
++        }
+     });
+ #else
+     return fail(err, "ffn_swiglu_fused_bf16: not for device-side call");
+@@ -989,6 +917,8 @@
+     return fail(err, "ffn_swiglu_fused_bf16: XMX kernels not compiled (no -DXPU_USE_XMX_KERNELS)");
+ #endif  // XPU_USE_XMX_KERNELS
+ 
++    // FIX: drain before free (was: free immediately after async submits).
++    q.wait();
+     sycl::free(gate_up, q);
+     return true;
+ }
+@@ -1014,21 +944,11 @@
+     }
+ 
+     const int64_t total_out = rows * out_f;
+-    const int64_t total_wi = (total_out <= static_cast<int64_t>(kMaxWorkItems))
+-                                 ? total_out
+-                                 : static_cast<int64_t>(kMaxWorkItems);
+-    const size_t local = 256;
+-    const size_t global = ((total_wi + static_cast<int64_t>(local) - 1) /
+-                           static_cast<int64_t>(local)) *
+-                          static_cast<size_t>(local);
+ 
+ #ifdef XPU_USE_XMX_KERNELS
+ #ifndef __SYCL_DEVICE_ONLY__
+-    q.submit([&](handler& cgh) {
+-        cgh.parallel_for(nd_range<1>(global, local), [=](nd_item<1> it) {
+-            const int64_t gid = static_cast<int64_t>(it.get_linear_id());
+-            if (gid >= total_out) return;
+-
++    launch_capped_1d(q, total_out, [=](int64_t gid) {
++        {
+             const int64_t r = gid / out_f;
+             const int32_t o = static_cast<int32_t>(gid - r * out_f);
+ 
+@@ -1039,7 +959,7 @@
+                 acc += x[static_cast<size_t>(r) * in_f + i] * w;
+             }
+             output[gid] = __hip_bfloat16(f32_to_bf16_rne(acc));
+-        });
++        }
+     });
+     return true;
+ #else
+@@ -1305,7 +1225,7 @@
+                                        static_cast<size_t>(h) * D + d].bits);
+                 }
+                 s *= attn_scale;
+-                float p = std::expf(s - m_i);
++                float p = std::exp(s - m_i);
+                 l += p;
+                 for (int32_t d = 0; d < D; ++d) {
+                     acc[d] += p * bf16_to_f32(
+@@ -1451,7 +1371,7 @@
+                          k_f32[static_cast<size_t>(j) * dim + h * hdim + d];
+                 }
+                 s *= scale;
+-                float p = std::expf(s - m_i);
++                float p = std::exp(s - m_i);
+                 l += p;
+                 for (int32_t dd = 0; dd < hdim; ++dd) {
+                     acc[dd] += p * v_f32[static_cast<size_t>(j) * dim + h * hdim + dd];
+@@ -1495,7 +1415,7 @@
+                 g += xv * bf16_to_f32(w1[static_cast<size_t>(d) * ffn_inner + f].bits);
+                 u += xv * bf16_to_f32(w2[static_cast<size_t>(d) * ffn_inner + f].bits);
+             }
+-            float sg = 1.0f / (1.0f + std::expf(-g));
++            float sg = 1.0f / (1.0f + std::exp(-g));
+             gate[static_cast<size_t>(s) * ffn_inner + f] = g * sg;
+             up[static_cast<size_t>(s) * ffn_inner + f] = u;
+         }
+diff -ruN modules/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp fixed_xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp
+--- modules/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp	2026-12-25 00:57:14.000000000 +0800
++++ fixed_xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp	2026-12-25 04:06:30.176145803 +0800
+@@ -128,13 +128,13 @@
+     check(test_bf16_to_f32(b3) == -1.0f, "bf16 0xBF80 -> -1.0f");
+ 
+     // relL2 of identical buffers = 0
+-    __hip_bfloat16 buf[4] = {__hip_bfloat16(0x3F80u), __hip_bfloat16(0x4000u),
+-                             __hip_bfloat16(0x0000u), __hip_bfloat16(0xBF80u)};
++    __hip_bfloat16 buf[4] = {__hip_bfloat16(static_cast<uint16_t>(0x3F80u)), __hip_bfloat16(static_cast<uint16_t>(0x4000u)),
++                             __hip_bfloat16(static_cast<uint16_t>(0x0000u)), __hip_bfloat16(static_cast<uint16_t>(0xBF80u))};
+     check(rel_l2_bf16(buf, buf, 4) == 0.0f, "relL2 identical = 0");
+ 
+     // relL2 of different buffers > 0
+-    __hip_bfloat16 buf2[4] = {__hip_bfloat16(0x3F80u), __hip_bfloat16(0x4001u),
+-                              __hip_bfloat16(0x0000u), __hip_bfloat16(0xBF80u)};
++    __hip_bfloat16 buf2[4] = {__hip_bfloat16(static_cast<uint16_t>(0x3F80u)), __hip_bfloat16(static_cast<uint16_t>(0x4001u)),
++                              __hip_bfloat16(static_cast<uint16_t>(0x0000u)), __hip_bfloat16(static_cast<uint16_t>(0xBF80u))};
+     check(rel_l2_bf16(buf, buf2, 4) > 0.0f, "relL2 different > 0");
+ 
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -237,8 +237,11 @@
+     // conv3d should fail (fallback to caller)
+     __hip_bfloat16 dummy[1];
+     int32_t oT = 0, oH = 0, oW = 0;
+-    bool ok = opt.conv3d_bf16(*reinterpret_cast<sycl::queue*>(nullptr),
++    sycl::queue q_dummy;  // Phase 53: was *reinterpret_cast<sycl::queue*>(nullptr) (UB binding)
++    __hip_bfloat16 dummy_out[1];
++    bool ok = opt.conv3d_bf16(q_dummy,
+                               dummy, 1, 1, 1, 1, 1, dummy, 1, 1, 1, 1, dummy,
++                              dummy_out,   // Phase 53: the delivered call was missing the `output` arg (passed oT as output)
+                               oT, oH, oW, &err);
+     check(!ok && !err.empty(), "conv3d disabled on host stub");
+     (void)ok;
+@@ -247,19 +250,9 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
+-int main() {
+-    test_config();
+-    test_workspace_bytes();
+-    test_bf16_conversion();
+-    test_ref_conv3d();
+-    test_ref_conv1d();
+-    test_ref_rvq();
+-    test_fast_path_disabled();
+-
+-    std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
+-    return failed > 0 ? 1 : 0;
+-}
+-
++// Phase 53: the delivered test file had TWO int main() definitions (line ~250
++// and ~435); tests 8-12 after the first main were dead code. The first main
++// is removed (the second, complete one stays).
+ // ---------------------------------------------------------------------------
+ // 8. Reference fused QKV linear correctness (tiny)
+ // ---------------------------------------------------------------------------
+@@ -317,7 +310,7 @@
+     section("ref_attention_outproj_separate (fused attn+outproj parity oracle)");
+     const int64_t seq = 2;
+     const int32_t dim = 4, heads = 2, hdim = 2;
+-    const float scale = 1.0f / std::sqrtf(static_cast<float>(hdim));
++    const float scale = 1.0f / std::sqrt(static_cast<float>(hdim));
+     __hip_bfloat16 qkv[24];   // [seq, 3*dim] = [2, 12]
+     __hip_bfloat16 ow[16], ob[4];
+     __hip_bfloat16 out[8];    // [seq, dim] = [2, 4]

@@ -1,0 +1,12 @@
+[gold] owner temporal_shape(8) = frames 22, latent_t 7, audio_t 37; using CLI-shaped latent_t 5 audio_t 5
+[gold] TE context (7, 5120) tokens=[64, 8251, 11699, 389, 264, 22360, 10496]
+[gold] init rms v=0.144907 a=0.137361
+[gold] DiT loaded 0.1s
+[gold] shift=12.0 audio_shift=3.0 audio_scale=1.0
+[gold] sampler=euler sigmas=[1.0, 0.0]
+  0%|          | 0/1 [00:00<?, ?it/s][gold] predict_noise x type=<class 'torch.Tensor'> shape=(1, 1, 2240) out type=<class 'torch.Tensor'>
+100%|██████████| 1/1 [00:02<00:00,  2.07s/it]100%|██████████| 1/1 [00:02<00:00,  2.07s/it]
+[gold] sample 4.6s
+[gold] final latent rms v=1.302342 a=0.164747
+[gold] video decode 3.3s shape (1, 17, 64, 64, 3)
+[gold] audio decode 1.5s shape (1, 4000, 2)

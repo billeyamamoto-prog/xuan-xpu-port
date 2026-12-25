@@ -1,0 +1,30 @@
+=== bf16 RNE ===
+  PASS bf16_rne(0.5)==0.5 exact
+  PASS bf16_rne(1.5)==1.5 exact
+  PASS bf16_rne(2.5)==2.5 exact
+  PASS bf16_rne(3.5)==3.5 exact
+  PASS bf16_rne tie -> even (1.0)
+  PASS bf16_rne tie -> even (1.015625)
+  (passed=6 failed=0)
+=== conv3d bf16 ===
+  PASS conv3d_bf16 runs
+  conv3d relL2 = 0.000000
+  PASS conv3d relL2 < 1e-3
+  (passed=8 failed=0)
+=== conv1d bf16 ===
+  PASS conv1d_bf16 runs
+  conv1d relL2 = 0.000000
+  PASS conv1d relL2 < 1e-3
+  (passed=10 failed=0)
+=== gemm_int8_bf16_out (int8 act x int8 weight) ===
+  PASS gemm_int8_bf16_out runs
+  gemm_int8_bf16_out relL2 = 0.000000
+  PASS gemm_int8_bf16_out relL2 < 1e-3
+  (passed=12 failed=0)
+=== snake bf16 ===
+  PASS snake_bf16 runs
+  snake relL2 = 0.000000
+  PASS snake relL2 < 1e-3
+  (passed=14 failed=0)
+
+=== Results: passed=14 failed=0 ===

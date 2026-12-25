@@ -1,0 +1,7 @@
+# Phase 74: P10_DUMP_QKVROPE tiny-S (S=128, layer 0) old vs micro=1 — column-wise bit compare
+# dump files: /tmp/xuan-xpu-p74/dump_old/qkvrope.bf16, dump_micro/qkvrope.bf16 (128 x 3*7168 u16)
+Q cols [0,7168):    {'bit_identical': True,  'n_diff': 0,      'n': 917504}
+K cols [7168,14336): {'bit_identical': False, 'n_diff': 915934, 'n': 917504}   # by design: dead bytes (Q-pass re-ropes K,V cols after writing only Q cols; never consumed; next KV-pass rewrites)
+V cols [14336,21504): {'bit_identical': True, 'n_diff': 0, 'n': 917504}
+all: {'bit_identical': False, 'n_diff': 915934, 'n': 2752512}
+# final latents (full 50-layer forward, S=128): old vs micro=1 and vs micro=3 both bit-identical (relL2 0.0, max_abs 0.0, finite)

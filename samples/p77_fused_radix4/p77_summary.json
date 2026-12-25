@@ -1,0 +1,93 @@
+{
+ "phase": 77,
+ "task": "item 262: radix-4 ConvRot reconcile (bot-2) into p76 fused module + tiny-shape parity gate + (if pass) 1-step fused-on A/B",
+ "tree": "/tmp/xuan-xpu-p77 (cp -a /tmp/xuan-xpu-p76; p76/p75 untouched; kept)",
+ "reconcile": {
+  "bot2_module_src_md5": "bc5e52efd65638fcc4651cd84ccff639",
+  "bot2_lineage": "pre-p76 (based on p73 orig; no P68/P69/P71/P68_OPT_FAST/P69_SLM_CAP/WG-parallel/warmup) -> NOT copied wholesale; only the radix-4 + quant-contract edits ported",
+  "p76_module_before_md5": "ee7b38f19b270a723b9b7418ec062bf2",
+  "p77_module_radix4_only_md5": "f12af31a06197463d091b22ec4b03446",
+  "p77_module_rope_intermediate_built_md5": "6bbb284b32d54f156cd26f3ae0dbee59",
+  "p77_module_rope_bf16out_pending_md5": "cbe5c6a2511f9f32211b2219031c7a04",
+  "p77_long_dit_md5": "34ba5c93320f36aca67273326d1479c4 (unchanged = p76)",
+  "p77_hpp_md5": "e50d9d3d9b5d97cb3b5848506920c46f (unchanged)",
+  "changes": [
+   "host hadamard_convrot_f32 -> radix4_convrot_f32 (H4^d stride 1/4/16/64, 1/sqrt(G))",
+   "7 device lane-0 ConvRot loops -> radix-4 H4^d form",
+   "p71_butterfly_wg (P71_OPT_PAR WG-parallel ConvRot) -> radix-4 H4^d WITH inner m loop (exact = ESIMD radix4_stage)",
+   "quant contract: sc = row_max/127; if (sc < 1e-30f) sc = 1e-30f (6 device + host rowwise_quant_i8) [was (row_max>0)? row_max/127 : 1.0f]"
+  ],
+  "cpu_parity_check": {
+   "wg_parallel_radix4_vs_esimd_radix4_stage_relL2": 0.0,
+   "bot2_scalar_radix4_vs_esimd_radix4_stage_relL2": 0.9810013,
+   "old_radix2_vs_esimd_radix4_stage_relL2": 1.40491,
+   "note": "bot-2 scalar loop lacks the inner m loop over stride elements -> NOT equivalent to ESIMD for stride>=4; p71 WG-parallel rewritten helper IS exact (0.0). Gate env has P71_OPT_PAR=1 -> WG-parallel path used -> ConvRot correct."
+  }
+ },
+ "build": {
+  "script": "p77_build_p10.sh",
+  "rc": 0, "errors": 0, "warnings": 4,
+  "warnings_detail": "p75-original 2 kinds x2: 'main' macro redefined (p6_dit.cpp:47), tautological compare (p10_long_dit.cpp:675)",
+  "lib_md5": "e2da218ac4cc28aa812efa6e6449b69a",
+  "lib_bytes": 2083592,
+  "lib_md5_radix4_only": "93573300f2820765cd50e451854c55f8",
+  "lib_md5_p76": "dfe4d06527d7c4dd7c7fe2945756b742",
+  "lib_md5_p75": "150c75a4328a8e4c0dbdde18f93ca816",
+  "dbg_lib_md5": "dec6a9945063f02f865ad2e70827f9db (radix-4 reconcile + P77_DIAG stderr stats only)"
+ },
+ "tiny_parity_gate_runs": [
+  {
+   "tag": "p77_radix4_gate",
+   "lib_md5": "93573300f2820765cd50e451854c55f8",
+   "env": {"P11_ATTN_MICRO": 0, "P10_USE_FUSED_KV": 1, "P10_USE_FUSED_MLP": 1, "P10_FUSED_PARITY_GATE": 1,
+           "P68_OPT_FAST": 1, "P68_OPT_TILE": 1, "P71_OPT_PAR": 1, "P68_OPT_WARMUP": 1,
+           "P69_KV_SLM_CAP": 65536, "P69_MLP_SLM_CAP": 131072},
+   "rc": 0, "wall_s": 10.802, "gate": "PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)",
+   "parity_gate": "FAIL",
+   "kv": {"k_relL2": 3.242595e-03, "k_maxabs": 0.046875, "k_mismatch": 530614,
+          "v_relL2": 2.069456e-04, "v_maxabs": 0.00390625, "v_mismatch": 4394,
+          "n": 917504, "nonfinite": 0, "pad_mismatch": 0},
+   "kv_cosine": {"k": 0.999994746, "v": 0.999999979},
+   "mlp": {"delta_relL2": 6.133860e-03, "delta_maxabs": 4.0, "mismatch": 553832,
+           "n": 688128, "nonfinite": 0, "cosine": 0.999981190},
+   "fail_closed": true,
+   "monitor": {"vram_peak_mib": 20783, "host_avail_min_mib": 28795, "power_peak_w": 91,
+               "temp_core_peak_c": 46, "temp_mem_peak_c": 46, "util_peak_pct": 60},
+   "vs_p76": {"k_relL2": "1.396299 -> 3.242595e-03", "v_relL2": "1.307753 -> 2.069456e-04",
+              "delta_relL2": "1.562035 -> 6.133860e-03"}
+  },
+  {
+   "tag": "p77_radix4_rope_gate",
+   "lib_md5": "e2da218ac4cc28aa812efa6e6449b69a",
+   "note": "coordinator (B) allowed ONE extra tiny gate run after the fused rope bf16-intermediate arithmetic change",
+   "rc": 0, "wall_s": 10.847, "gate": "PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)",
+   "parity_gate": "FAIL (numbers IDENTICAL to p77_radix4_gate: k 3.242595e-03, v 2.069456e-04, delta 6.133860e-03; same mismatch counts/maxabs) -> the rope intermediate-arithmetic edit had no measured effect on the gate",
+   "monitor": {"vram_peak_mib": 21034, "host_avail_min_mib": 28675, "power_peak_w": 143,
+               "temp_core_peak_c": 47, "temp_mem_peak_c": 46, "util_peak_pct": 67}
+  }
+ ],
+ "tiny_parity_gate_total_extra_runs": 2,
+ "one_step_fused_on": "NOT DONE (tiny parity gate still FAIL -> stop per rules, no 1-step, no retry, no 8-step, no R=8192)",
+ "pending_unverified": {
+  "patch": "xpu/phase77/patches/p77_dit_perf_opt_rope_bf16out_pending.patch (also bf16-round the fused rope output before the f16 store, matching dense's bf16 qkv->gather->f16 extra rounding; CPU sim relL2 ~1.68e-3)",
+  "status": "prepared, NOT built, NOT run (beyond the one allowed extra GPU run)"
+ },
+ "health_after": {"resets": 0, "oops": 0, "oom": 0, "zombies": 0, "healthy": 3,
+                  "gpu_idle_mib": 228, "host_avail_mib": 29157, "uptime": "9:21",
+                  "leftover_p11_python": 0, "xpu_smi_ps_nodata": 1},
+ "accidents": "0 (rc=0 all runs; no segfault/timeout/reset 0->1/Oops/OOM/SSH hang; no retry; single process/queue/handle; 2 GPU runs total: 2 tiny gates)",
+ "limits": [
+  "fused KV/MLP toggles remain default off; fused-on still NOT validated (gate FAIL)",
+  "fused KV must not be combined with P11_ATTN_MICRO bit1 (fail-closed disable in p10)",
+  "parity gate tolerance 3e-3 (p73 harness style): k 3.24e-3 and MLP delta 6.13e-3 remain slightly above",
+  "remaining diff: k/MLP-delta are ~3-6e-3 (cos 0.99998-0.999995); v (ConvRot-only chain) 2.07e-4 proves radix-4 ConvRot is correct; suspected fused rope/norm arithmetic vs dense p13d bf16-intermediate/bf16-output rounding; the intermediate-arithmetic edit produced identical numbers (unexplained statically, needs device-IR inspection)",
+  "bot-2 scalar radix-4 (host ref + lane-0 serial sites) is not equivalent to ESIMD radix4_stage (missing inner m loop); only the WG-parallel (P71_OPT_PAR=1) path is exact today"
+ ],
+ "next": [
+  "verify built device code (device-IR / dump) that the rope bf16 edits were compiled into the executed path (identical gate numbers after the rope edit is unexplained)",
+  "apply & verify the pending rope bf16-output rounding patch (cbe5c6a2) -> re-run tiny gate (new tag)",
+  "fix the bot-2 scalar radix-4 loop (inner m loop) for host ref + 7 lane-0 device sites (P71_OPT_PAR=0 path) and re-verify CPU parity",
+  "if gate PASS: one 1-step fused-on res_multistep cell (1344x768/124f/S=37740/seed4242/P10_VSCALE=2^-12, P11_ATTN_MICRO=0) vs p74 old_step1 anchor (sha256 be08db94...), VRAM<28GiB, monitor/gate",
+  "Phase 78: 8-step fused A/B vs old (26,069.7 ms/step) / micro3 (25,068.9 ms/step) / omni, R=8192 end-to-end, closed sidecar, p50c/d/e, av-vd/vae, B18/B19, phase51 patch"
+ ]
+}

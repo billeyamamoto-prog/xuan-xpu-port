@@ -1,0 +1,220 @@
+# config/modules.yaml — per-module build/test metadata for the xuan-XPU unified
+# validation harness. Public info only; all paths configurable via flags/env.
+#
+# status keys used by harness_core.py:
+#   build: host | sycl | python | none
+#   test: host | sycl | python | orchestration | none
+#   needs_weights: bool — public model weights path required for parity test
+#   needs_gold: bool — ComfyUI/torch gold output required for parity test
+#   needs_b70: bool — SYCL device test requires Arc B70
+#   needs_ffmpeg: bool — mux test needs system ffmpeg binary
+#   timeout_build_s / timeout_test_s: per-step timeout seconds
+#   relL2_budget / max_abs_diff_budget: parity thresholds (module defaults)
+#   skip_if: list of conditions: no_compiler | no_sycl | no_b70 | no_weights |
+#            no_gold | no_ffmpeg | no_build_files
+
+modules:
+  - name: xpu-video-vae-encode
+    item: 17
+    description: "video VAE encoder → XPU (item 17)"
+    build: [host, sycl]
+    test: [host, sycl]
+    needs_weights: true
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler, no_sycl, no_b70, no_weights, no_gold]
+
+  - name: xpu-av-vd
+    item: 27
+    description: "audio VAE encode/decode + video VAE decoder → XPU (item 27)"
+    build: [host, sycl]
+    test: [host, sycl]
+    needs_weights: true
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler, no_sycl, no_b70, no_weights, no_gold]
+
+  - name: xpu-qwen3vl-encoder
+    item: 23
+    description: "Qwen3-VL text encoder → XPU (item 23)"
+    build: [host, sycl]
+    test: [host, sycl]
+    needs_weights: true
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler, no_sycl, no_b70, no_weights, no_gold]
+
+  - name: xpu-bf16-attn
+    item: 26
+    description: "Ref2VA bf16 attention → XPU (item 26)"
+    build: [sycl]
+    test: [sycl]
+    needs_weights: false
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_sycl, no_b70, no_gold]
+
+  - name: xpu-addguide-multiref
+    item: 25
+    description: "AddGuide / denoise mask / multi-ref input (item 25)"
+    build: [host, python]
+    test: [host, python]
+    needs_weights: false
+    needs_gold: true
+    needs_b70: false
+    timeout_build_s: 120
+    timeout_test_s: 120
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_gold]
+
+  - name: xpu-longctx
+    item: 30
+    description: "S>=149k long context / two-pass acceleration (item 30)"
+    build: [host, sycl]
+    test: [host, sycl]
+    needs_weights: false
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler, no_sycl, no_b70, no_gold]
+
+  - name: xpu-fusion
+    item: 31
+    description: "fusion kernels / performance optimization (item 31)"
+    build: [sycl]
+    test: [sycl]
+    needs_weights: false
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_sycl, no_b70, no_gold]
+
+  - name: xpu-pipeline
+    item: 33
+    description: "standalone pipeline integration design + skeleton (item 33)"
+    build: [host]
+    test: [host, orchestration]
+    needs_weights: false
+    needs_gold: false
+    needs_b70: false
+    timeout_build_s: 120
+    timeout_test_s: 120
+    skip_if: [no_compiler]
+
+  - name: xpu-missing-modules
+    item: 35
+    description: "tokenizer / sampler / mux / weight conversion (item 35)"
+    build: [host, python]
+    test: [host, python]
+    needs_weights: false
+    needs_gold: false
+    needs_b70: false
+    needs_ffmpeg: true
+    timeout_build_s: 120
+    timeout_test_s: 120
+    skip_if: [no_compiler, no_ffmpeg]
+
+  - name: xpu-lora-upscale
+    item: 37
+    description: "LoRA / Turbo 4-step + Stage C latent upscale (item 37)"
+    build: [host, sycl]
+    test: [host, sycl]
+    needs_weights: true
+    needs_gold: true
+    needs_b70: true
+    timeout_build_s: 300
+    timeout_test_s: 600
+    relL2_budget: 3.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler, no_sycl, no_b70, no_weights, no_gold]
+
+  - name: xpu-conditioning
+    item: 40
+    description: "exact-bf16 conditioning + GEMM rounding strategy (item 40)"
+    build: [host]
+    test: [host]
+    needs_weights: false
+    needs_gold: false
+    needs_b70: false
+    timeout_build_s: 120
+    timeout_test_s: 120
+    relL2_budget: 1.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler]
+
+  - name: xpu-preprocess
+    item: 42
+    description: "ref image/video/audio preprocess + prompt tag/vision packaging (item 42)"
+    build: [host, python]
+    test: [host, python]
+    needs_weights: false
+    needs_gold: false
+    needs_b70: false
+    timeout_build_s: 120
+    timeout_test_s: 120
+    skip_if: [no_compiler]
+
+  - name: xpu-elementwise
+    item: 44
+    description: "exact-bf16 elementwise + bit-exact GEMM accumulation (item 44)"
+    build: [host]
+    test: [host]
+    needs_weights: false
+    needs_gold: false
+    needs_b70: false
+    timeout_build_s: 120
+    timeout_test_s: 120
+    relL2_budget: 1.0e-3
+    max_abs_diff_budget: 2.0e-3
+    skip_if: [no_compiler]
+
+  - name: xpu-pipeline-integration
+    item: 46
+    description: "host-side standalone pipeline integration + test (item 46)"
+    build: [host, python]
+    test: [host, python, orchestration]
+    needs_weights: false
+    needs_gold: false
+    needs_b70: false
+    needs_ffmpeg: true
+    timeout_build_s: 120
+    timeout_test_s: 120
+    skip_if: [no_compiler, no_ffmpeg]
+
+defaults:
+  relL2_budget: 3.0e-3
+  max_abs_diff_budget: 2.0e-3
+  timeout_build_s: 300
+  timeout_test_s: 600
+  skip_if: []
+
+env:
+  weights_dir: "XPU_HARNESS_WEIGHTS"     # directory of public model weights
+  gold_dir: "XPU_HARNESS_GOLD"           # directory of ComfyUI/torch gold outputs
+  root: "XPU_HARNESS_ROOT"               # root dir containing xpu-* module dirs
+  results_dir: "XPU_HARNESS_RESULTS"     # output dir for logs/reports (default ./results)
+  compiler_host: "XPU_HARNESS_CXX_HOST"  # host C++20 compiler (default g++)
+  compiler_sycl: "XPU_HARNESS_CXX_SYCL"  # SYCL compiler (default icpx)

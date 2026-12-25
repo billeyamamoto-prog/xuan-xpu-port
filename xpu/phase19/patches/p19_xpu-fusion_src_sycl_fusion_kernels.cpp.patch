@@ -1,0 +1,16 @@
+--- a/xpu-fusion/src/sycl_fusion_kernels.cpp
++++ b/xpu-fusion/src/sycl_fusion_kernels.cpp
+@@ -32,6 +32,13 @@
+ 
+ using namespace sycl;
+ 
++// phase 19: with icpx -fsycl the real oneAPI headers do not define
++// __sycl_inline__ (it was a HIP-side attribute in the prototype); fall back to
++// plain `inline` so the fusion kernels build as real SYCL as well.
++#ifndef __sycl_inline__
++#define __sycl_inline__ inline
++#endif
++
+ namespace {
+ constexpr float kNegInf = -1e30f;
+ 

@@ -1,0 +1,12 @@
+diff -ruN a/xpu-audio-vae-encode/CMakeLists.txt b/xpu-audio-vae-encode/CMakeLists.txt
+--- a/xpu-audio-vae-encode/CMakeLists.txt	2026-12-23 02:44:37.000000000 +0000
++++ b/xpu-audio-vae-encode/CMakeLists.txt	2026-12-23 04:05:19.000000000 +0000
+@@ -12,7 +12,7 @@
+ # xpu-xmx-kernels include dir and compile its host reference source so the
+ # audio VAE encoder can delegate conv1d/conv_transpose1d/snake to XmxKernels
+ # (oneDNN/XMX). Scalar SYCL remains the default fallback.
+-// ---------------------------------------------------------------------------
++# ---------------------------------------------------------------------------
+ option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" OFF)
+ 
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")

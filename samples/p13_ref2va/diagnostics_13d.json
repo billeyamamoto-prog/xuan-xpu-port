@@ -1,0 +1,24 @@
+{
+  "what": "Phase-13d: Res2VA accuracy — bit-exact input (packed x) achieved; qk-norm+rope arithmetic matched to the vendor comfy_kitchen rms_rope_split_half_; euler4 parity improved. Same scenario as phase 9/13/13c (S=11221, step0 sigma=1, seed 1; euler4 shift 12/3).",
+  "fixed_exact_bf16_issues_13d": {
+    "patch_proj_semantics": "the vendor video_patch_proj/audio_patch_proj is a bf16-WEIGHT linear with f32 input: checkpoint weights/bias bf16-rounded at load, condition rows pass f32 values (the payload cond latents are f32, never cast), while the target rows pass f32 values that are already bf16-valued because the vendor casts the sampler x to the model dtype (bf16) at the model boundary. So the correct path is f32 rows x bf16-rounded weights (stored as f32), f32 accumulate, +f32 bias (bf16-rounded), single bf16 cast (patched p6_embed_batch kind 0/1 back to the f32 kernel with bf16-rounded weights + bias added after accumulation; target rows are bf16-rounded in the python callers).",
+    "packed_x_now_bit_exact": {"text": 0.0, "ref_img1": 0.0, "ref_aud1": 0.0, "ref_img2": 0.0, "ref_aud2": 0.0, "audio": 0.0, "video": 0.0, "note": "our packed x == gold packed_h relL2 0.0 (eq 1.0) on every segment, with the text rows from the torch reference bridge (p13c_textrefiner_bridge, bit-exact) and the fixed patch-proj + bf16-valued target rows."},
+    "qk_norm_rope_arithmetic": "the vendor uses a fused comfy_kitchen op rms_rope_split_half_ whose arithmetic (verified == the eager reference to 7.2e-6) is: RMSNorm output materialised to bf16 first; rotation cos/sin are bf16 (the table is built with torch.cos/sin(angles).to(bf16)); the first product x*c is rounded to bf16 (p0 = bf16(x0*c)), then out0 = bf16(p0 + x1*(-s)) with the add in f32. Our old kernel did the norm in f32, rope with f32 cos/sin and f32 products -> qkv_rope off by 6.48e-4 (vs vendor), which the huge L49 logits amplified to 5.7e-2 in the attention branch. Patched launch_qk_rmsnorm_rope_chunked in xpu/src/p5_dit_run.cpp -> qkv_rope 1.65e-4 (from 6.48e-4), L49 attention delta1 5.72e-2 -> 6.88e-3, isolated L49 2.52e-2 -> 4.35e-3 (f16 attn) / 1.87e-3 (v1 attn)."
+  },
+  "attribution_l49": {
+    "vendor_ops_chain": "bf16 qkv linear(gold attn_in) -> ck rms_rope_split_half_ -> torch SDPA bf16 -> out_proj bf16 = 2.17e-4 vs gold attn_out_blk49 (so the vendor path reproduces gold to 2e-4).",
+    "our_fp_f16": {"delta1_vs_gold_attn_out": 0.05717, "note": "before the rope fix; 6.88e-3 after it, with v1 attention 2.60e-3"},
+    "our_fp_v1": {"delta1_vs_gold_attn_out": 2.60e-3, "prologue2_vs_gold_mlp_in": 1.98e-3, "x2_vs_gold_after": 1.87e-3}
+  },
+  "results": {
+    "step0_velocity_video_relL2": {"phase9_int8": 0.069382, "13b_fp": 0.070067, "13c_fp": 0.029832, "13d_fp_exact_input_rope_fix": 0.024137, "cos": 0.999710},
+    "chain_gold_packed_h_velocity": {"13d_f16_attn": 0.024078, "13d_v1_attn": 0.025782, "audio_f16": 0.028655, "audio_v1": 0.018297, "final_hidden_rel_f16": 0.094376, "final_hidden_rel_v1": 0.056554},
+    "isolated_per_layer_f16_after_rope_fix": {"0": 0.013854, "1": 0.003364, "2": 0.002019, "3": 0.000794, "5": 0.000761, "10": 0.000569, "20": 0.001571, "30": 0.005153, "35": 0.008181, "40": 0.004170, "45": 0.004818, "49": 0.004351},
+    "isolated_per_layer_v1_after_rope_fix": {"0": 0.000884, "10": 0.000335, "49": 0.001866},
+    "euler4_final_latent": {"video_relL2": 0.179905, "video_cos": 0.983845, "audio_relL2": 0.046241, "13c": {"video": 0.2206, "audio": 0.0441}, "phase9": {"video": 0.2398, "audio": 0.0542}},
+    "euler4_frames": {"relL2": 0.298930, "mean_abs_diff_255": 9.25, "13c": {"relL2": 0.3826, "mean_abs_diff_255": 11.63}, "phase9": {"relL2": 0.3837, "mean_abs_diff_255": 12.1}},
+    "speed": {"fp_forward_50_layers_f16_s": 15.5, "euler4_sampler_s": 63.1, "video_decode_s": 10.7, "v1_attention_forward_s": 255.4, "int8_forward_s": 3.68}
+  },
+  "conclusion": "The packed x input is now bit-exact to gold, and the qk-norm+rope arithmetic matches the vendor's fused op; this fixed the late-layer attention drift (L49 isolated 2.52e-2 -> 4.35e-3 / 1.87e-3) and improved euler4 latent (0.2206 -> 0.1799, cos 0.9838) and decoded frames (relL2 0.3826 -> 0.2989, mean abs diff 11.63 -> 9.25/255). Step0 velocity is 2.41e-2 (cos 0.99971). <1e-2 still not reached: the remaining per-layer differences are GEMM rounding-boundary noise (~1e-4) and the attention operator (f16 sidecar 8e-3 at L0 vs torch SDPA 3e-3; dense_fast v1 8.8e-4 at L0 but 16x slower), amplified by the chaotic conditioning.",
+  "ground_floor": "with the exact input + fp path + vendor-equal norm/rope arithmetic, the per-layer isolated errors are 3.4e-4..1.9e-3 (v1 attention) and 6e-4..1.4e-2 (f16 attention); the chain velocity is 2.4e-2 (f16) / 2.6e-2 (v1)."
+}

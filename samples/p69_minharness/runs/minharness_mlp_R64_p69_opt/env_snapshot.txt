@@ -1,0 +1,12 @@
+=== p68 minimal-harness run 2026-12-25T16:40:15+08:00 ===
+bin=/tmp/xuan-xpu-p69/bin/xpu_p69_minharness_native md5=5135cc52c21ef187314c072e82ed5c43  /tmp/xuan-xpu-p69/bin/xpu_p69_minharness_native
+src md5=ee648d32a7dae9cd036d9b1ec30d69b0  /tmp/xuan-xpu-p69/src/xpu_p57_fused_small_test.cpp
+module md5=8d561804c48ef49483df13011f21831a  /tmp/xuan-xpu-p69/src/dit_perf_opt.cpp
+hpp md5=98eceb0e6f09dc19edccc91cb3ee2fc1  /tmp/xuan-xpu-p69/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=1 P66_PROFILE_VERBOSE=1 P66_PROFILE_MAIN=1 P68_OPT_TILE=1 P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072 P66_SCALAR_GEMM=<unset> P67_F32_FC1_OUT=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --dump-rows
+ph69: p68b compact tile kernels (P68_OPT_TILE default 1 here) + runtime SLM cap query (local_mem_size) + P69_KV_SLM_CAP=65536 (KV rt=32) / P69_MLP_SLM_CAP=131072 (MLP rt=2)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

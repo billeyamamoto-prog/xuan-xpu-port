@@ -1,0 +1,20 @@
+[100%] Built target xpu_av_vd
+[100%] Built target xpu_qwen3vl_encoder_sycl
+[ 25%] Built target xpu_vmm_staging_allocator_host
+[100%] Built target xpu_pipeline
+[  5%] Built target xpu_preprocess_host
+[ 11%] Built target xpu_conditioning_host
+[ 17%] Built target xpu_vmm_staging_allocator_host
+[ 41%] Built target xpu_elementwise_host
+[ 47%] Built target xpu_qwen3vl_encoder_host
+[ 58%] Built target xpu_missing_modules_host
+[ 70%] Built target xpu_video_vae_encode
+[ 76%] Built target xpu_av_vd
+[ 94%] Built target xpu_pipeline
+[100%] Built target xpu_pipeline_integration_host
+[100%] Built target xpu_missing_modules_host
+[100%] Built target xpu_conditioning_host
+[100%] Built target xpu_preprocess_host
+[100%] Built target xpu_elementwise_host
+[100%] Built target xpu_vmm_staging_allocator_host
+[100%] Built target xpu_video_vae_encode

@@ -1,0 +1,3 @@
+terminate called after throwing an instance of 'sycl::_V1::exception'
+  what():  opencl backend failed with error: 40 (UR_RESULT_ERROR_OUT_OF_RESOURCES)
+timeout: the monitored command dumped core

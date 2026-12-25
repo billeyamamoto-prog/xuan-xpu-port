@@ -1,0 +1,183 @@
+== test_kernels_oracle ==
+tests/test_kernels_oracle.cpp: In function ‘void {anonymous}::test_gemm_family()’:
+tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                         ~       
+      |                         |
+      |                         long int
+tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_kernels_oracle.cpp:83:67: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                  ~^
+      |                                                                   |
+      |                                                                   int
+      |                                                                  %ld
+tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                            ~    
+      |                            |
+      |                            long int
+tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_kernels_oracle.cpp:83:72: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                       ~^
+      |                                                                        |
+      |                                                                        int
+      |                                                                       %ld
+tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 5 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                               ~ 
+      |                               |
+      |                               long int
+tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_kernels_oracle.cpp:83:77: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                            ~^
+      |                                                                             |
+      |                                                                             int
+      |                                                                            %ld
+tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~  ~
+      |                                                                       |
+      |                                                                       long int
+tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_kernels_oracle.cpp:89:56: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                       ~^
+      |                                                        |
+      |                                                        int
+      |                                                       %ld
+tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     ~
+      |                                                                          |
+      |                                                                          long int
+tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_kernels_oracle.cpp:89:61: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                            ~^
+      |                                                             |
+      |                                                             int
+      |                                                            %ld
+tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~        ~
+      |                                                                             |
+      |                                                                             long int
+tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_kernels_oracle.cpp:89:66: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                                 ~^
+      |                                                                  |
+      |                                                                  int
+      |                                                                 %ld
+tests/test_kernels_oracle.cpp:101:30: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                             ~^
+      |                              |
+      |                              int
+      |                             %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                     ~         
+      |                     |
+      |                     long int
+tests/test_kernels_oracle.cpp:101:33: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                                ~^
+      |                                 |
+      |                                 int
+      |                                %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                        ~         
+      |                        |
+      |                        long int
+tests/test_kernels_oracle.cpp:101:36: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                                   ~^
+      |                                    |
+      |                                    int
+      |                                   %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                           ~         
+      |                           |
+      |                           long int
+[test_kernels_oracle]
+  gemm 7x64x512: scalar-vs-double 4.25e-07, ilp 4.52e-07, ilp2 4.67e-07, vec bit-identical
+  gemm 16x128x512: scalar-vs-double 3.99e-07, ilp 4.49e-07, ilp2 4.52e-07, vec bit-identical
+  gemm 7x256x1024: scalar-vs-double 5.74e-07, ilp 6.40e-07, ilp2 6.77e-07, vec bit-identical
+  gemm_i8_f32 7x96x512 vs double: 2.69e-08
+  convrot gs=64 involution: 1.08e-07
+  convrot gs=256 involution: 1.30e-07
+PASS
+== test_xmx_tiling ==
+tests/test_xmx_tiling.cpp: In function ‘void {anonymous}::test_fail_closed_shapes()’:
+tests/test_xmx_tiling.cpp:95:57: warning: unknown conversion type character ‘!’ in format [-Wformat=]
+   95 |     CHECK(!xmx::plan_tiles(8, 100, 5120, 8, 16, 32).ok, "N%16!=0 must reject");
+      |                                                         ^~~~~~~~~~~~~~~~~~~~~
+tests/test_xmx_tiling.cpp:18:68: note: in definition of macro ‘CHECK’
+   18 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_xmx_tiling.cpp:95:62: note: format string is defined here
+   95 |     CHECK(!xmx::plan_tiles(8, 100, 5120, 8, 16, 32).ok, "N%16!=0 must reject");
+      |                                                              ^
+tests/test_xmx_tiling.cpp:96:58: warning: unknown conversion type character ‘!’ in format [-Wformat=]
+   96 |     CHECK(!xmx::plan_tiles(8, 8192, 5122, 8, 16, 32).ok, "K%32!=0 must reject");
+      |                                                          ^~~~~~~~~~~~~~~~~~~~~
+tests/test_xmx_tiling.cpp:18:68: note: in definition of macro ‘CHECK’
+   18 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+tests/test_xmx_tiling.cpp:96:63: note: format string is defined here
+   96 |     CHECK(!xmx::plan_tiles(8, 8192, 5122, 8, 16, 32).ok, "K%32!=0 must reject");
+      |                                                               ^
+[test_xmx_tiling]
+  coverage + cap across 21 shapes x 3 tile sets: OK
+  fail-closed shape gates: OK
+  overflow bound (K_max*127*127 = 412902400 < 2^31) + scratch 48 MiB: OK
+  NOTES example numbers: OK
+PASS
+== test_xmx_emulation ==
+[test_xmx_emulation]
+  int8 -> bf16 exact for all 256 values: OK
+  int8 XMX emulation vs w8a8 scalar kernel: worst relL2 0.00e+00 (theory ~1e-7: exact integer acc, one final rounding)
+  bf16 XMX emulation vs gold-faithful oracle: worst relL2 1.76e-03 (per-GEMM eps_G; NOT depth-accumulated)
+  w8a8 rowwise int8 act-quant relative error (synthetic): 4.09e-03 (Phase 26 real-weights measurement: 2.6e-3)
+PASS
+== test_end_to_end ==
+tests/test_end_to_end.cpp: In function ‘std::vector<float> {anonymous}::encode_once(const std::string&, const MiniConfig&, const std::string&, int32_t, const std::vector<int>&, bool*)’:
+tests/test_end_to_end.cpp:173:75: warning: unused parameter ‘c’ [-Wunused-parameter]
+  173 | std::vector<float> encode_once(const std::string& path, const MiniConfig& c,
+      |                                                         ~~~~~~~~~~~~~~~~~~^
+tests/test_end_to_end.cpp: At global scope:
+tests/test_end_to_end.cpp:53:6: warning: ‘void {anonymous}::append_qw(std::vector<unsigned char>&, int64_t)’ defined but not used [-Wunused-function]
+   53 | void append_qw(std::vector<uint8_t>& b, int64_t v) {
+      |      ^~~~~~~~~
+tests/test_end_to_end.cpp:50:6: warning: ‘void {anonymous}::append_i8(std::vector<unsigned char>&, int32_t)’ defined but not used [-Wunused-function]
+   50 | void append_i8(std::vector<uint8_t>& b, int32_t v) {
+      |      ^~~~~~~~~
+[xmx] xmxbf16 unavailable, gold-faithful scalar GEMM: xmx bf16 gemm: not compiled (TE_ENABLE_XMX_FASTPATH undefined)
+[xmx] xmxi8 unavailable, w8a8 scalar GEMM: xmx i8 gemm: not compiled (TE_ENABLE_XMX_FASTPATH undefined)
+[test_end_to_end]
+  probe: layers=2 hidden=256 q=256 kv=128 head=128 inter=256 gs=64
+  S=7: ilp 1.25e-06 | w8a8(i8scalar) relL2 vs gold-faithful = 2.180e-02 (synthetic; B70 real-weights number = kappa probe)
+  S=16: ilp 1.21e-06 | w8a8(i8scalar) relL2 vs gold-faithful = 2.657e-02 (synthetic; B70 real-weights number = kappa probe)
+PASS
+ALL HOST TESTS PASS

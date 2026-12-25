@@ -1,0 +1,11 @@
+=== p57 corrected-harness run 2026-12-25T10:44:09+08:00 ===
+bin=/tmp/xuan-xpu-p57/bin/xpu_p57_fused_small_test_preflight md5=d68767216a5fe2b583c495fedc651070  /tmp/xuan-xpu-p57/bin/xpu_p57_fused_small_test_preflight
+src=xpu_p57_fused_small_test.cpp md5=12bb18d96b2aa1eb4449a0d43bb27fc7  /tmp/xuan-xpu-p57/src/xpu_p57_fused_small_test.cpp
+dit_perf_opt.cpp md5=601616a1dbe2533b621c5cd59898506c  /tmp/xuan-xpu-p57/src/dit_perf_opt.cpp
+dit_perf_opt.hpp md5=3212ccb28f28671ac3e235ef2b6df0a0  /tmp/xuan-xpu-p57/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+                                                  
+  PID     Command     DeviceID     SHR     MEM    
+                     No data                      
+                                                  
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0

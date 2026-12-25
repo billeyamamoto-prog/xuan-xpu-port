@@ -1,0 +1,4 @@
+GEMM qkv M=1797 K=2048 N=6144  f32=4.8 ms  bf16=0.6 ms  speedup=8.02x
+GEMM out M=1797 K=2048 N=2048  f32=0.7 ms  bf16=0.1 ms  speedup=6.47x
+GEMM w1 M=1797 K=2048 N=16384  f32=6.2 ms  bf16=0.8 ms  speedup=8.02x
+GEMM w2 M=1797 K=8192 N=2048  f32=2.8 ms  bf16=0.4 ms  speedup=7.22x

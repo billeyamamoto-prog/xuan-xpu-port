@@ -1,0 +1,5 @@
+group=4 relL2=0.000000e+00 maxabs=0.000e+00
+group=16 relL2=0.000000e+00 maxabs=0.000e+00
+group=64 relL2=0.000000e+00 maxabs=0.000e+00
+group=256 relL2=0.000000e+00 maxabs=0.000e+00
+K=5376 (21 groups) relL2=0.000000e+00 maxabs=0.000e+00

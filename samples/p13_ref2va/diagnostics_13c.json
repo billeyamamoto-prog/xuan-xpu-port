@@ -1,0 +1,37 @@
+{
+  "what": "Phase-13c: Ref2VA accuracy — attribution, exact-bf16 fixes (condition_proj bias, adaln GEMV, patch proj, text refiner torch bridge), attention precision variants, euler4 parity. Same scenario as phase 9/13 (S=11221, step0 sigma=1, seed 1; euler4 simple shift 12/3).",
+  "fixed_exact_bf16_issues": {
+    "condition_proj_bias_double_rounding": "gold F.linear(x,w,bias) adds the bias in the f32 accumulator before the single bf16 cast; our old path (bf16 GEMM dst + bf16 bias add) rounded twice -> 7.62e-4. Fix: oneDNN bf16 GEMM with f32 dst (Bf16GemmF32Bias) + f32 bias add + bf16 cast. Probe: f32-dst GEMM + f32 bias + cast == gold cond_proj_out rel 0.0 (bit-exact). After fix: cond_proj 0.0, refiner qkv 6.5e-5 (was 2.46e-3).",
+    "adaln_gemv_bf16_weights": "gold adaln_proj.linear (curve form) = f32 t_emb x bf16-rounded f16 weights, f32 accumulate, f32 out (rel 1.9e-8); our adaln_linear_f16 used the f16 weights directly -> 1.6e-3 off the f32 tables; after bf16 rounding + bf16(1+scale) the modulation was ~1% off. Fix in xpu/src/adaln_xpu.cpp: round f16 weight/bias -> bf16 (RNE) before the f32 accumulate. Result: prologue (RMSNorm+mod) vs gold attn_in_blk0 rel 1.80e-05 eq 1.0000 (was 1.01e-2), qkv 1.03e-4 (was 4.9e-3).",
+    "patch_proj_bf16": "gold video_patch_proj/audio_patch_proj run as bf16 linear (bf16 input = bf16-rounded f32 patch rows, bf16-rounded weights/bias, f32 accumulate, f32 bias add, single bf16 cast) -> probe rel 0.0 vs gold packed rows; our old f32 kernel was 3.1e-3 off. Fix: new bf16 patch weights + Bf16GemmF32Bias path in p6_embed_batch kind 0/1. Result: packed video rows rel 1.44e-5 (was 3.11e-3), audio 2.09e-6 (was 3.14e-3).",
+    "text_refiner_torch_bridge": "the gold text refiner is exactly reproducible in torch (F.linear, F.rms_norm, torch SDPA bf16, silu*up): vendor modules rel 0.0 vs gold; a manual torch chain (p13c_textrefiner_bridge.py) also relL2 0.0 eq 1.0 vs gold text_emb (BRIDGE/reference implementation, torch ops on XPU - NOT a standalone SYCL kernel). Our XPU refiner after the condition_proj fix: text_emb 8.84e-3 (remaining: f16-sidecar attention 6.07e-3 in the refiner)."
+  },
+  "attribution": {
+    "our_packed_vs_gold_packed_h_relL2_after_text_bridge_and_patch_proj_fix": 0.001624,
+    "per_segment_after_fix": {"text": 0.0, "ref_img1": 1.98e-3, "ref_aud1": 2.53e-3, "ref_img2": 1.97e-3, "ref_aud2": 2.50e-3, "audio": 2.09e-6, "video": 1.44e-5},
+    "ref_rows_note": "our ref rows equal the torch recipe (0.0) but the recipe itself is ~2e-3 from gold's ref rows (the augmentation/noise path differs slightly - unresolved; 0.5% of the packed rows).",
+    "step0_fp_attribution_after_fixes": {"our_packed_x_no_bridge": 0.029832, "our_packed_x_with_gold_text_rows": 0.029416, "gold_packed_h": 0.022472, "gold_packed_except_target_rows_ours": 0.027145},
+    "step0_fp_attribution_before_fixes_13b": {"our_packed_x": 0.070067, "gold_packed_h": 0.058255, "our_x_gold_text": 0.093338},
+    "isolated_per_layer_fp_after_fixes_f16_attention": {"0": 0.013740, "1": 0.003769, "2": 0.002055, "3": 0.000921, "5": 0.000804, "10": 0.000593, "20": 0.001622, "30": 0.005305, "35": 0.008446, "40": 0.004434, "45": 0.008204, "49": 0.025162},
+    "isolated_L0_with_v1_bf16_flash_attention": 0.0017725,
+    "l0_stage_cmp_after_fixes_f16": {"prologue_vs_gold_attn_in": 1.80e-5, "qkv_vs_gold_qkv": 1.03e-4, "delta1_vs_gold_oproj_out": 8.23e-3, "x2_vs_gold_after_blk0": 1.374e-2, "prologue2_vs_gold_mlp_in": 5.61e-3},
+    "l0_stage_cmp_v1_attention": {"delta1_vs_gold_oproj_out": 3.24e-3, "x2_vs_gold_after_blk0": 1.77e-3, "prologue2_vs_gold_mlp_in": 3.16e-3}
+  },
+  "attention_variants": {
+    "onn_gold_qkv_rope_L0": {"torch_SDPA_bf16": 3.24e-3, "torch_SDPA_f32": 3.22e-3, "our_f16_sidecar_sdp_fp16": 8.23e-3},
+    "refiner_attention": {"gold_torch_SDPA_bf16": 0.0, "our_f16_sidecar": 6.07e-3},
+    "dense_fast_v1": {"isolated_L0": 1.77e-3, "chain_gold_packed_h_velocity": 0.046197, "speed": "255 s per 50-layer forward (~5 s/layer attention); NaN-free"},
+    "dense_fast32_v2": {"isolated_L0": "NaN", "note": "attn_dense_fast32.cpp (32x64x32 tiles) produces NaN at S=11221 - not wired previously; P5_ATTN=v2 dispatch added in p5_dit_run.cpp but the kernel needs debugging"}
+  },
+  "results": {
+    "step0_velocity_video_relL2": {"phase9_int8": 0.069382, "13b_fp": 0.070067, "13c_fp_after_adaln_condproj_fix": 0.037337, "13c_fp_after_patchproj_fix_no_bridge": 0.029832, "13c_fp_text_bridge": 0.071527, "13c_fp_text_bridge_before_patchproj_fix": 0.029416},
+    "chain_gold_packed_h_velocity_video": {"int8_phase13": 0.11863, "13b_fp": 0.058228, "13c_fp_after_fixes_f16": 0.022408, "13c_fp_v1_attention": 0.046197},
+    "euler4_final_latent": {"video_relL2": 0.22058, "video_cos": 0.97567, "audio_relL2": 0.044089, "phase9": {"video": 0.2398, "audio": 0.0542}},
+    "euler4_frames": {"relL2": 0.38263, "mean_abs_diff_255": 11.63, "phase9": {"relL2": 0.3837, "mean_abs_diff_255": 12.1}},
+    "euler4_x_v_rms_trajectory": [0.9745, 0.9273, 0.8269, 1.0232],
+    "speed": {"fp_forward_50_layers_f16_attention_s": 15.5, "euler4_sampler_s": 62.7, "video_decode_s": 11.0, "fp_v1_attention_50_layers_s": 255.3, "int8_forward_s": 3.68},
+    "note_on_chaos": "the velocity error is not monotone in the hidden-state error: the v1 (bf16 flash) attention gives much better isolated L0 (1.77e-3 vs 1.37e-2) but its chain velocity is worse (4.62e-2 vs 2.24e-2); exact text_emb (bridge) made the step0 velocity worse (7.15e-2 vs 2.98e-2). The conditioning is chaotic (phase 9: 0.05% input difference -> 3.8% velocity), so tiny input differences flip the final error."
+  },
+  "ground_floor": "with the fp path + all exact-bf16 fixes: chain on gold packed_h velocity 2.24e-2 (f16 attention) is the floor with our attention; isolated per-layer errors are 5.9e-4 (L10) to 2.5e-2 (L49) with the f16 attention; the remaining error sources are the f16-sidecar attention (3x worse than torch SDPA on the DiT block) and bit-level rounding differences in RMSNorm/SwiGLU/gated residual.",
+  "target": "<1e-2 video velocity NOT reached: best step0 velocity 2.98e-2 (cos 0.99957), euler4 latent 0.2206 (cos 0.9757), frames relL2 0.3826 mean abs diff 11.63/255"
+}

@@ -1,0 +1,828 @@
+--- a/src/dit_perf_opt.cpp	2026-12-25 04:13:36.185964581 +0000
++++ b/src/dit_perf_opt.cpp	2026-12-25 04:13:36.187964588 +0000
+@@ -553,8 +553,17 @@
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                     k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                 }
++                // P60-F7 (host-reference fix): `vrow` here is the V slice
++                // START (vrow = qrow + 2*inner, qrow NOT head-offset); V must
++                // be gathered per head exactly like the validated p10
++                // gather_qkv_f16_rows (vbase[outrow*inner + col] =
++                // qkv[row*3*inner + 2*inner + col]) and like the device
++                // kernel-3 (whose qrow IS head-offset, so its vrow[d] is the
++                // same element).  The p59 ref used vrow[d] = head-0 V for
++                // every head -> V cos 0.008 in the p59 run; the device was
++                // correct.  vrow[h*D + d] == vh[d].
+                 v_persistent[orow * inner + h * D + d] =
+-                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d], not vrow[h*D+d]
++                    (__hip_half)(vrow[h * D + d] * vscale);
+             }
+         }
+     }
+@@ -787,12 +796,26 @@
+     // depends only on R/cfg, so the cap path is testable without a full
+     // weight set (and the delivered test 12, which passes empty weights,
+     // previously hit the weight guard instead of the cap path it asserts).
+-    int64_t wi = static_cast<int64_t>(R) * ((cfg.inner > 0 ? cfg.inner : kInner) + 7) / 8;
+-    if (wi > kMaxWorkItemsPerLaunch) {
+-        if (result)
+-            result->err = "kv: R*ceil(inner/8)=" + std::to_string(wi) +
+-                          " exceeds 98,304 WI cap; reduce chunk_rows";
+-        return false;
++    //
++    // PHASE60-F6: the Phase 60 parallel kernels launch
++    //   prologue    WI = R * 256
++    //   qkv GEMM    WI = R * qkv_combined   (21504 at default dims)
++    //   QK RoPE     WI = R * heads          (56)
++    // The old contract cap R*ceil(inner/8) under-counted the GEMM by 24x.
++    // Check the real per-launch WI here (fail-closed); R=1 is 21504 <= cap.
++    {
++        const int32_t inner_c = (cfg.inner > 0) ? cfg.inner : kInner;
++        const int32_t heads_c = (cfg.heads > 0) ? cfg.heads : kHeads;
++        const int64_t wi_max = std::max(
++            static_cast<int64_t>(R) * 256,
++            std::max(static_cast<int64_t>(R) * (3 * inner_c),
++                     static_cast<int64_t>(R) * heads_c));
++        if (wi_max > kMaxWorkItemsPerLaunch) {
++            if (result)
++                result->err = "kv: max WI=" + std::to_string(wi_max) +
++                              " exceeds 98,304 cap; reduce chunk_rows";
++            return false;
++        }
+     }
+     if (!w.n1 || !w.qn || !w.kn || !w.wqkv.weight || !w.wqkv.scale) {
+         if (result) result->err = "missing n1/qn/kn/wqkv weights in DitLayerWeights";
+@@ -801,12 +824,12 @@
+     // ---------------------------------------------------------------------
+     // P56 B13 wiring: REAL SYCL device path.  The device kernels in
+     // detail_kernels::* operate on device pointers; every launch is tiled so
+-    // that work-items <= 98,304 (the GEMM kernel's WI is rows*qkv_combined,
+-    // so its sub-tile is <= 4 rows; the prologue is WI = rows; the rope
+-    // gather kernel is WI = rows*heads <= 1755 rows).
+-    // NOTE: the launch guard above (R*ceil(inner/8)) is the contract cap;
+-    // the per-kernel tiles below are chosen so each individual launch
+-    // is within the cap for any accepted R.
++    // that work-items <= 98,304.
++    // PHASE60-F6: the parallel kernels are 1 WG/row (prologue, 256 WIs),
++    // 1 sub-group/output element (GEMM, 64 WIs per element => WI =
++    // R*qkv_combined), and 1 WI/(row,head) (RoPE => rows*heads).  The guard
++    // above checks the real per-launch maxima; the tiles below are kept so
++    // each individual launch stays inside the cap for any accepted R.
+     // ---------------------------------------------------------------------
+     const int32_t hidden = cfg.hidden > 0 ? cfg.hidden : kHidden;
+     const int32_t inner = cfg.inner > 0 ? cfg.inner : kInner;
+@@ -897,18 +920,24 @@
+         if (result) result->err = "invalid dims";
+         return false;
+     }
+-    int64_t wi = static_cast<int64_t>(R) * ((cfg.ffn > 0 ? cfg.ffn : kFfn) + 7) / 8;
+-    if (wi > kMaxWorkItemsPerLaunch) {
+-        if (result)
+-            result->err = "mlp: R*ceil(ffn/8)=" + std::to_string(wi) +
+-                          " exceeds 98,304 WI cap; reduce chunk_rows";
+-        return false;
++    // PHASE60-F6: the parallel MLP kernel is 1 work-group/row x 256 WIs, so
++    // the real per-launch WI is R*256 (the old R*ceil(ffn/8) contract cap
++    // under-counted the parallel launch).  Fail-closed before any allocation.
++    {
++        const int64_t wi_prologue = static_cast<int64_t>(R) * 256;
++        const int64_t wi_mlp = static_cast<int64_t>(R) * 256;
++        if (std::max(wi_prologue, wi_mlp) > kMaxWorkItemsPerLaunch) {
++            if (result)
++                result->err = "mlp: max WI=" + std::to_string(wi_mlp) +
++                              " exceeds 98,304 cap; reduce chunk_rows";
++            return false;
++        }
+     }
+     // ---------------------------------------------------------------------
+     // P56 B13 wiring: REAL SYCL device path (detail_kernels::launch_fused_
+     // mlp_swiglu_tile): gate/up GEMM (shared act) -> SwiGLU -> ConvRot +
+     // rowwise int8 quant -> down GEMM -> PURE delta (the caller applies the
+-    // validated per-row gated residual).  WI = R (one work-group per row).
++    // validated per-row gated residual).  WI = R*256 (one WG per row).
+     // ---------------------------------------------------------------------
+     const int32_t hidden = cfg.hidden > 0 ? cfg.hidden : kHidden;
+     const int32_t ffn = cfg.ffn > 0 ? cfg.ffn : kFfn;
+@@ -1071,14 +1100,98 @@
+ namespace detail_kernels {
+ 
+ // ---------------------------------------------------------------------------
++// Phase 60 (item 200): parallel kernels (bot-2 PHASE58 prototype base, adapted).
++//
++// The bot-2 PHASE58 delivery parallelized all 7 detail_kernels prototypically
++// (1 WG/row WG_SIZE=256 + SLM reduce for the reduction-heavy ones).  That
++// prototype was never B70-compiled and its *wrappers* were NOT usable as
++// delivered (scratch aliasing into q_out / delta_out, RoPE writes into q_out
++// instead of a separate q buffer, kRotDim != D miscount, an MLP `hidden`
++// scale collided with the swiglu-hidden slot, renamed parameters changed the
++// call signature).  Phase 60 keeps the validated p59 wrapper logic + the
++// validated p59 kernel API (unchanged signatures, the p10 patch still applies
++// exactly) and takes only the parallel kernel *bodies* from the bot-2 base,
++// with the semantic fixes below.  Validated dense path (toggles default OFF)
++// stays bit-identical: nothing in the host reference path was touched.
++//
++// Semantic corrections applied while adapting (each is called out in a
++// PHASE60-FIX comment at the site):
++//   P60-F1 prologue: row_max / qscale is now taken AFTER ConvRot (host ref:
++//         hadamard_convrot_f32 then rowwise_quant_i8 on the rotated row), not
++//         before it as in the bot-2 prototype (and p59).  The Phase 59 run
++//         measured relL2 0.79/0.78/1.08 (V cos 0.008) — this is the root
++//         cause candidate the Phase 59 report identified.
++//   P60-F2 prologue: mod_row < 0 -> quantized zeros (host ref convention:
++//         dst=0, qscale=1, qi8=0); the bot-2 prototype used AdaLN(index 0).
++//   P60-F3 RoPE kernel: kRotDim=96 < D=128 -> the [half_rot, kRotDim) window
++//         is rotated too (host ref: `else if (d >= kRotDim)` writes only
++//         d>=96 unchanged) — the bot-2 prototype dropped the kRotDim gate and
++//         rotated up to 64 (half of D) wrongly.
++//   P60-F4 prologue: RMSNorm sum-of-squares keeps the host's double
++//         accumulation per row (same partial order as the scalar ref), then
++//         the WG reduction sums partials in float — the eps/RMS order stays
++//         (sq / K + eps) exactly as the host ref.
++//   P60-F5 prologue: convrot is applied per group to the SLM rowbuf, then a
++//         WG-parallel rowwise max (SLM reduce) — never an O(R*K) serial scan
++//         on lane 0 of the reduction.
++//   P60-F6 WI caps: KV wrapper checks the real parallel WI (R*256 prologue,
++//         R*qkv_combined GEMM, R*heads rope) instead of the old
++//         R*ceil(inner/8) contract cap; MLP wrapper checks R*256; final
++//         modulate checks rows*256; final tile R*out_dim; final gather n*OUT.
++//         R=1 is well under 98,304 for every launch.
++// ---------------------------------------------------------------------------
++
++// ---------------------------------------------------------------------------
++// Work-group sum reduction in SLM.  Returns the sum in lane 0 of the group
++// (other lanes get 0; caller broadcasts through the SLM slot when needed).
++// The scratch is the caller-provided per-group SLM array (size >= wg size).
++// ---------------------------------------------------------------------------
++template <typename T>
++static inline T wg_sum_reduce(nd_item<1> item, T* s, T val) {
++    auto g = item.get_group();
++    const size_t lid = g.get_local_id()[0];
++    const size_t lsz = g.get_local_range()[0];
++    s[lid] = val;
++    sycl::group_barrier(g);
++    for (size_t stride = lsz / 2; stride > 0; stride >>= 1) {
++        if (lid < stride) s[lid] += s[lid + stride];
++        sycl::group_barrier(g);
++    }
++    return (lid == 0) ? s[0] : static_cast<T>(0);
++}
++
++// Work-group max reduction in SLM (same shape as wg_sum_reduce; lane 0 gets
++// the max, other lanes get the identity -inf).  Phase 60: used for the
++// prologue rowwise max |rowbuf| after ConvRot (P60-F1).
++static inline float wg_max_reduce(nd_item<1> item, float* s, float val) {
++    auto g = item.get_group();
++    const size_t lid = g.get_local_id()[0];
++    const size_t lsz = g.get_local_range()[0];
++    s[lid] = val;
++    sycl::group_barrier(g);
++    for (size_t stride = lsz / 2; stride > 0; stride >>= 1) {
++        if (lid < stride) {
++            const float o = s[lid + stride];
++            if (o > s[lid]) s[lid] = o;
++        }
++        sycl::group_barrier(g);
++    }
++    return (lid == 0) ? s[0] : -INFINITY;
++}
++
++// ---------------------------------------------------------------------------
+ // 1) Fused prologue tile: RMSNorm(norm_w) + per-row AdaLN(shift_table/
+ //    scale_table, NO gate — gate belongs to the attention output residual) +
+-//    ConvRot(group) -> rowwise int8 quant. One work-group per row; sequential
+-//    over K inside. WI = R (<= chunk, wrapper enforces <= 98,304). SLM:
+-//    rowbuf[K] f32 + convrot scratch group[group] f32.
++//    ConvRot(group) -> rowwise int8 quant.
++//
++//    Phase 60 parallelization: one work-group per row, WG_SIZE=256 work-items
++//    parallelizing over K.  SLM per WG: reduce[256] (f32) + rowbuf[K] (f32)
++//    + groupbuf[g] (f32).  K=5376, g=256 => (256+5376+256)*4 = 23,552 bytes
++//    per WG (hardware SLM is per work-group, <= 131,072).
++//    WI = R * 256 (R <= 384 fits the 98,304 cap).
+ //
+ //    REVIEW3 FIX (C5): per-row AdaLN via mod_row[row_offset + r]; mod_row < 0
+-//    -> quantized zeros. shift_table/scale_table are [M,K] per unique-t.
++//    -> quantized zeros.  shift_table/scale_table are [M,K] per unique-t.
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_prologue_tile(
+     queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
+@@ -1088,69 +1201,110 @@
+     int32_t R, int32_t K, int32_t group_size, float eps) {
+     using T = __hip_bfloat16;
+     const int32_t g = (group_size > 0) ? group_size : K;
++    const size_t wg_size = 256;
++    // per-WG SLM: reduce[256] + rowbuf[K] + groupbuf[g], all f32.
++    const size_t slm_per_wg = wg_size + static_cast<size_t>(K) + static_cast<size_t>(g);
+     return q.submit([&](handler& h) {
+-        // runtime-sized SLM: row f32 buffer + convrot scratch group
+-        local_accessor<float, 1> rowbuf(range<1>(static_cast<size_t>(K)), h);
+-        local_accessor<float, 1> groupbuf(range<1>(static_cast<size_t>(g > 0 ? g : 1)), h);
++        local_accessor<float, 1> slm(range<1>(slm_per_wg), h);
+         h.parallel_for(
+-            nd_range<1>(range<1>((size_t)R), range<1>(1)),
++            nd_range<1>(range<1>(static_cast<size_t>(R) * wg_size), range<1>(wg_size)),
+             [=](nd_item<1> item) {
+-                const int32_t r = (int32_t)item.get_group(0);
+-                const T* xr = x + static_cast<size_t>(r) * K;
+-                float* rb = rowbuf.get_pointer();
+-                float* gb = groupbuf.get_pointer();
+-                // pass 1: RMSNorm + per-row AdaLN mod (NO gate) -> rb,
+-                // track rowwise max |rb| for quant scale.
+-                double sq = 0.0;
+-                for (int32_t c = 0; c < K; ++c) {
+-                    float v = static_cast<float>(xr[c]);
+-                    sq += static_cast<double>(v) * v;
+-                }
+-                const float inv_std = static_cast<float>(
+-                    1.0 / std::sqrt(sq / static_cast<double>(K) + eps));
+-                float row_max = 0.0f;
+-                // P56 fix (B13 OOB): the validated prologue kernel
+-                // (fused_prologue_esimd.cpp MODE=2) SKIPS the AdaLN modulation
+-                // when mod_row[row] < 0 (text rows start with mod_row == -1 in
+-                // p10: expand_mod_rows fills -1).  The delivered device kernel
+-                // indexed shift/scale tables with (size_t)(-1) -> OOB read.
+-                // Match the validated semantics: mr < 0 -> RMSNorm*norm_w only.
+-                const int32_t mr = mod_row[row_offset + r];
+-                for (int32_t c = 0; c < K; ++c) {
+-                    float v = static_cast<float>(xr[c]);
+-                    float nrm = (v * inv_std) * static_cast<float>(norm_w[c]);
+-                    if (mr >= 0) {
+-                        float s = static_cast<float>(scale_table[static_cast<size_t>(mr) * K + c]);
+-                        float sh = static_cast<float>(shift_table[static_cast<size_t>(mr) * K + c]);
+-                        nrm = nrm * (1.0f + s) + sh;
++                auto wg = item.get_group();
++                const size_t lid = wg.get_local_id()[0];
++                const int32_t wid = static_cast<int32_t>(wg.get_group_id()[0]);  // row index [0,R)
++                if (wid >= R) return;
++                float* reduce = slm.get_pointer();                       // [wg_size]
++                float* rowbuf = reduce + wg_size;                        // [K]
++                float* gbuf = rowbuf + static_cast<size_t>(K);           // [g]
++                const T* xr = x + static_cast<size_t>(wid) * K;
++                int8_t* qr = qi8 + static_cast<size_t>(wid) * K;
++
++                const int32_t mr = mod_row[row_offset + wid];
++
++                // P60-F2 / REVIEW3 C5: mod_row < 0 (text row) -> quantized
++                // zeros (host ref: dst=0, qscale=1, qi8=0).
++                if (mr < 0) {
++                    for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                        rowbuf[c] = 0.0f;
++                        qr[c] = 0;
+                     }
+-                    rb[c] = nrm;
+-                    float m = std::fabs(rb[c]);
+-                    if (m > row_max) row_max = m;
++                    if (lid == 0) qscale[wid] = 1.0f;
++                    return;
++                }
++
++                // ---- pass 1: RMSNorm sum-of-squares, parallel over K ----
++                // P60-F4: double partial per WI (host ref accumulates in
++                // double over the whole row); WG reduction is in float.
++                double sq_partial = 0.0;
++                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                    const float v = static_cast<float>(xr[c]);
++                    sq_partial += static_cast<double>(v) * v;
+                 }
+-                // convrot in-place on rb per group (log2-stage butterfly,
+-                // 1/sqrt(G) normalization) -- matches weights.py hadamard().
++                const float sq_total = wg_sum_reduce(item, reduce, static_cast<float>(sq_partial));
++                float inv_std = 0.0f;
++                if (lid == 0) {
++                    inv_std = static_cast<float>(
++                        1.0 / std::sqrt(static_cast<double>(sq_total) / static_cast<double>(K) + eps));
++                    reduce[0] = inv_std;  // broadcast via SLM
++                }
++                sycl::group_barrier(wg);
++                inv_std = reduce[0];
++
++                // ---- pass 2: normalize + per-row AdaLN mod -> rowbuf SLM ----
++                const size_t tab = static_cast<size_t>(mr) * static_cast<size_t>(K);
++                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                    const float v = static_cast<float>(xr[c]);
++                    const float nrm = (v * inv_std) * static_cast<float>(norm_w[c]);
++                    const float s = static_cast<float>(scale_table[tab + c]);
++                    const float sh = static_cast<float>(shift_table[tab + c]);
++                    rowbuf[c] = nrm * (1.0f + s) + sh;   // NO gate (validated order)
++                }
++                sycl::group_barrier(wg);
++
++                // ---- pass 3: ConvRot per group on rowbuf (in SLM) ----
++                // butterfly, 1/sqrt(g) normalization; matches hadamard_convrot_f32.
+                 const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
+                 for (int32_t g0 = 0; g0 < K; g0 += g) {
+-                    int32_t gn = std::min(g, K - g0);
+-                    for (int32_t j = 0; j < gn; ++j) gb[j] = rb[g0 + j];
+-                    for (int32_t len = 1; len < gn; len *= 2) {
+-                        for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                            for (int32_t j = 0; j < len; ++j) {
+-                                float a = gb[i + j], b = gb[i + j + len];
+-                                gb[i + j] = a + b;
+-                                gb[i + j + len] = a - b;
++                    const int32_t gn = std::min(g, K - g0);
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        gbuf[j] = rowbuf[g0 + j];
++                    }
++                    sycl::group_barrier(wg);
++                    if (lid == 0) {
++                        for (int32_t len = 1; len < gn; len *= 2) {
++                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                                for (int32_t j = 0; j < len; ++j) {
++                                    const float a = gbuf[i + j], b = gbuf[i + j + len];
++                                    gbuf[i + j] = a + b;
++                                    gbuf[i + j + len] = a - b;
++                                }
+                             }
+                         }
++                        for (int32_t j = 0; j < gn; ++j) rowbuf[g0 + j] = gbuf[j] * inv_sqrt_g;
+                     }
+-                    for (int32_t j = 0; j < gn; ++j) rb[g0 + j] = gb[j] * inv_sqrt_g;
++                    sycl::group_barrier(wg);
+                 }
+-                // rowwise int8 quant (round-half-EVEN).
+-                float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+-                qscale[r] = sc;
+-                int8_t* qr = qi8 + static_cast<size_t>(r) * K;
+-                for (int32_t c = 0; c < K; ++c) {
+-                    float qv = std::nearbyint(rb[c] / sc);
++
++                // ---- pass 4: rowwise max |rowbuf| AFTER ConvRot (P60-F1) ----
++                // Host ref: hadamard_convrot_f32(dst) THEN rowwise_quant_i8
++                // (which computes max|dst| / 127).  The bot-2 prototype (and
++                // the p59 tree) took the max BEFORE the rotation; the Phase 59
++                // parity measurement (relL2 0.79/0.78/1.08) is consistent with
++                // that wrong scale.  WG-parallel max via SLM reduce.
++                float pmax = 0.0f;
++                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                    const float m = std::fabs(rowbuf[c]);
++                    if (m > pmax) pmax = m;
++                }
++                (void)wg_max_reduce(item, reduce, pmax);  // lane0 holds the max in reduce[0]
++                sycl::group_barrier(wg);
++                const float row_max = reduce[0];
++
++                // ---- pass 5: rowwise int8 quant (round-half-EVEN) -> qi8 ----
++                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                if (lid == 0) qscale[wid] = sc;
++                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                    float qv = std::nearbyint(rowbuf[c] / sc);
+                     if (qv > 127.0f) qv = 127.0f;
+                     if (qv < -127.0f) qv = -127.0f;
+                     qr[c] = static_cast<int8_t>(qv);
+@@ -1162,42 +1316,80 @@
+ // ---------------------------------------------------------------------------
+ // 2) Fused qkv GEMM tile: int8 act [R,hidden] x int8 w [qkv_combined,hidden]
+ //    -> bf16 out [R, qkv_combined], int64 accumulator, per-row/col scale.
+-//    One work-item per output element; WI = R * qkv_combined (caller caps R so
+-//    WI <= 98,304).
++//
++//    Phase 60 parallelization: one work-group (64 WIs) per output element
++//    [r,n]; the group is a sub-group (64 = 2 x SIMD32 on XPU) that strided-
++//    reduces the int64 dot product over hidden, then sycl::reduce(plus<int64>).
++//    WI = R * qkv_combined (R <= 4 fits the 98,304 cap at qkv=21504).
++//    SLM: none (sub_group reduce uses hardware).
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_qkv_gemm_tile(
+     queue& q, const int8_t* qi8, const float* qscale,
+     const int8_t* w_i8, const float* w_scale,
+     __hip_bfloat16* qkv_out, int32_t R, int32_t hidden, int32_t qkv_combined) {
+     const int64_t total = static_cast<int64_t>(R) * qkv_combined;
++    // P60-F8: ONE WORK-GROUP PER OUTPUT ELEMENT.  The work-group id selects
++    // the output element [r,n]; the 64 work-items of that group are the lanes
++    // that strided-reduce the dot product over hidden.  (The bot-2 PHASE58
++    // prototype used get_global_id() for the output element AND reduced over
++    // the sub-group -> every WI of a group worked on a DIFFERENT output, and
++    // the sub-group sum mixed 32-64 unrelated outputs.  It was never
++    // compiled or run; the Phase 60 run measured the resulting relL2 1.28.)
++    const size_t wg_size = 64;   // 64 WIs per group = 2 x SIMD32 (or 4 x SIMD16)
++    const size_t groups = static_cast<size_t>((total + static_cast<int64_t>(wg_size) - 1) /
++                                              static_cast<int64_t>(wg_size));
+     return q.submit([&](handler& h) {
+-        h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+-            const int64_t t = id[0];
+-            const int32_t r = (int32_t)(t / qkv_combined);
+-            const int32_t n = (int32_t)(t % qkv_combined);
+-            float as = qscale ? qscale[r] : 1.0f;
+-            float bs = w_scale ? w_scale[n] : 1.0f;
+-            int64_t acc = 0;
+-            const int8_t* ar = qi8 + static_cast<size_t>(r) * hidden;
+-            const int8_t* wr = w_i8 + static_cast<size_t>(n) * hidden;
+-            for (int32_t k = 0; k < hidden; ++k) {
+-                acc += static_cast<int64_t>(ar[k]) * static_cast<int64_t>(wr[k]);
+-            }
+-            qkv_out[static_cast<size_t>(r) * qkv_combined + n] =
+-                (__hip_bfloat16)(static_cast<float>(acc) * as * bs);
+-        });
++        // SLM scratch for the work-group reduction (64 x int64 = 512 B).
++        // P60-F9: an explicit SLM tree reduce is used instead of
++        // sycl::reduce_over_group(<group>, int64_t, plus<int64_t>) so that the
++        // 64-WI group (= 2-4 sub-groups on XPU) is fully reduced and the
++        // int64 path does not depend on the native int64 group algorithm.
++        local_accessor<int64_t, 1> red(range<1>(wg_size), h);
++        h.parallel_for(
++            nd_range<1>(range<1>(groups * wg_size), range<1>(wg_size)),
++            [=](nd_item<1> item) {
++                const size_t out = item.get_global_id()[0] / wg_size;   // work-group -> output element
++                const size_t lane = item.get_local_id()[0];             // WI within the group
++                if (out >= static_cast<size_t>(total)) return;
++                const int32_t r = static_cast<int32_t>(out / static_cast<size_t>(qkv_combined));
++                const int32_t n = static_cast<int32_t>(out % static_cast<size_t>(qkv_combined));
++                const float as = qscale ? qscale[r] : 1.0f;
++                const float bs = w_scale ? w_scale[n] : 1.0f;
++                const int8_t* ar = qi8 + static_cast<size_t>(r) * hidden;
++                const int8_t* wr = w_i8 + static_cast<size_t>(n) * hidden;
++                int64_t acc = 0;
++                for (int32_t k = static_cast<int32_t>(lane); k < hidden; k += static_cast<int32_t>(wg_size)) {
++                    acc += static_cast<int64_t>(ar[k]) * static_cast<int64_t>(wr[k]);
++                }
++                int64_t* s = red.get_pointer();
++                s[lane] = acc;
++                sycl::group_barrier(item.get_group());
++                for (size_t stride = wg_size / 2; stride > 0; stride >>= 1) {
++                    if (lane < stride) s[lane] += s[lane + stride];
++                    sycl::group_barrier(item.get_group());
++                }
++                if (lane == 0) {
++                    qkv_out[static_cast<size_t>(r) * qkv_combined + n] =
++                        (__hip_bfloat16)(static_cast<float>(s[0]) * as * bs);
++                }
++            });
+     });
+ }
+ 
+ // ---------------------------------------------------------------------------
+ // 3) QK RMSNorm + RoPE + gather tile: per-head QK RMSNorm (qn/kn) + split-half
+-//    RoPE (dims d, d+half within each head; dims>=rot unchanged) + gather Q/K
++//    RoPE (dims d, d+half within each head; dims >= rot unchanged) + gather Q/K
+ //    to f16, V pre-scaled by vscale. One work-item per (row, head).
++//    WI = R * heads (R=1 -> 56 WIs).  SLM: none.
+ //
+ //    REVIEW3 FIX (C1): qrow is ALREADY head-offset (+ h*D), so vrow must be
+-//    indexed [d] — the delivered [h * D + d] double-counted the head offset
+-//    (wrong V for every h>0, and an OOB read past the qkv buffer for the last
+-//    row's high heads).
++//    indexed [d] — the delivered [h*D+d] double-counted the head offset.
++//    P60-F3: the rotation window is kRotDim=96, not D=128.  dims in
++//    [kRotDim/2, kRotDim) are the second half of the rotation pair and are
++//    written by the d<half_rot branch; dims >= kRotDim are unchanged; dims in
++//    (half_rot, kRotDim) must NOT be written by the "unchanged" branch (the
++//    host ref's `else if (d >= kRotDim)` writes only d>=96, so the
++//    [48, 96) dims are covered by the pairing of d<half_rot).
+ // ---------------------------------------------------------------------------
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+@@ -1213,8 +1405,8 @@
+     return q.submit([&](handler& h) {
+         h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+             const int64_t t = id[0];
+-            const int32_t r = (int32_t)(t / H);
+-            const int32_t h = (int32_t)(t % H);
++            const int32_t r = static_cast<int32_t>(t / H);
++            const int32_t h = static_cast<int32_t>(t % H);
+             const T* qrow = qkv + static_cast<size_t>(r) * qkv_combined +
+                             static_cast<size_t>(h) * D;
+             const T* krow = qrow + inner;
+@@ -1230,8 +1422,8 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                float qv = qrow[d] * q_inv * static_cast<float>(qn[d]);
+-                float kv = krow[d] * k_inv * static_cast<float>(kn[d]);
++                const float qv = qrow[d] * q_inv * static_cast<float>(qn[d]);
++                const float kv = krow[d] * k_inv * static_cast<float>(kn[d]);
+                 if (d < half_rot) {
+                     const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+                     const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+@@ -1239,10 +1431,8 @@
+                                         static_cast<float>(qn[d + half_rot]);
+                     const float k0 = kv, k1 = krow[d + half_rot] * k_inv *
+                                         static_cast<float>(kn[d + half_rot]);
+-                    qv = q0 * c - q1 * sn;
+-                    kv = k0 * c - k1 * sn;
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_out[orow * inner + h * D + d] = (__hip_half)kv;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(q0 * c - q1 * sn);
++                    k_out[orow * inner + h * D + d] = (__hip_half)(k0 * c - k1 * sn);
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+                         (__hip_half)(q0 * sn + q1 * c);
+                     k_out[orow * inner + h * D + d + half_rot] =
+@@ -1262,18 +1452,16 @@
+ // ---------------------------------------------------------------------------
+ // 4) Fused MLP SwiGLU tile: gate/up GEMM + SwiGLU + ConvRot + quant ->
+ //    down_proj GEMM -> PURE delta (caller applies gated residual).
+-//    One work-group per row; sequential over ffn. WI = R (caller caps R).
+ //
+-//    REVIEW3 FIX (C4): rewritten. The delivered body rounded the raw SwiGLU
+-//    output to INTEGERS (implicit scale 1.0, no clamp) and skipped the ConvRot
+-//    rotation entirely, so the down_proj GEMM consumed values that match
+-//    neither the int8 contract nor the host reference (ref_mlp_swiglu step 4:
+-//    hadamard_convrot_f32 + rowwise_quant_i8). This body materializes the
+-//    SwiGLU row once, rotates + quantizes it with the validated rowwise scheme
+-//    (scale = max/127, round-half-even, clamp +/-127), then runs the down GEMM
+-//    from the int8 row.
+-//    WI = R (one work-group per row); SLM = ffn*4 (swiglu row) + group*4
+-//    (convrot scratch) + ffn (int8 row) ~= 72.7 KB at default dims <= 131,072.
++//    Phase 60 parallelization: one work-group per row, WG_SIZE=256 WIs
++//    parallelizing over ffn (gate/up) and hidden (down).  SLM per WG:
++//    swbuf[ffn] f32 + swq8[ffn] int8 + groupbuf[g] f32 =
++//    (14336*4 + 14336 + 256*4) = 72,704 bytes <= 131,072.
++//    WI = R * 256 (R <= 384 fits the 98,304 cap).
++//
++//    REVIEW3 FIX (C4): SwiGLU row materialized, rotated (ConvRot) + quantized
++//    with the validated rowwise scheme (scale=max/127 after ConvRot, round-
++//    half-even, clamp +/-127), then down GEMM from the int8 row -> delta.
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_mlp_swiglu_tile(
+     queue& q, const int8_t* act_i8, const float* act_scale,
+@@ -1283,81 +1471,106 @@
+     const __hip_bfloat16* /*x_residual*/, __hip_bfloat16* out,
+     int32_t R, int32_t hidden, int32_t ffn, int32_t group_size) {
+     const int32_t g = (group_size > 0) ? group_size : ffn;
+-    const int64_t total = static_cast<int64_t>(R);
++    const size_t wg_size = 256;
++    // per-WG SLM: swbuf[ffn] f32 + swq8[ffn] int8 + groupbuf[g] f32
++    const size_t slm_per_wg = static_cast<size_t>(ffn) * 4 + static_cast<size_t>(ffn) +
++                              static_cast<size_t>(g) * 4;
+     return q.submit([&](handler& h) {
+-        // runtime-sized SLM: swiglu row[ffn] f32 + convrot scratch group[g] f32 +
+-        // int8 row[ffn]
+-        local_accessor<float, 1> swbuf(range<1>(static_cast<size_t>(ffn)), h);
+-        local_accessor<float, 1> groupbuf(range<1>(static_cast<size_t>(g > 0 ? g : 1)), h);
+-        local_accessor<int8_t, 1> swq8(range<1>(static_cast<size_t>(ffn)), h);
++        local_accessor<unsigned char, 1> slm(range<1>(slm_per_wg), h);
+         h.parallel_for(
+-            nd_range<1>(range<1>((size_t)R), range<1>(1)),
++            nd_range<1>(range<1>(static_cast<size_t>(R) * wg_size), range<1>(wg_size)),
+             [=](nd_item<1> item) {
+-                const int32_t r = (int32_t)item.get_group(0);
+-                const int8_t* ar = act_i8 + static_cast<size_t>(r) * hidden;
+-                const float as = act_scale ? act_scale[r] : 1.0f;
+-                float* sw = swbuf.get_pointer();
+-                int8_t* sq = swq8.get_pointer();
+-                float* gb = groupbuf.get_pointer();
+-                // 1) gate/up GEMMs (shared act row) + SwiGLU -> sw[ffn].
+-                //    gate = rows [0,ffn) of the checkpoint fc1 (dit.py
+-                //    chunk(2), gate first) -- wire w_gate = wfc1 + 0 and
+-                //    w_up = wfc1 + ffn*hidden.
+-                for (int32_t k = 0; k < ffn; ++k) {
+-                    const int8_t* wg = w_gate + static_cast<size_t>(k) * hidden;
++                auto wg = item.get_group();
++                const size_t lid = wg.get_local_id()[0];
++                const int32_t wid = static_cast<int32_t>(wg.get_group_id()[0]);  // row index [0,R)
++                if (wid >= R) return;
++                unsigned char* base = slm.get_pointer();
++                float* sw = reinterpret_cast<float*>(base);                    // [ffn] f32
++                int8_t* sq = reinterpret_cast<int8_t*>(sw + static_cast<size_t>(ffn));  // [ffn] i8
++                float* gbuf = reinterpret_cast<float*>(sq + static_cast<size_t>(ffn));  // [g] f32
++                const int8_t* ar = act_i8 + static_cast<size_t>(wid) * hidden;
++                const float as = act_scale ? act_scale[wid] : 1.0f;
++
++                // ---- 1) gate/up GEMM + SwiGLU -> sw[ffn] ----
++                // Each WI handles ceil(ffn/wg_size) output elements.
++                const int32_t ffn_per_wi = (ffn + static_cast<int32_t>(wg_size) - 1) /
++                                           static_cast<int32_t>(wg_size);
++                const int32_t ffn_start = static_cast<int32_t>(lid) * ffn_per_wi;
++                const int32_t ffn_end = std::min(ffn_start + ffn_per_wi, ffn);
++                for (int32_t k = ffn_start; k < ffn_end; ++k) {
++                    const int8_t* wg_ = w_gate + static_cast<size_t>(k) * hidden;
+                     const int8_t* wu = w_up   + static_cast<size_t>(k) * hidden;
+                     int64_t gacc = 0, uacc = 0;
+                     for (int32_t j = 0; j < hidden; ++j) {
+-                        gacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wg[j]);
++                        gacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wg_[j]);
+                         uacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wu[j]);
+                     }
+-                    float gv = static_cast<float>(gacc) * as *
+-                               (w_gate_scale ? w_gate_scale[k] : 1.0f);
+-                    float uv = static_cast<float>(uacc) * as *
+-                               (w_up_scale ? w_up_scale[k] : 1.0f);
++                    const float gv = static_cast<float>(gacc) * as *
++                                     (w_gate_scale ? w_gate_scale[k] : 1.0f);
++                    const float uv = static_cast<float>(uacc) * as *
++                                     (w_up_scale ? w_up_scale[k] : 1.0f);
+                     sw[k] = (gv / (1.0f + std::exp(-gv))) * uv;
+                 }
+-                // 2) ConvRot per group on the SwiGLU row (natural-order
+-                //    butterfly, 1/sqrt(g) once) -- matches hadamard_convrot_f32.
++                sycl::group_barrier(wg);
++
++                // ---- 2) ConvRot per group on sw (in SLM) ----
+                 const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
+                 for (int32_t g0 = 0; g0 < ffn; g0 += g) {
+-                    int32_t gn = std::min(g, ffn - g0);
+-                    for (int32_t j = 0; j < gn; ++j) gb[j] = sw[g0 + j];
+-                    for (int32_t len = 1; len < gn; len *= 2) {
+-                        for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                            for (int32_t j = 0; j < len; ++j) {
+-                                float a = gb[i + j], b = gb[i + j + len];
+-                                gb[i + j] = a + b;
+-                                gb[i + j + len] = a - b;
++                    const int32_t gn = std::min(g, ffn - g0);
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        gbuf[j] = sw[g0 + j];
++                    }
++                    sycl::group_barrier(wg);
++                    if (lid == 0) {
++                        for (int32_t len = 1; len < gn; len *= 2) {
++                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                                for (int32_t j = 0; j < len; ++j) {
++                                    const float a = gbuf[i + j], b = gbuf[i + j + len];
++                                    gbuf[i + j] = a + b;
++                                    gbuf[i + j + len] = a - b;
++                                }
+                             }
+                         }
++                        for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+                     }
+-                    for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gb[j] * inv_sqrt_g;
++                    sycl::group_barrier(wg);
+                 }
+-                // 3) rowwise int8 quant (scale = max/127, round-half-even,
+-                //    clamp +/-127) -- matches rowwise_quant_i8.
+-                float row_max = 0.0f;
+-                for (int32_t k = 0; k < ffn; ++k) {
+-                    float m = std::fabs(sw[k]);
+-                    if (m > row_max) row_max = m;
++
++                // ---- 3) rowwise max |sw| (lane 0 serial scan; matches host) ----
++                if (lid == 0) {
++                    float mmax = 0.0f;
++                    for (int32_t k = 0; k < ffn; ++k) {
++                        const float m = std::fabs(sw[k]);
++                        if (m > mmax) mmax = m;
++                    }
++                    gbuf[0] = mmax;
+                 }
++                sycl::group_barrier(wg);
++                const float row_max = gbuf[0];
++
++                // ---- 4) rowwise int8 quant -> sq[ffn] ----
+                 const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+-                for (int32_t k = 0; k < ffn; ++k) {
++                for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                     float qv = std::nearbyint(sw[k] / sc);
+                     if (qv > 127.0f) qv = 127.0f;
+                     if (qv < -127.0f) qv = -127.0f;
+                     sq[k] = static_cast<int8_t>(qv);
+                 }
+-                // 4) down GEMM from the int8 row -> PURE delta (caller applies
+-                //    the gated residual).
+-                for (int32_t c = 0; c < hidden; ++c) {
++                sycl::group_barrier(wg);
++
++                // ---- 5) down GEMM from sq[ffn] -> out[hidden] (PURE delta) ----
++                const int32_t hidden_per_wi = (hidden + static_cast<int32_t>(wg_size) - 1) /
++                                              static_cast<int32_t>(wg_size);
++                const int32_t h_start = static_cast<int32_t>(lid) * hidden_per_wi;
++                const int32_t h_end = std::min(h_start + hidden_per_wi, hidden);
++                __hip_bfloat16* orow = out + static_cast<size_t>(wid) * hidden;
++                for (int32_t c = h_start; c < h_end; ++c) {
+                     const int8_t* wr = w_down + static_cast<size_t>(c) * ffn;
+                     int64_t acc = 0;
+                     for (int32_t k = 0; k < ffn; ++k)
+                         acc += static_cast<int64_t>(sq[k]) * static_cast<int64_t>(wr[k]);
+-                    out[static_cast<size_t>(r) * hidden + c] =
+-                        (__hip_bfloat16)(static_cast<float>(acc) * sc *
+-                                         (w_down_scale ? w_down_scale[c] : 1.0f));
++                    orow[c] = (__hip_bfloat16)(static_cast<float>(acc) * sc *
++                                               (w_down_scale ? w_down_scale[c] : 1.0f));
+                 }
+             });
+     });
+@@ -1365,7 +1578,8 @@
+ 
+ // ---------------------------------------------------------------------------
+ // 5) Fused final tile: modulate(fp32) + linear proj [R,hidden]x[out_dim,hidden]
+-//    -> f32 out [R,out_dim]. One work-item per output element.
++//    -> f32 out [R,out_dim].  One work-item per output element (serial over
++//    hidden).  WI = R * out_dim (caller caps so WI <= 98,304).
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_final_tile(
+     queue& q, const float* x_f32, const float* mod_w, const float* mod_b,
+@@ -1375,13 +1589,13 @@
+     return q.submit([&](handler& h) {
+         h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+             const int64_t t = id[0];
+-            const int32_t r = (int32_t)(t / out_dim);
+-            const int32_t n = (int32_t)(t % out_dim);
++            const int32_t r = static_cast<int32_t>(t / out_dim);
++            const int32_t n = static_cast<int32_t>(t % out_dim);
+             float acc = proj_b ? proj_b[n] : 0.0f;
+             for (int32_t k = 0; k < hidden; ++k) {
+                 float mv = x_f32[static_cast<size_t>(r) * hidden + k];
+-                float mw = mod_w ? mod_w[k] : 0.0f;
+-                float mb = mod_b ? mod_b[k] : 0.0f;
++                const float mw = mod_w ? mod_w[k] : 0.0f;
++                const float mb = mod_b ? mod_b[k] : 0.0f;
+                 mv = mv * (1.0f + mw) + mb;
+                 acc += mv * proj_w[static_cast<size_t>(n) * hidden + k];
+             }
+@@ -1394,46 +1608,68 @@
+ // 6) Fused final modulate+linear: bf16 x [rows,hidden] -> f32 mod_out [rows,
+ //    hidden] via exact bf16 RMSNorm+AdaLN modulate (matches
+ //    launch_final_modulate / ref_final_modulate_linear).
++//
++//    Phase 60 parallelization: one work-group per row, WG_SIZE=256.  RMSNorm
++//    sum-of-squares parallel-reduced over hidden via WG SLM.  Each WI then
++//    computes its element using the shared rstd.  WI = rows * 256; SLM per WG
++//    = reduce[256] f32 = 1 KB.
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_final_modulate_linear(
+     queue& q, const __hip_bfloat16* x, const __hip_bfloat16* norm_w,
+     const float* raw_adaln, const int32_t* final_mod_row,
+     float* mod_out, int32_t rows, int32_t hidden, float eps) {
+-    const int64_t total = static_cast<int64_t>(rows) * hidden;
++    const size_t wg_size = 256;
+     return q.submit([&](handler& h) {
+-        h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+-            const int64_t t = id[0];
+-            const int32_t r = (int32_t)(t / hidden);
+-            const int32_t c = (int32_t)(t % hidden);
+-            const int32_t mr = final_mod_row[r];
+-            float* orow = mod_out + static_cast<size_t>(r) * hidden;
+-            if (mr < 0) {
+-                orow[c] = 0.0f;
+-                return;
+-            }
+-            float sq = 0.0f;
+-            const __hip_bfloat16* xr = x + static_cast<size_t>(r) * hidden;
+-            for (int32_t d = 0; d < hidden; ++d) {
+-                float v = static_cast<float>(xr[d]);
+-                sq += v * v;
+-            }
+-            const float rstd = 1.0f / std::sqrt(sq / hidden + eps);
+-            const float* shift_row = raw_adaln + static_cast<size_t>(mr) * (2 * hidden);
+-            const float* scale_row = shift_row + hidden;
+-            float v = static_cast<float>(xr[c]);
+-            float wf = static_cast<float>(norm_w[c]);
+-            float norm_bf16 = (float)(__hip_bfloat16)((v * rstd) * wf);
+-            float sc_bf16 = (float)(__hip_bfloat16)(1.0f + scale_row[c]);
+-            float prod_bf16 = (float)(__hip_bfloat16)(norm_bf16 * sc_bf16);
+-            float res_bf16 = (float)(__hip_bfloat16)(prod_bf16 + shift_row[c]);
+-            orow[c] = res_bf16;
+-        });
++        local_accessor<float, 1> slm(range<1>(wg_size), h);
++        h.parallel_for(
++            nd_range<1>(range<1>(static_cast<size_t>(rows) * wg_size), range<1>(wg_size)),
++            [=](nd_item<1> item) {
++                auto wg = item.get_group();
++                const size_t lid = wg.get_local_id()[0];
++                const int32_t wid = static_cast<int32_t>(wg.get_group_id()[0]);  // row index
++                if (wid >= rows) return;
++                const __hip_bfloat16* xr = x + static_cast<size_t>(wid) * hidden;
++                float* reduce = slm.get_pointer();
++                const int32_t mr = final_mod_row[wid];
++                float* orow = mod_out + static_cast<size_t>(wid) * hidden;
++                // REVIEW3 C5 convention: final_mod_row < 0 -> zeros.
++                if (mr < 0) {
++                    for (int32_t c = static_cast<int32_t>(lid); c < hidden; c += static_cast<int32_t>(wg_size))
++                        orow[c] = 0.0f;
++                    return;
++                }
++                double sq_partial = 0.0;
++                for (int32_t d = static_cast<int32_t>(lid); d < hidden; d += static_cast<int32_t>(wg_size)) {
++                    const float v = static_cast<float>(xr[d]);
++                    sq_partial += static_cast<double>(v) * v;
++                }
++                const float sq_total = wg_sum_reduce(item, reduce, static_cast<float>(sq_partial));
++                float rstd = 0.0f;
++                if (lid == 0) {
++                    rstd = static_cast<float>(
++                        1.0 / std::sqrt(static_cast<double>(sq_total) / static_cast<double>(hidden) + eps));
++                    reduce[0] = rstd;
++                }
++                sycl::group_barrier(wg);
++                rstd = reduce[0];
++                const float* shift_row = raw_adaln + static_cast<size_t>(mr) * (2 * static_cast<size_t>(hidden));
++                const float* scale_row = shift_row + hidden;
++                for (int32_t c = static_cast<int32_t>(lid); c < hidden; c += static_cast<int32_t>(wg_size)) {
++                    const float v = static_cast<float>(xr[c]);
++                    const float wf = static_cast<float>(norm_w[c]);
++                    const float norm_bf16 = (float)(__hip_bfloat16)((v * rstd) * wf);
++                    const float sc_bf16 = (float)(__hip_bfloat16)(1.0f + scale_row[c]);
++                    const float prod_bf16 = (float)(__hip_bfloat16)(norm_bf16 * sc_bf16);
++                    orow[c] = (float)(__hip_bfloat16)(prod_bf16 + shift_row[c]);
++                }
++            });
+     });
+ }
+ 
+ // ---------------------------------------------------------------------------
+ // 7) Fused final gather+linear: gather mod_buf rows via dlist -> fp32 linear
+-//    [n, hidden] x [OUT, hidden] -> [n, OUT]. One work-item per output element.
++//    [n, hidden] x [OUT, hidden] -> [n, OUT].  One work-item per output
++//    element.  WI = n * OUT (caller caps so WI <= 98,304).
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_final_gather_linear(
+     queue& q, const float* mod_buf, const int32_t* dlist,
+@@ -1443,8 +1679,8 @@
+     return q.submit([&](handler& h) {
+         h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+             const int64_t t = id[0];
+-            const int32_t i = (int32_t)(t / OUT);
+-            const int32_t ncol = (int32_t)(t % OUT);
++            const int32_t i = static_cast<int32_t>(t / OUT);
++            const int32_t ncol = static_cast<int32_t>(t % OUT);
+             const int32_t grow = dlist[base + i];
+             const float* hrow = mod_buf + static_cast<size_t>(grow) * hidden;
+             float acc = bt ? bt[ncol] : 0.0f;

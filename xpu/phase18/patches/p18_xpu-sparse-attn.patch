@@ -1,0 +1,116 @@
+diff -ruN p17/xpu-sparse-attn/src/attn_sparse_xpu.cpp p18/xpu-sparse-attn/src/attn_sparse_xpu.cpp
+--- a/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 06:56:11.771711117 +0000
++++ b/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 08:42:34.327329701 +0000
+@@ -146,21 +146,22 @@
+     const float* __restrict q_blk_mean,   // [H,NQ,D]
+     const float* __restrict k_blk_mean,   // [H,NK,D]
+     const bf16* __restrict proxy,         // [H,NQ,NK] ordered fp16
++    const float* __restrict v_scale,      // [H,D]  phase 18: epilogue scale (was undeclared)
+     int32_t S_q, int32_t S_kv, int32_t H, int32_t D, float attn_scale,
+     float topk_ratio, int32_t topk_min, int32_t topk_cap,
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal,
+-    int32_t NQ, int32_t NK, nd_item<1> it, handler& cgh) {  // phase 17: handler for local_accessor
++    int32_t NQ, int32_t NK, nd_item<1> it,
++    local_accessor<bf16, 2> smem_q,
++    local_accessor<bf16, 2> smem_k,
++    local_accessor<float, 1> smem_cand) {
++    // phase 18: SYCL kernels take local_accessor by value, not handler&; the
++    // command-group handler constructs all three accessors in the launcher.
+     const int32_t slot = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_slots = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+     const int32_t sub = tid / 32, lane = tid % 32;
+     const auto sg = it.get_sub_group();
+ 
+-    local_accessor<bf16, 2> smem_q{range<2>(64, D), cgh};  // phase 17: SYCL 2020 ctor
+-    local_accessor<bf16, 2> smem_k{range<2>(kBlockTokens, D), cgh};
+-    // candidate buffer: [topk_cap] value (f32) + [topk_cap] index (f32 as bits)
+-    local_accessor<float, 1> smem_cand{range<1>(kTopkCap * 2), cgh};
+-
+     for (int32_t idx = slot; idx < H * NQ; idx += num_slots) {
+         const int32_t h = idx / NQ;
+         const int32_t qb = idx % NQ;
+@@ -306,7 +307,9 @@
+         for (int32_t kb = lane; kb < NK; kb += 32) {
+             bool selected = false;
+             for (int32_t i = 0; i < cand_cnt; ++i) {
+-                if (static_cast<int32_t>(bit_cast<uint16_t>(smem_cand[i * 2 + 1])) == kb) {
++                // phase 18: the candidate index is stored as float(smem_cand[i*2+1])
++                // (exact for indices < 2^24), so compare as an integer value.
++                if (static_cast<int32_t>(smem_cand[i * 2 + 1]) == kb) {
+                     selected = true;
+                     break;
+                 }
+@@ -388,22 +391,32 @@
+     base += H * NQ * NK * sizeof(bf16);
+     float* v_scale = reinterpret_cast<float*>(base);
+ 
+-    // v_scale placeholder (real: per-head V absmax / 127)
+-    q.fill(v_scale, 1.0f, H * D);
++    // v_scale placeholder (real: per-head V absmax / 127).
++    // phase 18: SYCL 2020 queue::fill is fill<T>(void* ptr, const T& value,
++    // size_t count) — templated, so host-stub (non-template fill) and oneAPI
++    // differ on it.  A tiny 1-D parallel_for is the portable spelling and
++    // keeps the fill a device-side overwrite (no host access to device ptr).
++    q.parallel_for(range<1>(static_cast<size_t>(H) * D),
++                   [=](id<1> idx) { v_scale[idx[0]] = 1.0f; });
+ 
+     range<3> gws(static_cast<size_t>((NK + 7) / 8),
+                  static_cast<size_t>((NQ + 7) / 8),
+                  static_cast<size_t>(H));
+     range<3> lws(kThreadsPerWG, 1, 1);
+-    return q.parallel_for(
+-        nd_range<3>(gws, lws),
+-        [=](nd_item<3> it) {
+-            sparse_prep_kernel(static_cast<const bf16*>(q_bf16), q_stride,
+-                               static_cast<const bf16*>(k_bf16), k_stride,
+-                               static_cast<const bf16*>(v_bf16), v_stride,
+-                               q_blk_mean, k_blk_mean, proxy, v_scale,
+-                               S_q, S_kv, H, D, NQ, NK, it);
+-        });
++    // phase 18: q.submit(cgh.parallel_for(...)) is the portable spelling for
++    // an nd_range<3> launch (oneAPI's queue::parallel_for does not accept a
++    // 3-D nd_range; handler::parallel_for does).
++    return q.submit([&](handler& cgh) {
++        cgh.parallel_for(
++            nd_range<3>(gws, lws),
++            [=](nd_item<3> it) {
++                sparse_prep_kernel(static_cast<const bf16*>(q_bf16), q_stride,
++                                   static_cast<const bf16*>(k_bf16), k_stride,
++                                   static_cast<const bf16*>(v_bf16), v_stride,
++                                   q_blk_mean, k_blk_mean, proxy, v_scale,
++                                   S_q, S_kv, H, D, NQ, NK, it);
++            });
++    });
+ }
+ 
+ sycl::event launch_attn_sparse_xpu(queue& q,
+@@ -433,19 +446,25 @@
+     range<1> gws(static_cast<size_t>(num_wgs) * kThreadsPerWG);
+     range<1> lws(kThreadsPerWG);
+     return q.submit([&](handler& cgh) {
++        // phase 18: local_accessor is constructed from the command-group
++        // handler here and passed to the kernel by value (a handler& is not a
++        // valid SYCL kernel parameter).
++        local_accessor<bf16, 2> smem_q{range<2>(64, D), cgh};
++        local_accessor<bf16, 2> smem_k{range<2>(kBlockTokens, D), cgh};
++        local_accessor<float, 1> smem_cand{range<1>(kTopkCap * 2), cgh};
+         cgh.parallel_for(
+             nd_range<1>(gws, lws),
+-            [=, &cgh](nd_item<1> it) {
++            [=](nd_item<1> it) {
+                 attn_sparse_fused_kernel(static_cast<const bf16*>(q_bf16), q_stride,
+                                          static_cast<const bf16*>(k_bf16), k_stride,
+                                          static_cast<const bf16*>(v_bf16), v_stride,
+                                          static_cast<bf16*>(out_bf16),
+                                          static_cast<int64_t>(H) * D,
+-                                         q_blk_mean, k_blk_mean, proxy,
++                                         q_blk_mean, k_blk_mean, proxy, v_scale,
+                                          S_q, S_kv, H, D, attn_scale,
+                                          cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
+                                          cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal,
+-                                         NQ, NK, it, cgh);
++                                         NQ, NK, it, smem_q, smem_k, smem_cand);
+             });
+     });
+ }

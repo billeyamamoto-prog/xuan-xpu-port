@@ -1,0 +1,391 @@
+--- p10_long_dit_p75.cpp	2026-12-25 11:57:27.999133219 +0000
++++ p10_long_dit.cpp	2026-12-25 12:36:05.140125966 +0000
+@@ -73,6 +73,13 @@
+ // Phase-55 micro-optimizations (P11_ATTN_MICRO: bit 1 = qkv GEMM column skip
+ // via compact outputs + pure-copy scatters; bit 2 = default chunk 16384).
+ #include "p11_attn_micro.hpp"
++// Phase-76: validated fused KV/MLP module (p73 tree: dit_perf_opt.cpp +
++// dit_perf_opt.hpp + xpu_i8_gemm.cpp linked into libp10dit.so).  Additive and
++// opt-in: P10_USE_FUSED_KV=1 / P10_USE_FUSED_MLP=1 (default OFF => the
++// validated dense path below runs byte-identically).  The fused wrappers
++// (launch_fused_kv_projection / launch_fused_mlp_swiglu) are the p73 warm
++// best settings (P68_OPT_FAST/TILE, P71_OPT_PAR=1, warm-up) via env toggles.
++#include "dit_perf_opt.hpp"
+ #include <dlfcn.h>
+ #include <algorithm>
+ #include <cmath>
+@@ -89,6 +96,44 @@
+ using f16 = sycl::half;
+ 
+ // ---------------------------------------------------------------------------
++// Phase-76: p10 fused KV/MLP toggles (env, default OFF) + state.
++//   P10_USE_FUSED_KV=1   -> p10_block KV pass uses launch_fused_kv_projection
++//   P10_USE_FUSED_MLP=1  -> p10_block MLP pass uses launch_fused_mlp_swiglu
++// Both 0/unset: the validated dense path is executed unchanged (bit-identical).
++// On value differences vs the validated dense path inside p10_block (a
++// fused-path parity failure) the fused toggle is fail-closed for the rest of
++// the process (and, with fail_closed=true, the forward call returns -1).
++// ---------------------------------------------------------------------------
++static inline bool p10_env_on(const char* e) {
++    return e && e[0] != 0 && e[0] != '0';
++}
++// True when the fused KV path is configured AND the validated dense path's
++// KV pass for this chunk is NOT altered by P11_ATTN_MICRO bit 1 (the compact
++// kvc/qc qkv-GEMM column skip).  With micro bit 1 on, the dense KV pass
++// skips the Q columns (and gate_msa delta rows are not re-applied) while the
++// fused KV wrapper always computes/records full q/k/v; the two compositions
++// are NOT parity-equivalent, so fused KV is fail-closed (disabled, logged
++// once) when micro bit 1 is set at the same time.
++static bool g_fused_kv_micro_warned = false;
++static bool g_fused_mlp_micro_warned = false;
++static bool g_fused_state_ok = true;   // set false on a fused parity failure
++static bool g_fused_abort = false;      // set true on a fused wrapper error (abort forward)
++
++// BlockWeights (p5_dit_run.cpp, all device INT8 ConvRot + per-row f32 scales)
++// -> DitLayerWeights view (no copy; the buffers are already resident from
++// p6_open).  Carries the norm weights the fused wrappers require.
++static inline xpu_dit_perf_opt::DitLayerWeights p10_layer_weights_view(const BlockWeights& bw) {
++    using namespace xpu_dit_perf_opt;
++    DitLayerWeights dlw;
++    dlw.wqkv = {bw.wqkv, bw.wsqkv, kQkvCombined, kHidden};
++    dlw.wo   = {bw.wo,   bw.wso,   kHidden, kInner};
++    dlw.wfc1 = {bw.wfc1, bw.wsfc1, kFc1Combined, kHidden};
++    dlw.wfc2 = {bw.wfc2, bw.wsfc2, kHidden, kFfn};
++    dlw.n1 = bw.n1; dlw.n2 = bw.n2; dlw.qn = bw.qn; dlw.kn = bw.kn;
++    return dlw;
++}
++
++// ---------------------------------------------------------------------------
+ // omni lgrf_sdp fp16 sidecar bridge (same sidecar as attn_p7_bridge.cpp)
+ // ---------------------------------------------------------------------------
+ using sdp_fn = void (*)(void*, void*, void*, void*, void*, int, int, int, int, void*);
+@@ -234,6 +279,143 @@
+     int64_t alloc_bytes = 0;
+ };
+ 
++// ---------------------------------------------------------------------------
++// Phase-76: validated dense KV-pass / MLP-pass sequences as standalone helpers
++// (identical to the validated p10_block loops; used by the parity gate to
++// materialise the dense reference result into scratch buffers resp. the state
++// buffers).  Never called on the default (toggles off) path.
++// ---------------------------------------------------------------------------
++static void p10_dense_kv_pass(const BlockWeights& bw, P10Ws& w, sycl::queue& q, float vscale,
++                              f16* dk, f16* dv, bool micro_ok) {
++    const int64_t S = w.S, R = w.R;
++    const char* impl = nullptr;
++    bf16* shift_msa = w.mod6[0]; bf16* scale_msa = w.mod6[1];
++    for (int64_t r0 = 0; r0 < S; r0 += R) {
++        const int64_t rows = std::min(R, S - r0);
++        launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
++                                                  w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++        if (micro_ok) {
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv + (int64_t)INNER * HIDDEN, w.qscale,
++                             bw.wsqkv + INNER, 0, nullptr, nullptr, w.kvc, rows, HIDDEN, 2 * INNER, &q, &impl);
++            p11micro::expand_kv(q, w.kvc, w.qkv, rows, INNER);
++        } else {
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++        }
++        launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
++                                       rows, HEADS, HDIM, ROT_DIM, EPS, q);
++        gather_qkv_f16_rows(w.qkv, w.qf, dk, dv, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
++                            HEADS, HDIM, vscale, q);
++    }
++    zero_kv_rows(dk, dv, S, w.Sp, INNER, q);
++    q.wait();
++}
++static void p10_dense_mlp_pass(const BlockWeights& bw, P10Ws& w, sycl::queue& q, bf16* delta_out) {
++    const int64_t S = w.S, R = w.R;
++    const char* impl = nullptr;
++    bf16* shift_mlp = w.mod6[3]; bf16* scale_mlp = w.mod6[4];
++    for (int64_t r0 = 0; r0 < S; r0 += R) {
++        const int64_t rows = std::min(R, S - r0);
++        launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n2, shift_mlp, scale_mlp,
++                                                  w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++        xpu_i8_gemm_bf16(w.qi8, bw.wfc1, w.qscale, bw.wsfc1, 0, nullptr, nullptr, w.fc1, rows, HIDDEN, 28672, &q, &impl);
++        launch_swiglu_convrot_chunked(w.fc1, w.qi8, w.qscale, rows, FFN, q);
++        xpu_i8_gemm_bf16(w.qi8, bw.wfc2, w.qscale, bw.wsfc2, 0, nullptr, nullptr, delta_out + r0 * HIDDEN, rows, FFN, HIDDEN, &q, &impl);
++    }
++    q.wait();
++}
++// Phase-76 parity gate metric (p73-harness style): relL2 / maxabs of fused a
++// vs validated dense b over n 16-bit words, dtype 0 = f16, 1 = bf16, plus
++// non-finite counts and mismatch count.  The p73-validated fused wrappers are
++// NOT bit-identical to the dense path (compact prologue double vs float
++// RMSNorm sum: relL2 ~2.9e-3 level); gate tolerance 3e-3 (p73 harness gate).
++struct P10Cmp { double relL2 = 0.0, maxabs = 0.0; int64_t nonfinite_a = 0, nonfinite_b = 0, mismatch = 0, n = 0; };
++static P10Cmp p10_buf_relL2(sycl::queue& q, const void* a, const void* b, size_t n, int dtype) {
++    P10Cmp r{}; r.n = (int64_t)n;
++    std::vector<unsigned char> ha(n * 2), hb(n * 2);
++    q.memcpy(ha.data(), a, ha.size()).wait();
++    q.memcpy(hb.data(), b, hb.size()).wait();
++    auto conv = [&](uint16_t u) -> float {
++        // dtype 1 = bf16 word: f32 = bits<<16 (exact).  dtype 0 = f16 word:
++        // decode via the hardware-independent bit formula (no half(float)
++        // value conversion, which would treat the word as an integer value).
++        if (dtype == 1) { uint32_t x = (uint32_t)u << 16; float f; std::memcpy(&f, &x, 4); return f; }
++        const uint32_t sign = (uint32_t)(u & 0x8000) << 16;
++        const uint32_t exp = (u >> 10) & 0x1fu;
++        const uint32_t man = u & 0x3ffu;
++        if (exp == 0) {
++            const float f = std::ldexp((float)man, -24);   // subnormal / zero
++            return sign ? -f : f;
++        }
++        if (exp == 0x1fu) { uint32_t x = sign | 0x7f800000u | (man << 13); float f; std::memcpy(&f, &x, 4); return f; }
++        uint32_t bits = sign | ((exp + 112u) << 23) | (man << 13);
++        float f; std::memcpy(&f, &bits, 4); return f;
++    };
++    double num = 0.0, den = 0.0;
++    for (int64_t i = 0; i < (int64_t)n; ++i) {
++        uint16_t ua, ub; std::memcpy(&ua, ha.data() + i * 2, 2); std::memcpy(&ub, hb.data() + i * 2, 2);
++        if (ua != ub) ++r.mismatch;
++        if ((ua & 0x7c00) == 0x7c00) ++r.nonfinite_a;
++        if ((ub & 0x7c00) == 0x7c00) ++r.nonfinite_b;
++        const float fa = conv(ua), fb = conv(ub);
++        const double d = (double)fa - (double)fb;
++        num += d * d; den += (double)fb * (double)fb;
++        const double ad = d < 0 ? -d : d; if (ad > r.maxabs) r.maxabs = ad;
++    }
++    r.relL2 = den > 0.0 ? std::sqrt(num / den) : 0.0;
++    return r;
++}
++// Phase-76: materialise the validated dense KV result into the state buffers
++// (used only when the fused parity gate fails: revert + disable fused).
++static void p10_dense_kv_materialize(const BlockWeights& bw, P10Ws& w, sycl::queue& q, float vscale, bool micro_ok) {
++    const int64_t S = w.S, R = w.R;
++    const char* impl = nullptr;
++    bf16* shift_msa = w.mod6[0]; bf16* scale_msa = w.mod6[1];
++    for (int64_t r0 = 0; r0 < S; r0 += R) {
++        const int64_t rows = std::min(R, S - r0);
++        launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
++                                                  w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++        if (micro_ok) {
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv + (int64_t)INNER * HIDDEN, w.qscale,
++                             bw.wsqkv + INNER, 0, nullptr, nullptr, w.kvc, rows, HIDDEN, 2 * INNER, &q, &impl);
++            p11micro::expand_kv(q, w.kvc, w.qkv, rows, INNER);
++        } else {
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++        }
++        launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
++                                       rows, HEADS, HDIM, ROT_DIM, EPS, q);
++        gather_qkv_f16_rows(w.qkv, w.qf, w.kf, w.vf, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
++                            HEADS, HDIM, vscale, q);
++    }
++    zero_kv_rows(w.kf, w.vf, S, w.Sp, INNER, q);
++    q.wait();
++}
++// Phase-76: KV parity gate.  Fused kf/vf rows [0,S) vs validated dense rows
++// (scratch dk/dv); p73 harness tolerance relL2 <= 3e-3 (fused KV is not
++// bit-identical to dense; compact prologue rounding).  Returns true on PASS;
++// on FAIL the validated dense result is re-materialised into kf/vf and the
++// caller disables the fused toggle for the process.
++static bool p10_fused_kv_gate(const BlockWeights& bw, const P10Ws& w, P10Ws& wm, sycl::queue& q, float vscale, bool micro_ok) {
++    const int64_t S = w.S;
++    f16 *dk = dmalloc<f16>(q, (size_t)w.Sp * INNER);
++    f16 *dv = dmalloc<f16>(q, (size_t)w.Sp * INNER);
++    if (!dk || !dv) { if (dk) sycl::free(dk, q); if (dv) sycl::free(dv, q); return true; }  // no gate possible
++    p10_dense_kv_pass(bw, wm, q, vscale, dk, dv, micro_ok);
++    const P10Cmp ck = p10_buf_relL2(q, w.kf, dk, (size_t)S * INNER, 0);
++    const P10Cmp cv = p10_buf_relL2(q, w.vf, dv, (size_t)S * INNER, 0);
++    int64_t padm = 0;
++    if (w.Sp > S) { const P10Cmp cp = p10_buf_relL2(q, w.kf + S * INNER, dk + S * INNER, (size_t)(w.Sp - S) * INNER, 0); padm = cp.mismatch; }
++    sycl::free(dk, q); sycl::free(dv, q);
++    const double gate = 3e-3;
++    const bool ok = ck.relL2 <= gate && cv.relL2 <= gate && ck.nonfinite_a == 0 && ck.nonfinite_b == 0 &&
++                    cv.nonfinite_a == 0 && cv.nonfinite_b == 0 && padm == 0 && ck.n == S * INNER;
++    std::fprintf(stderr, "[p10][fused-kv-gate] %s k_relL2=%.6e k_maxabs=%.6e k_mismatch=%lld k_nonfinite=%lld/%lld "
++                 "v_relL2=%.6e v_maxabs=%.6e v_mismatch=%lld v_nonfinite=%lld/%lld pad_mismatch=%lld n=%lld\n",
++                 ok ? "PASS" : "FAIL", ck.relL2, ck.maxabs, (long long)ck.mismatch, (long long)ck.nonfinite_a,
++                 (long long)ck.nonfinite_b, cv.relL2, cv.maxabs, (long long)cv.mismatch,
++                 (long long)cv.nonfinite_a, (long long)cv.nonfinite_b, (long long)padm, (long long)(S * INNER));
++    if (!ok) p10_dense_kv_materialize(bw, wm, q, vscale, micro_ok);
++    return ok;
++}
+ // Fail-closed state for the micro path: set once per process at p10_reset
+ // (single-handle-per-process rule makes the global safe — same pattern as
+ // g_stage). False = the flag-1 GEMM column skip must not run.
+@@ -371,8 +553,66 @@
+     bf16* shift_mlp = w.mod6[3]; bf16* scale_mlp = w.mod6[4]; bf16* gate_mlp = w.mod6[5];
+     sdp_fn fn = variant ? g_sc.fp16_fast : g_sc.fp16;
+ 
++    // ---- Phase-76 fused toggles (default OFF => validated dense path) ------
++    // P10_USE_FUSED_KV / P10_USE_FUSED_MLP are read per forward call (env).
++    // fused KV requires: micro bit 1 OFF (g_micro_ok == false; the compact-kvc
++    // dense path is not parity-equivalent to the fused full-q/k/v wrapper) and
++    // the parity gate state OK.  Otherwise the validated dense path runs.
++    const bool want_fused_kv = p10_env_on(std::getenv("P10_USE_FUSED_KV"));
++    const bool want_fused_mlp = p10_env_on(std::getenv("P10_USE_FUSED_MLP"));
++    bool fused_kv = want_fused_kv && !g_micro_ok && g_fused_state_ok;
++    bool fused_mlp = want_fused_mlp && g_fused_state_ok;
++    if (want_fused_mlp && g_micro_ok && !g_fused_mlp_micro_warned) {
++        g_fused_mlp_micro_warned = true;
++        std::fprintf(stderr, "[p10] P10_USE_FUSED_MLP=1 with P11_ATTN_MICRO bit1 on: fused MLP runs (it does "
++                             "not depend on qkv columns); parity vs the validated path is checked per chunk\n");
++    }
++    if (want_fused_kv && g_micro_ok && !g_fused_kv_micro_warned) {
++        g_fused_kv_micro_warned = true;
++        std::fprintf(stderr, "[p10] P10_USE_FUSED_KV=1 with P11_ATTN_MICRO bit1 on: fused KV DISABLED "
++                             "(fail-closed: micro compact-kvc dense path is not parity-equivalent); dense path.\n");
++        fused_kv = false;
++    }
++    if ((want_fused_kv || want_fused_mlp) && !g_fused_state_ok) {
++        std::fprintf(stderr, "[p10] fused KV/MLP disabled for this process after a parity failure\n");
++    }
++    const xpu_dit_perf_opt::DitPerfOptConfig fcfg = [] {
++        xpu_dit_perf_opt::DitPerfOptConfig c;
++        c.use_fused_kv = true; c.use_fused_mlp = true;   // toggles are decided here
++        c.use_fused_final = false; c.weight_resident = false;
++        c.use_xmx_gemm = true; c.f32_fc1_output = true;   // p67/p73 validated settings
++        c.fail_closed = true;
++        return c;
++    }();
++
+     // ---- KV pass -----------------------------------------------------------
+     double t0 = now_ms();
++    if (fused_kv) {
++        // Phase-76: validated fused KV projection wrapper (p73: P69_KV_SLM_CAP
++        // =65536, P68_OPT_TILE=1, P71_OPT_PAR=1, P68_OPT_WARMUP=1 => rt=32,
++        // 2 tiles at R=64; prologue 8192 WI / 65,536 B SLM, RoPE 57,344 WI).
++        // Writes K/V rows [r0,r0+rows) into the persistent kf/vf (pre-scaled V)
++        // and Q rows to the q_out scratch (discarded: the Q pass re-computes
++        // Q exactly like the validated dense path: the KV pass's qf is never
++        // read before the Q pass overwrites it).
++        const xpu_dit_perf_opt::DitLayerWeights dlw = p10_layer_weights_view(bw);
++        for (int64_t r0 = 0; r0 < S; r0 += R) {
++            const int64_t rows = std::min(R, S - r0);
++            xpu_dit_perf_opt::FusedKvResult kvr;
++            const bool ok = xpu_dit_perf_opt::launch_fused_kv_projection(
++                q, w.x + r0 * HIDDEN, dlw, shift_msa, scale_msa, w.mod_row,
++                w.cosf + r0 * 48, w.sinf + r0 * 48,
++                w.qf, w.kf, w.vf,
++                (int32_t)rows, (int32_t)S, (int32_t)w.Sp, (int32_t)r0, vscale, fcfg, &kvr);
++            if (!ok) {
++                // fail-closed: stop the block/forward (no partial state use).
++                std::fprintf(stderr, "[p10] fused KV failed: %s\n", kvr.err.c_str());
++                g_fused_state_ok = false; g_fused_abort = true;
++                tm->attn_kv_ms += now_ms() - t0;
++                return;   // fail-closed: forward aborts (p10_forward sees g_fused_abort)
++            }
++        }
++    } else {
+     for (int64_t r0 = 0; r0 < S; r0 += R) {
+         const int64_t rows = std::min(R, S - r0);
+         launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
+@@ -394,8 +634,20 @@
+         gather_qkv_f16_rows(w.qkv, w.qf, w.kf, w.vf, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
+                             HEADS, HDIM, vscale, q);
+     }
++    }
+     zero_kv_rows(w.kf, w.vf, S, w.Sp, INNER, q);
+     q.wait();
++    // Phase-76 parity gate (opt-in, P10_FUSED_PARITY_GATE=1): when fused KV ran,
++    // the validated dense KV pass is additionally run into scratch k/v buffers
++    // and compared with the fused kf/vf rows [0,S) + pad rows [S,Sp)
++    // (bit-identical expected).  A mismatch re-materialises the validated dense
++    // result into kf/vf and marks the fused toggle fail-closed for this process.
++    if (fused_kv && getenv("P10_FUSED_PARITY_GATE") && atoi(getenv("P10_FUSED_PARITY_GATE")) != 0 && dbg_layer < 0) {
++        if (!p10_fused_kv_gate(bw, w, w, q, vscale, g_micro_ok)) {
++            g_fused_state_ok = false;
++            fused_kv = false;
++        }
++    }
+     tm->attn_kv_ms += now_ms() - t0;
+     if (stop_stage == 1) return;
+ 
+@@ -463,16 +715,73 @@
+ 
+     // ---- MLP pass (chunked) -------------------------------------------------
+     double t2 = now_ms();
+-    for (int64_t r0 = 0; r0 < S; r0 += R) {
+-        const int64_t rows = std::min(R, S - r0);
+-        launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n2, shift_mlp, scale_mlp,
+-                                                  w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wfc1, w.qscale, bw.wsfc1, 0, nullptr, nullptr, w.fc1, rows, HIDDEN, 28672, &q, &impl);
+-        launch_swiglu_convrot_chunked(w.fc1, w.qi8, w.qscale, rows, FFN, q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wfc2, w.qscale, bw.wsfc2, 0, nullptr, nullptr, w.delta, rows, FFN, HIDDEN, &q, &impl);
+-        gated_residual_p5(w.delta, gate_mlp, w.mod_row + r0, w.x + r0 * HIDDEN, rows, HIDDEN, q);
++    if (fused_mlp) {
++        // Phase-76: validated fused MLP SwiGLU wrapper (p73: P69_MLP_SLM_CAP=
++        // 131072, P68_OPT_FAST=1, P68_OPT_TILE=1, P71_OPT_PAR=1, P68_OPT_WARMUP
++        // =1 => rt=1 at R=64; fc1 f32 out (p67) -> fast f32in epilogue).  The
++        // wrapper returns the PURE delta (no gated residual): the validated
++        // gated_residual_p5 is applied below for both paths, exactly like the
++        // validated dense MLP sequence (launch_swiglu_convrot_chunked ->
++        // fc2 GEMM -> gated_residual_p5).
++        const xpu_dit_perf_opt::DitLayerWeights dlw = p10_layer_weights_view(bw);
++        bool mlp_ok = true;
++        for (int64_t r0 = 0; r0 < S && mlp_ok; r0 += R) {
++            const int64_t rows = std::min(R, S - r0);
++            xpu_dit_perf_opt::FusedMlpResult mlpr;
++            if (!xpu_dit_perf_opt::launch_fused_mlp_swiglu(
++                    q, w.x + r0 * HIDDEN, dlw, shift_mlp, scale_mlp, w.mod_row,
++                    w.delta, (int32_t)rows, (int32_t)r0, fcfg, &mlpr)) {
++                std::fprintf(stderr, "[p10] fused MLP failed: %s\n", mlpr.err.c_str());
++                mlp_ok = false; g_fused_state_ok = false; g_fused_abort = true;
++            }
++        }
++        if (!mlp_ok) { tm->mlp_ms += now_ms() - t2; return; }
++        bool use_fused_delta = true;
++        if (getenv("P10_FUSED_PARITY_GATE") && atoi(getenv("P10_FUSED_PARITY_GATE")) != 0 && dbg_layer < 0) {
++            // parity gate: validated dense MLP delta into a scratch buffer and
++            // relL2-compare with the fused delta (both [S,hidden] bf16); p73
++            // harness tolerance relL2 <= 3e-3 (fused MLP is not bit-identical
++            // to dense: compact prologue rounding; measured ~1.15e-4 level).
++            bf16* dd = dmalloc<bf16>(q, (size_t)S * HIDDEN);
++            if (dd) {
++                p10_dense_mlp_pass(bw, w, q, dd);
++                const P10Cmp cm = p10_buf_relL2(q, w.delta, dd, (size_t)S * HIDDEN, 1);
++                const bool pok = (cm.relL2 <= 3e-3 && cm.nonfinite_a == 0 && cm.nonfinite_b == 0);
++                std::fprintf(stderr, "[p10][fused-mlp-gate] %s delta_relL2=%.6e delta_maxabs=%.6e mismatch=%lld n=%lld nonfinite fused=%lld dense=%lld\n",
++                             pok ? "PASS" : "FAIL", cm.relL2, cm.maxabs, (long long)cm.mismatch, (long long)(S * HIDDEN),
++                             (long long)cm.nonfinite_a, (long long)cm.nonfinite_b);
++                if (!pok) {
++                    // use the validated dense delta for the residual (dd) and
++                    // disable the fused MLP toggle for the rest of the process.
++                    use_fused_delta = false; g_fused_state_ok = false;
++                    for (int64_t r0 = 0; r0 < S; r0 += R) {
++                        const int64_t rows = std::min(R, S - r0);
++                        gated_residual_p5(dd + r0 * HIDDEN, gate_mlp, w.mod_row + r0, w.x + r0 * HIDDEN, rows, HIDDEN, q);
++                    }
++                    q.wait();
++                }
++                sycl::free(dd, q);
++            }
++        }
++        if (use_fused_delta) {
++            for (int64_t r0 = 0; r0 < S; r0 += R) {
++                const int64_t rows = std::min(R, S - r0);
++                gated_residual_p5(w.delta + r0 * HIDDEN, gate_mlp, w.mod_row + r0, w.x + r0 * HIDDEN, rows, HIDDEN, q);
++            }
++            q.wait();
++        }
++    } else {
++        for (int64_t r0 = 0; r0 < S; r0 += R) {
++            const int64_t rows = std::min(R, S - r0);
++            launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n2, shift_mlp, scale_mlp,
++                                                      w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++            xpu_i8_gemm_bf16(w.qi8, bw.wfc1, w.qscale, bw.wsfc1, 0, nullptr, nullptr, w.fc1, rows, HIDDEN, 28672, &q, &impl);
++            launch_swiglu_convrot_chunked(w.fc1, w.qi8, w.qscale, rows, FFN, q);
++            xpu_i8_gemm_bf16(w.qi8, bw.wfc2, w.qscale, bw.wsfc2, 0, nullptr, nullptr, w.delta, rows, FFN, HIDDEN, &q, &impl);
++            gated_residual_p5(w.delta, gate_mlp, w.mod_row + r0, w.x + r0 * HIDDEN, rows, HIDDEN, q);
++        }
++        q.wait();
+     }
+-    q.wait();
+     tm->mlp_ms += now_ms() - t2;
+ }
+ 
+@@ -710,6 +1019,14 @@
+         if (Lonly >= 0 && L != Lonly) continue;
+         p10::p10_block(x, x.c.dw.blocks[L], w, q, variant, vscale, &tm, stop_stage,
+                        (dbg_dir && L == dbg_layer) ? dbg_layer : -1, dbg_dir);
++        if (!p10::g_fused_state_ok && p10::g_fused_abort) {
++            // Phase-76 fail-closed: a fused KV/MLP wrapper error (or an opt-in
++            // parity-gate FAIL that could not be reverted) aborts the forward;
++            // the caller must p10_reset/re-upload before reusing the handle.
++            c.last_err = "p10_block: fused KV/MLP fail-closed (wrapper error)";
++            q.wait();
++            return -1;
++        }
+         if (stop_stage) { q.wait(); }
+         if (dump_dir) {
+             bool want = false;

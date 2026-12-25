@@ -1,0 +1,62 @@
+diff -ruN p17/xpu-bf16-attn/src/xpu_bf16_attn.cpp p18/xpu-bf16-attn/src/xpu_bf16_attn.cpp
+--- a/xpu-bf16-attn/src/xpu_bf16_attn.cpp	2026-12-23 06:56:11.771711117 +0000
++++ b/xpu-bf16-attn/src/xpu_bf16_attn.cpp	2026-12-23 08:42:33.159321803 +0000
+@@ -71,17 +71,20 @@
+     __global void* out, int64_t out_stride,   // bf16 or _Float16
+     int32_t S, int32_t H, int32_t D, float attn_scale, bool causal,
+     int32_t block_q, int32_t block_kv, bool output_f16,
+-    nd_item<1> it, handler& cgh) {  // phase 17: handler for local_accessor
++    nd_item<1> it,
++    local_accessor<__hip_bfloat16, 2> smem_k,
++    local_accessor<__hip_bfloat16, 2> smem_v) {
++    // phase 18: a SYCL kernel is a device functor — it takes local_accessor
++    // objects by value, never the host-side sycl::handler&.  The command-group
++    // handler creates both accessors in launch_attn_bf16_flash_xpu() and the
++    // kernel receives them as captured device allocations.
+     const int32_t wg = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_wg = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+     const int32_t sub = tid / 32, lane = tid % 32;
+     const auto sg = it.get_sub_group();
+ 
+-    // SLM: one K tile + one V tile, bf16 [block_kv, D] each.
+-    // phase 17: SYCL 2020 local_accessor needs the command-group handler.
+-    local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), cgh};
+-    local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), cgh};
++    // SLM: one K tile + one V tile, bf16 [block_kv, D] each (see caller).
+ 
+     // Total q-tiles; each WG handles tiles wg, wg+num_wg, ...
+     const int32_t nq_tiles = (S + block_q - 1) / block_q;
+@@ -271,9 +274,9 @@
+                     acc[d] += p * static_cast<float>(vrow[d]);
+             }
+             float inv = (l > 0.0f) ? (1.0f / l) : 0.0f;
+-            __hip_bfloat16* orow = static_cast<__hip_bfloat16*>(out) +
+-                                   static_cast<size_t>(s) * H * D + h * D;
+-            for (int32_t d = 0; d < D; ++d) orow[d] = static_cast<__hip_bfloat16>(acc[d] * inv);
++            // phase 18: this reference writes f32 (bf16_flash_reference_f32).
++            float* orow = out + static_cast<size_t>(s) * H * D + h * D;
++            for (int32_t d = 0; d < D; ++d) orow[d] = acc[d] * inv;
+         }
+     }
+ }
+@@ -328,12 +331,17 @@
+     range<1> lws(kThreadsPerWG);
+     const bool causal = cfg.causal;
+     return q.submit([&](handler& cgh) {
++        // phase 18: local_accessor is constructed from the command-group handler
++        // here and passed to the kernel by value (handler& cannot be a kernel
++        // parameter in SYCL).
++        local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), cgh};
++        local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), cgh};
+         cgh.parallel_for(
+             nd_range<1>(gws, lws),
+-            [=, &cgh](nd_item<1> it) {
++            [=](nd_item<1> it) {
+                 bf16_flash_kernel(q_bf16, q_stride, k_bf16, k_stride, v_bf16, v_stride,
+                                   out, out_stride, S, H, D, attn_scale, causal,
+-                                  block_q, block_kv, cfg.output_f16, it, cgh);
++                                  block_q, block_kv, cfg.output_f16, it, smem_k, smem_v);
+             });
+     });
+ }

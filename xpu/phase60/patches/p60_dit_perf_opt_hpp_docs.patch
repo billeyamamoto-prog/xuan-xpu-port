@@ -1,0 +1,79 @@
+--- a/include/xpu_dit_perf_opt/dit_perf_opt.hpp	2026-12-25 04:13:36.189964594 +0000
++++ b/include/xpu_dit_perf_opt/dit_perf_opt.hpp	2026-12-25 04:13:36.192964604 +0000
+@@ -460,8 +460,12 @@
+ // Fused prologue: RMSNorm + per-row AdaLN modulation + ConvRot + rowwise
+ // int8 quant. REVIEW3 FIX (C5): the AdaLN tables are PER-ROW
+ // ([M,K], row = mod_row[row_offset + r]; mod_row < 0 -> quantized zeros),
+-// matching ref_kv_projection / ref_mlp_swiglu. WI = R (one work-group per row).
+-// SLM: rowbuf[K] f32 + groupbuf[group] f32.
++// matching ref_kv_projection / ref_mlp_swiglu.
++// PHASE60 (item 200): parallel body — one work-group per row, WG_SIZE=256
++// work-items over K, WG SLM reduce.  WI = R * 256 (R <= 384 fits 98,304).
++// SLM per WG: reduce[256] + rowbuf[K] + groupbuf[group] f32
++// (K=5376,g=256 => 23,552 B <= 131,072).  P60-F1: the rowwise quant max is
++// taken AFTER ConvRot (host ref order).
+ // gate param is retained for signature compatibility but unused (validated
+ // path applies the gate to the attention output, not here).
+ sycl::event launch_fused_prologue_tile(
+@@ -473,9 +477,10 @@
+ 
+ // Fused qkv GEMM: int8 act [R,hidden] × int8 w [QKV_COMBINED,hidden] ->
+ // bf16 [R,QKV_COMBINED] (int64 accumulator, per-row/col scale).
+-// REVIEW3 note: the body launches R*QKV_COMBINED work-items (not
+-// R*ceil(QKV_COMBINED/8)) — the wrapper cap R*ceil(inner/8) under-counts
+-// 24x; keep R <= 98304/QKV_COMBINED (=4) when wiring, or re-tile.
++// PHASE60: parallel body — one 64-WI sub-group per output element [r,n],
++// strided int64 reduce over hidden + sycl::reduce(sub_group, plus<int64_t>);
++// WI = R * QKV_COMBINED (R <= 4 fits 98,304).  SLM: none.  Wrapper cap is
++// now the real max WI (P60-F6), not the old R*ceil(inner/8) contract cap.
+ sycl::event launch_fused_qkv_gemm_tile(
+     queue& q, const int8_t* qi8, const float* qscale,
+     const int8_t* w_i8, const float* w_scale,
+@@ -484,6 +489,8 @@
+ // QK RMSNorm + RoPE + gather to f16 K/V buffers (per chunk).
+ // WI = R * heads. SLM: none (cos/sin read from global). Head_dim must be
+ // >= kRotDim (split-half rotation reads d + kRotDim/2 within the head).
++// PHASE60 (P60-F3): the rotation window is kRotDim=96 (not D=128); dims
++// [48,96) are written by the d<half_rot pairing, dims >= 96 unchanged.
+ // qn/kn are the per-head QK norm weights ([head_dim] bf16 each).
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+@@ -494,9 +501,10 @@
+ // Fused SwiGLU: gate/up GEMM (shared act) -> silo(gate)*up -> ConvRot+quant
+ // (rowwise: scale=max/127, round-half-even, clamp +/-127) -> down_proj GEMM
+ // -> PURE delta (caller applies the gated residual).
+-// REVIEW3 note: the body is one work-group per row (WI = R) and launches
+-// R*... per-row work, not R*ceil(kFfn/8); SLM ~= ffn*4 + group*4 + ffn bytes
+-// (~= 72.7 KB at default dims <= 131,072).
++// PHASE60: parallel body — one work-group per row, WG_SIZE=256 work-items
++// over ffn (gate/up) and hidden (down).  WI = R * 256 (R <= 384 fits
++// 98,304).  SLM per WG: swbuf[ffn] f32 + swq8[ffn] int8 + groupbuf[g] f32
++// (~= 72,704 B at default ffn=14336,g=256 <= 131,072).
+ sycl::event launch_fused_mlp_swiglu_tile(
+     queue& q, const int8_t* act_i8, const float* act_scale,
+     const int8_t* w_gate, const float* w_gate_scale,
+@@ -507,6 +515,7 @@
+ 
+ // Fused final: modulate fp32 + linear proj [R,hidden]x[out_dim,hidden]
+ // -> f32 out [R,out_dim]. One work-item per output element.
++// PHASE60: WI = R * out_dim (wrapper cap checked).
+ sycl::event launch_fused_final_tile(
+     queue& q, const float* x_f32, const float* mod_w, const float* mod_b,
+     const float* proj_w, const float* proj_b, float* out_f32,
+@@ -515,6 +524,8 @@
+ // Fused final modulate+linear: bf16 x [rows,hidden] -> f32 mod_out [rows,
+ // hidden] via exact bf16 RMSNorm+AdaLN modulate (matches
+ // launch_final_modulate / ref_final_modulate_linear).
++// PHASE60: parallel body — one WG/row, WG_SIZE=256, SLM reduce for rstd.
++// WI = rows * 256 (rows <= 384 fits 98,304); SLM per WG = reduce[256] 1 KB.
+ sycl::event launch_fused_final_modulate_linear(
+     queue& q, const __hip_bfloat16* x, const __hip_bfloat16* norm_w,
+     const float* raw_adaln, const int32_t* final_mod_row,
+@@ -522,6 +533,7 @@
+ 
+ // Fused final gather+linear: gather mod_buf rows via dlist -> fp32 linear
+ // [n, hidden] x [OUT, hidden] -> [n, OUT]. One work-item per output element.
++// PHASE60: WI = n * OUT (wrapper cap checked).
+ sycl::event launch_fused_final_gather_linear(
+     queue& q, const float* mod_buf, const int32_t* dlist,
+     int32_t base, int32_t n, int32_t hidden, const float* wt,

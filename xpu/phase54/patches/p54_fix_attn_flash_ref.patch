@@ -1,0 +1,52 @@
+--- nimnim_in/ref/attn_flash_ref.hpp	2026-12-25 03:48:19.000000000 +0800
++++ site/phase10/attn_flash_ref.hpp	2026-12-25 04:49:48.708381658 +0800
+@@ -66,12 +66,13 @@
+     if (ex == 0) {
+         if (man == 0) {
+             u = sign;
+-        } else {  // subnormal, exact
+-            int e = -1;
+-            uint32_t m = man;
+-            while (!(m & 0x400u)) { m <<= 1; --e; }
+-            m &= 0x3FFu;
+-            u = sign | (uint32_t(127 - 15 + e + 1) << 23) | (m << 13);
++        } else {  // subnormal, exact: value = man * 2^-24
++            // highest set bit k in man -> value = (man/2^k) * 2^(k-24)
++            int k = 9;
++            while (k > 0 && !(man & (1u << k))) --k;
++            const uint32_t exp = uint32_t(127 - 24 + k);
++            const uint32_t mant = (man << (23 - k)) & 0x7FFFFFu;
++            u = sign | (exp << 23) | mant;
+         }
+     } else if (ex == 0x1F) {
+         u = sign | 0x7F800000u | (man << 13);
+@@ -112,7 +113,7 @@
+                            float* m_trace = nullptr, float* l_trace = nullptr) {
+     const int nq = (rows + kQTile - 1) / kQTile;
+     const int nk = Sp / bkv;
+-    std::vector<float> st(bkv);
++    std::vector<float> st(size_t(kQTile) * bkv);  // per-row scores (Ssc[r][c])
+     std::vector<float> bmax_row(kQTile);
+     std::vector<float> ptil(size_t(kQTile) * bkv);
+     std::vector<float> O(size_t(kQTile) * dim);
+@@ -142,8 +143,9 @@
+                         for (int d = d0; d < d0 + kJMTile; ++d) part += qr[d] * kr[d];
+                         acc += part;                  // chunk-ordered f32 adds
+                     }
+-                    st[c] = acc * scale;
+-                    bmax = std::max(bmax, st[c]);
++                    float& sc = st[size_t(r) * bkv + c];
++                    sc = acc * scale;
++                    bmax = std::max(bmax, sc);
+                 }
+                 bmax_row[r] = bmax;
+             }
+@@ -154,7 +156,7 @@
+                 const float alpha = (m_old == kNegInf) ? 0.f : std::exp(m_old - m_new);
+                 float lsum = 0.f;
+                 for (int c = 0; c < kvalid; ++c) {
+-                    const float p = f16_of_f32(std::exp(st[c] - m_new));
++                    const float p = f16_of_f32(std::exp(st[size_t(r) * bkv + c] - m_new));
+                     ptil[size_t(r) * bkv + c] = p;
+                     lsum += p;
+                 }

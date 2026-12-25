@@ -1,0 +1,15 @@
+# Phase 74 /tmp/xuan-xpu-p74 build md5 record (2026-12-25)
+150c75a4328a8e4c0dbdde18f93ca816  build/libp10dit.so
+667d4b389fc8a1f6a28c1b02079a6cec  build/libp6dit.so
+# patched src (adapted, no flash backend)
+4bb0b243dd661b6d98ec6098a02a0a93  src/p10_long_dit.cpp   (= worktree base 8d38ce55 + adapted micro patch; base md5 8d38ce558ab3a749afd3675ba2aed8e4)
+f75886aa53f09892fa452e851b2110f0  src/p11_attn_micro.cpp  (NIMNIM original)
+a3bd3f3cb787360d262cdd0ae1c5abc1  src/p11_attn_micro.hpp  (NIMNIM original)
+142ddee6da19da32bc2a2b79c25d4de0  src/p6_dit.cpp
+09ac0f533900e5ca22d9e7e1e8e44b13  src/p5_dit_run.cpp
+6bbea47fa37c8d86cf7b27d06ea023ab  src/xpu_i8_gemm.cpp
+# stage inputs
+4bb0b243dd661b6d98ec6098a02a0a93  site/phase10/p10_long_dit.cpp
+f75886aa53f09892fa452e851b2110f0  site/phase10/p11_attn_micro.cpp
+a3bd3f3cb787360d262cdd0ae1c5abc1  site/phase10/p11_attn_micro.hpp
+3d51816ff52e3d71c0efb9da59e40cbc  NIMNIM micro patch p11_attn_micro_p10.patch (as received; base md5 c2847ae8 tree)

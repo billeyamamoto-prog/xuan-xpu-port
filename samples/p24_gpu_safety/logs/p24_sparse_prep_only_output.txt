@@ -1,0 +1,6 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics mode=prep S=128 H=1 D=128 topk=1.000
+device local_mem_size=131072 max_wg=1024
+NQ=2 NK=2 workspace_bytes=3072 xmx_available=0
+DIAG ws q_blk_mean[0..4]= -0.05791 -0.02864 -0.01635 0.03035
+DIAG proxy bits: 0.0000 0.0000 0.0000 0.0000
+RESULT mode=prep ms=47.334 (no output to compare)

@@ -1,0 +1,78 @@
+--- a/src/xpu_p73_run_minharness.sh	2026-12-25 10:18:04.821629760 +0000
++++ b/src/xpu_p73_run_minharness.sh	2026-12-25 10:41:08.992259936 +0000
+@@ -1,8 +1,8 @@
+ #!/usr/bin/env bash
+-# Phase-72: THE single safe formal (monitor + gate + timeout) B70 test —
+-# native fused KV (+MLP) harness on /tmp/xuan-xpu-p72.
++# Phase-73: THE single safe formal (monitor + gate + timeout) B70 test —
++# native fused KV (+MLP) harness on /tmp/xuan-xpu-p73.
+ #
+-#   usage: bash ./p72_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset] [repeat]
++#   usage: bash ./p73_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset] [repeat]
+ #
+ # Fixes vs p64_run_minharness.sh: --S AND --Sp are now both forwarded to the
+ # native harness (the p64 script forwarded --S but never --Sp -> the harness
+@@ -38,12 +38,15 @@
+ #   MLP compact epilogue 58,368 B/WG at rt=2 = 116,736 B has 14,336 B margin.
+ # PHASE70: with P68_OPT_FAST=1 the MLP epilogue SLM is 1,024 B/WG => MLP rt=64
+ #   (1 tile; SLM 65,536 B) with the 131,072 cap (unchanged env).
+-export P71_OPT_PAR=${P71_OPT_PAR:-1}
++# PHASE73: P71_OPT_PAR=0 (default here) => the p70/lane0 serial path == bot-2 PHASE71/72
++# "serial ConvRot/rowmax + RoPE serial default" arithmetic (same loops, same barrier order);
++# P71_OPT_PAR=1 => p71 WG-parallel path (the p72 warm run env).
++export P71_OPT_PAR=${P71_OPT_PAR:-0}
+ export P68_OPT_WARMUP=${P68_OPT_WARMUP:-1}
+ export P69_KV_SLM_CAP=${P69_KV_SLM_CAP:-65536}
+ export P69_MLP_SLM_CAP=${P69_MLP_SLM_CAP:-131072}
+-R=/tmp/xuan-xpu-p72
+-TAG="${1:-minharness_mlp_R64_p72_warmcold}"
++R=/tmp/xuan-xpu-p73
++TAG="${1:-minharness_mlp_R64_p73_serial}"
+ TO="${2:-180}"
+ RROWS="${3:-64}"
+ MLP_BLOCKS="${4:-0}"
+@@ -51,7 +54,7 @@
+ SP="${6:-128}"
+ ROW_OFF="${7:-0}"
+ REPEAT="${8:-0}"
+-BIN_NATIVE="$R/bin/xpu_p72_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p73_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -70,7 +73,7 @@
+     echo "-- uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Util|Compute Engines Util" | head -8
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover p72 procs=$(pgrep -c -f "xpu_p72_minharness" || true)"
++    echo "-- leftover p73 procs=$(pgrep -c -f "xpu_p73_minharness" || true)"
+   }
+ }
+ # --- baseline gate: must be a clean boot (resets=0 / Oops=0 / OOM=0 / zombies=0) ---
+@@ -91,7 +94,7 @@
+ cleanup() { set +e; kill "$MON_PID" "$MEM_PID" 2>/dev/null; wait 2>/dev/null; }
+ trap cleanup EXIT
+ {
+-  echo "=== p72 minimal-harness run $(date -Iseconds) ==="
++  echo "=== p73 minimal-harness run $(date -Iseconds) ==="
+   echo "bin=$BIN_NATIVE md5=$(md5sum $BIN_NATIVE)"
+   echo "src md5=$(md5sum $R/src/xpu_p57_fused_small_test.cpp)"
+   echo "module md5=$(md5sum $R/src/dit_perf_opt.cpp)"
+@@ -99,7 +102,7 @@
+   echo "ASAN_OPTIONS=${ASAN_OPTIONS:-<unset>}"
+   echo "P66_PROFILE=${P66_PROFILE:-<unset>} P66_PROFILE_VERBOSE=${P66_PROFILE_VERBOSE:-<unset>} P66_PROFILE_MAIN=${P66_PROFILE_MAIN:-<unset>} P68_OPT_FAST=${P68_OPT_FAST:-<unset>} P68_OPT_TILE=${P68_OPT_TILE:-<unset>} P71_OPT_PAR=${P71_OPT_PAR:-<unset>} P68_OPT_WARMUP=${P68_OPT_WARMUP:-<unset>} P69_KV_SLM_CAP=${P69_KV_SLM_CAP:-<unset>} P69_MLP_SLM_CAP=${P69_MLP_SLM_CAP:-<unset>} P66_SCALAR_GEMM=${P66_SCALAR_GEMM:-<unset>} P67_F32_FC1_OUT=${P67_F32_FC1_OUT:-<unset>}"
+   echo "argv: --mlp --R ${RROWS} --mlp-blocks ${MLP_BLOCKS} --S ${SEQ} --Sp ${SP} --row-offset ${ROW_OFF} --repeat ${REPEAT} --dump-rows"
+-  echo "ph72: P71 lane0-parallel + warm-up (same env as p71) + warm-vs-cold harness --repeat ${REPEAT} (1st call = cold, extra calls = warm; timing only, parity from 1st call); (prev ph71: p68c fast epilogue (P68_OPT_FAST=1) + p70 bot-2 PHASE70 lane0 WG-parallel (P71_OPT_PAR=1: ConvRot butterfly WG-parallel, rowmax WG tree reduce, RoPE WG/(row,head)+lane parallel, 32-WI WG / 256 B SLM/WG) + GEMM warm-up (P68_OPT_WARMUP=1, before timed tile loop); (prev: ph70: p68c fast epilogue (P68_OPT_FAST default 1 here; bot-2 sw_temp global f32 + groupbuf ~1KB SLM; implies compact prologue) + p69 runtime SLM cap query + P69_KV_SLM_CAP=65536 (KV rt=32) / P69_MLP_SLM_CAP=131072 (MLP rt=64, 1 tile at R=64)"
++  echo "ph73: warm-vs-warm A/B (serial vs WG-parallel) with the --repeat harness: P71_OPT_PAR=${P71_OPT_PAR} (0=serial lane0 ConvRot/rowmax + RoPE serial + warm-up; 1=WG-parallel p71 path) + warm-vs-cold harness --repeat ${REPEAT} (1st call = cold, extra calls = warm; timing only, parity from 1st call); p73 tree = p72 tree (kernel/wrapper md5 unchanged)"
+   "$(command -v g++)" --version | head -1
+   set +u; source /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
+   icpx --version 2>/dev/null | head -2
+@@ -126,7 +129,7 @@
+ # --- gate on harness.log: SUMMARY must exist with gate failures=0, RESULT must exist ---
+ SUM=$(grep -E "^SUMMARY: gate failures=" "$RUN/harness.log" 2>/dev/null | tail -1 || true)
+ GF=$(echo "$SUM" | sed -n 's/.*gate failures=\([0-9]*\).*/\1/p')
+-echo "---- p72 minharness result ----"
++echo "---- p73 minharness result ----"
+ echo "rc=$rc wall=$(cat "$RUN/wall.txt") (expected <= 60 s)"
+ echo "resets: before=$RES0 after=$RES1 (MUST be equal)"
+ echo "oops: before=$OOPS0 after=$OOPS1 | oom: before=$OOM0 after=$OOM1 | zombies: before=$Z0 after=$Z1"

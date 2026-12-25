@@ -1,0 +1,6 @@
+shape t=1 h=16 w=16 -> out[48,39,1,1] conv_launches=55 gn_launches=63 res_launches=22 total_launches=140 total_wi=7238848 max_global=98304 over_cap=0 max_single_batch=98304 (encoder.conv_in.weight)
+shape t=17 h=16 w=16 -> out[48,43,1,1] conv_launches=99 gn_launches=95 res_launches=39 total_launches=233 total_wi=16416960 max_global=98304 over_cap=0 max_single_batch=98304 (encoder.conv_in.weight)
+shape t=17 h=32 w=32 -> out[48,43,2,2] conv_launches=328 gn_launches=258 res_launches=133 total_launches=719 total_wi=65602848 max_global=98304 over_cap=0 max_single_batch=98304 (encoder.conv_in.weight)
+shape t=17 h=64 w=64 -> out[48,43,4,4] conv_launches=1270 gn_launches=928 res_launches=524 total_launches=2722 total_wi=262346400 max_global=98304 over_cap=0 max_single_batch=98304 (encoder.conv_in.weight)
+shape t=17 h=256 w=256 -> out[48,43,16,16] conv_launches=20110 gn_launches=14310 res_launches=8326 total_launches=42746 total_wi=4197217440 max_global=98304 over_cap=0 max_single_batch=98304 (encoder.conv_in.weight)
+shape t=17 h=512 w=768 -> out[48,43,32,48] conv_launches=120586 gn_launches=85681 res_launches=49936 total_launches=256203 total_wi=25183196320 max_global=98304 over_cap=0 max_single_batch=98304 (encoder.conv_in.weight)

@@ -1,0 +1,540 @@
+--- a/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 15:47:00.570036455 +0800
++++ b/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 18:13:03.022791036 +0800
+@@ -613,18 +613,44 @@
+             return false;
+         }
+         const auto k = static_cast<H3SegmentKind>(sd.kind_code);
+-        if (k == H3SegmentKind::CondVideo) {
++        if (k == H3SegmentKind::CondVideo || k == H3SegmentKind::RefImage ||
++            k == H3SegmentKind::RefVideo) {
++            int32_t vrows = sd.stop - sd.start;
++            if (k == H3SegmentKind::RefVideo) {
++                // RefVideo = [ref audio rows (2*rt, rt = sub_index)] then
++                // ref video rows (whole frame blocks).  The video rows are
++                // the cond_video rows; the audio rows are cond_audio rows.
++                const int32_t rt = sd.sub_index > 0 ? sd.sub_index : 0;
++                const int32_t arows = rt * 2;
++                if (vrows < arows) {
++                    if (err) *err = "P6DiTBackend: RefVideo rows shorter than "
++                                    "its audio rows";
++                    return false;
++                }
++                if (arows > 0) {
++                    if (out->n_cond_audio == 0) {
++                        out->cond_audio_start = sd.start;
++                        out->cond_audio_stop = sd.start + arows;
++                    }
++                    out->n_cond_audio += arows;
++                }
++                vrows -= arows;
++            }
+             if (out->n_cond_video == 0) {
+                 out->cond_video_start = sd.start;
+-                out->cond_video_stop = sd.stop;
++                out->cond_video_stop = sd.start + vrows;
+             }
+-            out->n_cond_video += sd.stop - sd.start;
+-        } else if (k == H3SegmentKind::RefAudio) {
++            out->n_cond_video += vrows;
++        } else if (k == H3SegmentKind::RefAudio || k == H3SegmentKind::CondAudio) {
+             if (out->n_cond_audio == 0) {
+                 out->cond_audio_start = sd.start;
+                 out->cond_audio_stop = sd.stop;
+             }
+             out->n_cond_audio += sd.stop - sd.start;
++            // an audio-only cond layout (CondAudio without CondVideo) still
++            // starts the cond rows at the first cond row.
++            if (out->cond_video_start == 0 && out->n_cond_video == 0)
++                out->cond_video_start = sd.start;
+         }
+         covered = sd.stop;
+     }
+@@ -787,6 +813,9 @@
+         case static_cast<int32_t>(H3SegmentKind::RefAudio): return 2;
+         case static_cast<int32_t>(H3SegmentKind::CondVideo): return 0;
+         case static_cast<int32_t>(H3SegmentKind::Video):   return 0;
++        case static_cast<int32_t>(H3SegmentKind::RefVideo): return 0;
++        case static_cast<int32_t>(H3SegmentKind::RefImage): return 0;
++        case static_cast<int32_t>(H3SegmentKind::CondAudio): return 2;
+     }
+     return -1;   // invalid
+ }
+@@ -878,9 +907,27 @@
+             const auto k = static_cast<H3SegmentKind>(s.kind_code);
+             float lab = tv;
+             if (k == H3SegmentKind::Audio) lab = ta;
+-            if (k == H3SegmentKind::CondVideo) lab = std::max(tv, 0.999f);
+-            if (k == H3SegmentKind::RefAudio) lab = std::max(ta, 1.0f);
+-            push(s.start, s.stop, lab, p6_tag_of_kind(s.kind_code));
++            if (k == H3SegmentKind::CondVideo || k == H3SegmentKind::RefImage ||
++                k == H3SegmentKind::RefVideo)
++                lab = std::max(tv, 0.999f);
++            if (k == H3SegmentKind::RefAudio || k == H3SegmentKind::CondAudio)
++                lab = std::max(ta, 1.0f);
++            if (k == H3SegmentKind::RefVideo) {
++                // validated p6_layout refs: a ref video_audio block's ref
++                // audio rows (2*rt, rt = sub_index) carry the audio cond
++                // label max(t_a,1.0)/tag 2, its video rows the vis cond
++                // label max(t_v,0.999)/tag 0.  Split into two triples (the
++                // reference build_t_rows emits separate ref_audio/ref_img
++                // runs for the block).
++                const int32_t rt = s.sub_index > 0 ? s.sub_index : 0;
++                const int32_t arows = rt * 2;
++                if (arows > 0)
++                    push(s.start, s.start + arows, std::max(ta, 1.0f), 2);
++                if (s.stop > s.start + arows)
++                    push(s.start + arows, s.stop, lab, 0);
++            } else {
++                push(s.start, s.stop, lab, p6_tag_of_kind(s.kind_code));
++            }
+         }
+     } else {
+         // implicit [text | audio | video] (T2VA, no cond rows).
+@@ -972,16 +1019,30 @@
+ 
+ // Packed-layout position grid (validated p6_layout.py semantics).  T2VA layout
+ // [text | audio | video] when `segments` is null; with a segment table the
+-// cond rows (CondVideo / RefAudio) are positionned by the validated rules:
+-//   * CondVideo segment (keyframe-style cond block): video grid at
+-//     cond_t = text_len + FRAME_RESCALE * sub_index (sub_index = keyframe frame
+-//     index, 0 when unset); the cond block is one latent frame block (the
+-//     segment row count must be a multiple of the frame row count).
+-//   * RefAudio segment: channel-major stereo audio grid at cursor = text_len,
+-//     w pinned to the target frame grid extremes.
+-// The target audio grid is at cursor = text_len (the audio segment does not
+-// advance the cursor in the validated layout); the target video grid at the
+-// same cursor (p6_layout _video_grid(latent_t, frame, cursor)).
++// cond rows (CondVideo / RefAudio / RefVideo / RefImage) are positioned by the
++// validated p6_layout.PackedLayout rules:
++//   * CondVideo segment: keyframe-style cond block at
++//     cond_t = text_len + FRAME_RESCALE * sub_index (sub_index = keyframe
++//     resolved frame index, 0 when unset; only valid when the segment is a
++//     whole number of frame blocks).
++//   * RefAudio segment: channel-major stereo audio grid at the current refs
++//     cursor, w pinned to the target frame grid extremes.
++//   * RefImage segment: one reference image block (frame grid of the ref
++//     image, target h/w geometry) at the current refs cursor; the refs cursor
++//     then advances by 1.0.
++//   * RefVideo segment: ref video_audio block: its RefAudio rows (if any)
++//     come FIRST at the current cursor (the ref own frame grid w extremes),
++//     then the ref video grid at the same cursor (the ref own frame grid,
++//     v t grid from the cursor); the refs cursor then advances by
++//     max(rt, sum(video_t_spans(vt))).
++//   * Refs cursor: starts at text_len and advances per ref block
++//     (p6_layout: image +1, audio +rt, video/video_audio +max(rt,t_spans));
++//     when the segment table is a refs layout (no keyframe CondVideo block
++//     with a sub_index) the cursor is the refs cursor; for a keyframe-style
++//     table the keyframe rules above keep the phase-46 cursor = text_len.
++//   * Target audio grid then target video grid both at cursor = text_len +
++//     (refs cursor advance) — p6_layout: target audio/video are placed at the
++//     cursor after all ref blocks; with no refs the cursor is text_len.
+ static bool p6_rope_build(int32_t text_len, int32_t latent_t, int32_t latent_h,
+                           int32_t latent_w, int32_t audio_t,
+                           const H3SegmentDesc* segs, int32_t nseg,
+@@ -1007,11 +1068,19 @@
+ 
+     const int32_t audio_rows = audio_t * 2;
+     const int32_t video_rows = latent_t * frame_rows;
+-    // cond rows (if any): whole CondVideo/RefAudio segments
++    // cond rows (if any): whole CondVideo / RefAudio / RefVideo / RefImage
++    // segments.  In the validated p6_layout the cond layout is:
++    //   [text | keyframe cond blocks (in segment order) | ref blocks ... |
++    //    audio | video]
++    // so keyframe blocks (CondVideo with a keyframe sub_index, and the
++    // keyframe cond_audio RefAudio blocks that follow them) come before the
++    // ref blocks (RefImage / RefVideo / RefAudio ref_audio).
+     int32_t cond_rows = 0;
+     for (int32_t i = 0; i < nseg; ++i) {
+-        if (segs[i].kind_code == static_cast<int32_t>(H3SegmentKind::CondVideo) ||
+-            segs[i].kind_code == static_cast<int32_t>(H3SegmentKind::RefAudio))
++        const auto k = static_cast<H3SegmentKind>(segs[i].kind_code);
++        if (k == H3SegmentKind::CondVideo || k == H3SegmentKind::RefAudio ||
++            k == H3SegmentKind::RefVideo || k == H3SegmentKind::RefImage ||
++            k == H3SegmentKind::CondAudio)
+             cond_rows += segs[i].stop - segs[i].start;
+     }
+     const int32_t S = text_len + cond_rows + audio_rows + video_rows;
+@@ -1024,22 +1093,99 @@
+         plan.text_positions[static_cast<size_t>(i) * 3] = static_cast<double>(i);
+         plan.positions[static_cast<size_t>(i) * 3] = static_cast<double>(i);
+     }
+-    const double cursor = static_cast<double>(text_len);
+-    // cond rows: per segment (the segment's rows are at its start offset)
+-    for (int32_t i = 0; i < nseg; ++i) {
++
++    // ---- classify + validate the segment table -----------------------------
++    // keyframe: CondVideo blocks carry the keyframe frame index in sub_index;
++    //   RefAudio rows immediately following a CondVideo block in the segment
++    //   list are that keyframe's cond_audio rows (placed on the keyframe audio
++    //   grid at the same cond_t).  A RefAudio segment directly after a
++    //   CondVideo with the same... (the pipeline sets sub_index=0 for a
++    //   keyframe audio; a RefAudio NOT following a CondVideo is a ref block).
++    // refs: RefImage / RefVideo / RefAudio (not belonging to a keyframe) are
++    //   the reference blocks: cursor starts at text_len and advances per
++    //   block (image +1, audio +rt, video +max(rt, sum(t_spans))); the
++    //   refs_advance also offsets the keyframe cond_t (p6_layout: keyframes
++    //   are placed at text_len + refs_advance + FRAME_RESCALE*idx).
++    double refs_advance = 0.0;
++    int32_t nseg_clamped = nseg > 256 ? 256 : nseg;
++    bool any_keyframe = false;
++    for (int32_t i = 0; i < nseg_clamped; ++i) {
+         const int32_t a = segs[i].start, b = segs[i].stop;
+         if (b <= a) continue;
+         const auto k = static_cast<H3SegmentKind>(segs[i].kind_code);
++        const int32_t rows = b - a;
++        const bool prev_is_cond_video =
++            i > 0 && static_cast<H3SegmentKind>(segs[i - 1].kind_code) ==
++                         H3SegmentKind::CondVideo &&
++            segs[i - 1].stop == a;
+         if (k == H3SegmentKind::CondVideo) {
+-            const int32_t rows = b - a;
+             if (rows % frame_rows != 0) {
+                 if (err) *err = "p6_rope_positions: CondVideo rows not a whole "
+                                 "frame block";
+                 return false;
+             }
++            any_keyframe = true;
++        } else if (k == H3SegmentKind::CondAudio) {
++            any_keyframe = true;
++            if ((rows % 2) != 0) {
++                if (err) *err = "p6_rope_positions: CondAudio rows must be 2*T "
++                                "rows";
++                return false;
++            }
++        } else if (k == H3SegmentKind::RefAudio) {
++            (void)prev_is_cond_video;
++            if ((rows % 2) != 0) {
++                if (err) *err = "p6_rope_positions: RefAudio rows must be 2*T "
++                                "rows";
++                return false;
++            }
++            refs_advance += static_cast<double>(rows / 2);
++        } else if (k == H3SegmentKind::RefImage) {
++            if (rows != frame_rows) {
++                if (err) *err = "p6_rope_positions: RefImage rows must be one "
++                                "frame block";
++                return false;
++            }
++            refs_advance += 1.0;
++        } else if (k == H3SegmentKind::RefVideo) {
++            const int32_t rt = segs[i].sub_index > 0 ? segs[i].sub_index : 0;
++            const int32_t arows = rt * 2;
++            if (rows < arows) {
++                if (err) *err = "p6_rope_positions: RefVideo rows shorter than "
++                                "its audio rows";
++                return false;
++            }
++            const int32_t vrows = rows - arows;
++            if (vrows <= 0 || (vrows % frame_rows) != 0) {
++                if (err) *err = "p6_rope_positions: RefVideo rows not a whole "
++                                "frame block";
++                return false;
++            }
++            const int32_t vt = vrows / frame_rows;
++            double span = 0.0;
++            for (int32_t t = 0; t < vt; ++t)
++                span += kRoPEFrameRescale *
++                        static_cast<double>(kRoPEFramePerToken[t % 5]);
++            refs_advance += std::max(static_cast<double>(rt), span);
++        }
++    }
++    (void)any_keyframe;
++
++    // ---- keyframe cond blocks + ref blocks (segment order) -----------------
++    // The keyframe cond_t base is text_len + refs_advance (p6_layout: the
++    // keyframes are placed after the refs cursor has advanced), and the
++    // keyframe audio grid pins w to the TARGET frame grid extremes.
++    const double kf_base = static_cast<double>(text_len) + refs_advance;
++    double refs_cursor = static_cast<double>(text_len);
++    for (int32_t i = 0; i < nseg_clamped; ++i) {
++        const int32_t a = segs[i].start, b = segs[i].stop;
++        if (b <= a) continue;
++        const auto k = static_cast<H3SegmentKind>(segs[i].kind_code);
++        const int32_t rows = b - a;
++        if (k == H3SegmentKind::CondVideo) {
+             const int32_t nblocks = rows / frame_rows;
+-            const double cond_t = cursor + kRoPEFrameRescale *
+-                                            static_cast<double>(segs[i].sub_index);
++            const double cond_t = kf_base + kRoPEFrameRescale *
++                                               static_cast<double>(segs[i].sub_index);
+             for (int32_t blk = 0; blk < nblocks; ++blk) {
+                 const double t_blk = cond_t + kRoPEFrameRescale *
+                                                    static_cast<double>(blk);
+@@ -1052,19 +1198,83 @@
+                         plan.positions[row + 2] = wgrid[static_cast<size_t>(wi)];
+                     }
+             }
+-        } else if (k == H3SegmentKind::RefAudio) {
+-            const int32_t rows = b - a;
++        } else if (k == H3SegmentKind::CondAudio) {
++            // keyframe cond_audio: audio grid at the keyframe cond_t
++            // (text_len + refs_advance + FRAME_RESCALE * sub_index), w pinned
++            // to the target frame grid extremes.
+             const int32_t rt = rows / 2;
++            const double cond_t = kf_base + kRoPEFrameRescale *
++                                              static_cast<double>(segs[i].sub_index);
+             for (int32_t j = 0; j < rows; ++j) {
+                 const int32_t tt = j % rt, ch = j / rt;
+                 const size_t row = static_cast<size_t>(a + j) * 3;
+-                plan.positions[row + 0] = cursor + static_cast<double>(tt);
++                plan.positions[row + 0] = cond_t + static_cast<double>(tt);
+                 plan.positions[row + 1] = 0.0;
+                 plan.positions[row + 2] = (ch == 0) ? w_low : w_high;
+             }
++        } else if (k == H3SegmentKind::RefAudio) {
++            const int32_t rt = rows / 2;
++            {
++                // ref audio block: channel-major audio grid at the refs cursor
++                // (w pinned to the TARGET frame grid extremes).
++                for (int32_t j = 0; j < rows; ++j) {
++                    const int32_t tt = j % rt, ch = j / rt;
++                    const size_t row = static_cast<size_t>(a + j) * 3;
++                    plan.positions[row + 0] = refs_cursor + static_cast<double>(tt);
++                    plan.positions[row + 1] = 0.0;
++                    plan.positions[row + 2] = (ch == 0) ? w_low : w_high;
++                }
++                refs_cursor += static_cast<double>(rt);
++            }
++        } else if (k == H3SegmentKind::RefImage) {
++            for (int32_t hi = 0; hi < hh; ++hi)
++                for (int32_t wi = 0; wi < ww; ++wi) {
++                    const size_t row = static_cast<size_t>(a + hi * ww + wi) * 3;
++                    plan.positions[row + 0] = refs_cursor;
++                    plan.positions[row + 1] = hgrid[static_cast<size_t>(hi)];
++                    plan.positions[row + 2] = wgrid[static_cast<size_t>(wi)];
++                }
++            refs_cursor += 1.0;
++        } else if (k == H3SegmentKind::RefVideo) {
++            const int32_t rt = segs[i].sub_index > 0 ? segs[i].sub_index : 0;
++            const int32_t arows = rt * 2;
++            int32_t r = a;
++            if (arows > 0) {
++                // the ref video block's own ref audio rows: audio grid at the
++                // refs cursor, w pinned to the ref's own frame grid extremes
++                // (validated p6_layout: _audio_grid(cursor, rt, r_w_grid[0],
++                // r_w_grid[-1])); with the target h/w geometry the extremes
++                // equal the target w grid.
++                for (int32_t j = 0; j < arows; ++j) {
++                    const int32_t tt = j % rt, ch = j / rt;
++                    const size_t row = static_cast<size_t>(r + j) * 3;
++                    plan.positions[row + 0] = refs_cursor + static_cast<double>(tt);
++                    plan.positions[row + 1] = 0.0;
++                    plan.positions[row + 2] = (ch == 0) ? w_low : w_high;
++                }
++                r += arows;
++            }
++            const int32_t vt = (rows - arows) / frame_rows;
++            double acc = 0.0;
++            for (int32_t t = 0; t < vt; ++t) {
++                const double t_blk = refs_cursor + acc;
++                for (int32_t hi = 0; hi < hh; ++hi)
++                    for (int32_t wi = 0; wi < ww; ++wi) {
++                        const size_t row = static_cast<size_t>(
++                            r + t * frame_rows + hi * ww + wi) * 3;
++                        plan.positions[row + 0] = t_blk;
++                        plan.positions[row + 1] = hgrid[static_cast<size_t>(hi)];
++                        plan.positions[row + 2] = wgrid[static_cast<size_t>(wi)];
++                    }
++                acc += kRoPEFrameRescale *
++                       static_cast<double>(kRoPEFramePerToken[t % 5]);
++            }
++            refs_cursor += std::max(static_cast<double>(rt), acc);
+         }
+     }
+-    // target audio rows: [text_len+cond_rows, text_len+cond_rows+audio_rows)
++
++    // ---- target audio + video rows (at the final refs cursor) --------------
++    const double cursor = static_cast<double>(text_len) + refs_advance;
+     const int32_t audio_off = text_len + cond_rows;
+     for (int32_t i = 0; i < audio_rows; ++i) {
+         const int32_t tt = i % audio_t;
+@@ -1074,7 +1284,6 @@
+         plan.positions[row + 1] = 0.0;
+         plan.positions[row + 2] = (ch == 0) ? w_low : w_high;
+     }
+-    // target video rows: [text_len+cond_rows+audio_rows, S)
+     const int32_t video_off = audio_off + audio_rows;
+     std::vector<double> tgrid(static_cast<size_t>(latent_t));
+     {
+@@ -1280,17 +1489,27 @@
+                                      "cond rows");
+             }
+         }
++        // phase 48: cond video blocks keep the validated p6_layout geometry:
++        // a cond video block is [24, T_c, h, w] with its OWN latent T_c (a
++        // keyframe / ref image block may be 1 frame while the target latent_t
++        // is larger; the validated layout patchifies the block with its own
++        // T).  T_c per cond-video segment = video rows / frame_rows; the
++        // total cond-video latent float count = sum(T_c) * frame_rows * 96.
++        // (phase 46/47 required the cond rows to be a whole multiple of the
++        // target video rows — that only matched cases where T_c == latent_t.)
+         if (cr.n_cond_video > 0) {
+             if (!args.cond_video)
+                 return fail(err, "P6DiTBackend: CondVideo rows require cond_video "
+                                  "latents");
+-            const int32_t cr_v = cr.n_cond_video;
+-            if (cr_v % video_r != 0)
++            const int32_t frame_rows = (args.latent_h / 2) * (args.latent_w / 2);
++            if (frame_rows <= 0 || (cr.n_cond_video % frame_rows) != 0)
+                 return fail(err, "P6DiTBackend: CondVideo rows are not a whole "
+-                                 "number of cond latent blocks");
+-            const size_t blocks = static_cast<size_t>(cr_v / video_r);
+-            if (args.cond_video_numel != 0 &&
+-                args.cond_video_numel != blocks * video_numel)
++                                 "number of cond latent frame blocks");
++            const size_t cond_t_total =
++                static_cast<size_t>(cr.n_cond_video / frame_rows);
++            const size_t need = cond_t_total * static_cast<size_t>(frame_rows) *
++                                static_cast<size_t>(kP6DiTVideoPatch);
++            if (args.cond_video_numel != 0 && args.cond_video_numel != need)
+                 return fail(err, "P6DiTBackend: cond_video_numel mismatch");
+         }
+         if (cr.n_cond_audio > 0) {
+@@ -1331,28 +1550,75 @@
+     std::vector<float> cond_video_patch, cond_audio_patch;
+     int32_t cond_video_blocks = 0, cond_audio_blocks = 0;
+     if (cr.n_cond_video > 0) {
+-        cond_video_blocks = cr.n_cond_video / video_r;
++        const int32_t frame_rows = (args.latent_h / 2) * (args.latent_w / 2);
++        // phase 48: each cond-video segment is patchified with its own T_c
++        // (validated p6_layout refs / keyframe blocks: the block's own latent
++        // T is video rows / frame_rows).  cond_video is the stacked latent
++        // blocks in segment order (each T_c frames: T_c * frame_rows * 96
++        // floats).
+         cond_video_patch.resize(static_cast<size_t>(cr.n_cond_video) *
+                                 kP6DiTVideoPatch);
+-        for (int32_t b = 0; b < cond_video_blocks; ++b) {
++        size_t dst_row = 0, src_off = 0;
++        for (int32_t i = 0; i < args.n_segments; ++i) {
++            const H3SegmentDesc& sd = args.segments[i];
++            const auto k = static_cast<H3SegmentKind>(sd.kind_code);
++            int32_t off = sd.start;
++            int32_t n = sd.stop - sd.start;
++            if (k == H3SegmentKind::RefVideo) {
++                const int32_t rt = sd.sub_index > 0 ? sd.sub_index : 0;
++                off += rt * 2;
++                n -= rt * 2;
++            } else if (k != H3SegmentKind::CondVideo &&
++                       k != H3SegmentKind::RefImage) {
++                continue;
++            }
++            if (n <= 0) continue;
++            const int32_t tc = n / frame_rows;
+             std::vector<float> rows = p6_patchify_video(
+-                args.cond_video + static_cast<size_t>(b) * video_numel,
+-                args.latent_t, args.latent_h, args.latent_w);
+-            for (size_t i = 0; i < rows.size(); ++i)
+-                cond_video_patch[static_cast<size_t>(b) * video_rows *
+-                                     kP6DiTVideoPatch + i] =
+-                    bf16_rne_round(rows[i]);
++                args.cond_video + src_off, tc, args.latent_h, args.latent_w);
++            for (size_t q = 0; q < rows.size(); ++q)
++                cond_video_patch[dst_row * kP6DiTVideoPatch + q] =
++                    bf16_rne_round(rows[q]);
++            dst_row += static_cast<size_t>(n);
++            src_off += static_cast<size_t>(tc) * frame_rows * 96;
++            cond_video_blocks += tc;
+         }
+     }
+     if (cr.n_cond_audio > 0) {
+-        const int32_t cond_audio_t = cr.n_cond_audio / 2;
+-        cond_audio_blocks = (audio_r > 0)
+-                                ? (cond_audio_t / audio_t)
+-                                : 1;
+-        std::vector<float> rows = p6_pack_audio(args.cond_audio, cond_audio_t);
+-        cond_audio_patch.resize(rows.size());
+-        for (size_t i = 0; i < rows.size(); ++i)
+-            cond_audio_patch[i] = bf16_rne_round(rows[i]);
++        // phase 48: cond audio rows are packed per segment (the segment's own
++        // T = rows/2) — a RefVideo's ref-audio rows may have a different T
++        // than a RefAudio / CondAudio block (validated p6_layout refs:
++        // _audio_grid(cursor, rt, ...) per block with rt = the block's T).
++        // args.cond_audio is the stacked audio latents [32,2,T_b] in segment
++        // order (channel-major per block).
++        cond_audio_blocks = 0;
++        cond_audio_patch.resize(static_cast<size_t>(cr.n_cond_audio) *
++                                kP6DiTAudioPatch);
++        size_t dst_row = 0, src_off = 0;
++        for (int32_t i = 0; i < args.n_segments; ++i) {
++            const H3SegmentDesc& sd = args.segments[i];
++            const auto k = static_cast<H3SegmentKind>(sd.kind_code);
++            int32_t n = sd.stop - sd.start;
++            if (k == H3SegmentKind::RefVideo) {
++                const int32_t rt = sd.sub_index > 0 ? sd.sub_index : 0;
++                n = rt * 2;
++            } else if (k == H3SegmentKind::CondAudio ||
++                       k == H3SegmentKind::RefAudio) {
++                // own T = rows/2
++            } else {
++                continue;
++            }
++            if (n <= 0) continue;
++            const int32_t tb = n / 2;
++            std::vector<float> rows =
++                p6_pack_audio(args.cond_audio + src_off, tb);
++            for (size_t q = 0; q < rows.size(); ++q)
++                cond_audio_patch[dst_row * kP6DiTAudioPatch + q] =
++                    bf16_rne_round(rows[q]);
++            dst_row += static_cast<size_t>(n);
++            src_off += static_cast<size_t>(tb) * 64;
++            cond_audio_blocks += tb;
++        }
+     }
+     // Text rows: the seam's text_embed is f32 [text_len, 5376]; the p6
+     // condition path consumes bf16 values of TEXT_DIM=5120 per row.  The TE
+@@ -1446,14 +1712,26 @@
+         if (rt->embed_batch(uh, 0, cond_video_patch.data(), cr.n_cond_video,
+                             cout.data(), &ms) != 0)
+             return rt_fail("p6_embed_batch(cond_video)");
+-        // place each CondVideo segment's rows at its start offset
++        // place each cond-video block segment's rows at its offset:
++        // CondVideo / RefImage segments are whole video blocks; a RefVideo
++        // segment starts with its ref audio rows (2*sub_index, embedded with
++        // the cond-audio batch below) followed by its video rows.
+         size_t src_row = 0;
+         for (int32_t i = 0; i < args.n_segments; ++i) {
+             const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
+-            if (k != H3SegmentKind::CondVideo) continue;
+-            const int32_t n = args.segments[i].stop - args.segments[i].start;
+-            std::memcpy(x.data() + static_cast<size_t>(args.segments[i].start) *
+-                                       kP6DiTHidden,
++            int32_t off = args.segments[i].start;
++            int32_t n = args.segments[i].stop - args.segments[i].start;
++            if (k == H3SegmentKind::RefVideo) {
++                const int32_t rt = args.segments[i].sub_index > 0
++                                       ? args.segments[i].sub_index : 0;
++                off += rt * 2;
++                n -= rt * 2;
++            } else if (k != H3SegmentKind::CondVideo &&
++                       k != H3SegmentKind::RefImage) {
++                continue;
++            }
++            if (n <= 0) continue;
++            std::memcpy(x.data() + static_cast<size_t>(off) * kP6DiTHidden,
+                         cout.data() + src_row * kP6DiTHidden,
+                         static_cast<size_t>(n) * kP6DiTHidden * sizeof(float));
+             src_row += static_cast<size_t>(n);
+@@ -1478,10 +1756,19 @@
+         size_t src_row = 0;
+         for (int32_t i = 0; i < args.n_segments; ++i) {
+             const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
+-            if (k != H3SegmentKind::RefAudio) continue;
+-            const int32_t n = args.segments[i].stop - args.segments[i].start;
+-            std::memcpy(x.data() + static_cast<size_t>(args.segments[i].start) *
+-                                       kP6DiTHidden,
++            int32_t off = args.segments[i].start;
++            int32_t n = args.segments[i].stop - args.segments[i].start;
++            if (k == H3SegmentKind::RefVideo) {
++                const int32_t rt = args.segments[i].sub_index > 0
++                                       ? args.segments[i].sub_index : 0;
++                n = rt * 2;
++            } else if (k == H3SegmentKind::CondAudio || k == H3SegmentKind::RefAudio) {
++                // cond_audio (keyframe) and ref_audio rows are cond-audio rows
++            } else {
++                continue;
++            }
++            if (n <= 0) continue;
++            std::memcpy(x.data() + static_cast<size_t>(off) * kP6DiTHidden,
+                         cout.data() + src_row * kP6DiTHidden,
+                         static_cast<size_t>(n) * kP6DiTHidden * sizeof(float));
+             src_row += static_cast<size_t>(n);

@@ -1,0 +1,3 @@
+12:38:39 mem_mib=415                       GPU Utilization (%)          Tile 0: 0                                                     
+12:38:41 mem_mib=25704                       GPU Utilization (%)          Tile 0: 100                                                   
+12:38:43 mem_mib=25704                   GPU Utilization (%)          Tile 0: 100                                                                   

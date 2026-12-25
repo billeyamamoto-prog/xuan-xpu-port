@@ -1,0 +1,101 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "host",
+      "displayName": "Host build (C++20, no GPU, no DPC++)",
+      "description": "Build all host C++20 targets with g++/clang++. No SYCL, no B70. Use this for development/CI on hosts without oneAPI.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/host",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_CXX_STANDARD": "20",
+        "XPU_BUILD_SYCL": "OFF",
+        "XPU_BUILD_HOST": "ON",
+        "XPU_BUILD_PYTHON": "ON",
+        "XPU_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "b70",
+      "displayName": "B70 build (oneAPI DPC++ 2026.2 / SYCL)",
+      "description": "Build SYCL device targets with icpx -fsycl on Arc Pro B70. Requires oneAPI 2026.2 (setvars.sh sourced) and oneDNN 2026.1.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/b70",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "icpx",
+        "CMAKE_CXX_STANDARD": "20",
+        "XPU_BUILD_SYCL": "ON",
+        "XPU_BUILD_HOST": "ON",
+        "XPU_BUILD_PYTHON": "ON",
+        "XPU_BUILD_TESTS": "ON"
+      },
+      "environment": {
+        "ONEAPI_ROOT": "/opt/intel/oneapi"
+      }
+    },
+    {
+      "name": "host-minimal",
+      "displayName": "Host minimal (no tests)",
+      "description": "Host build without test executables (faster iteration).",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/host-minimal",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_CXX_STANDARD": "20",
+        "XPU_BUILD_SYCL": "OFF",
+        "XPU_BUILD_HOST": "ON",
+        "XPU_BUILD_PYTHON": "OFF",
+        "XPU_BUILD_TESTS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "host",
+      "displayName": "Build host targets",
+      "description": "Build all host-configured targets.",
+      "configurePreset": "host",
+      "jobs": 6
+    },
+    {
+      "name": "b70",
+      "displayName": "Build B70 targets",
+      "description": "Build all B70/SYCL-configured targets.",
+      "configurePreset": "b70",
+      "jobs": 6
+    },
+    {
+      "name": "host-minimal",
+      "displayName": "Build host-minimal targets",
+      "description": "Build host-configured targets without tests.",
+      "configurePreset": "host-minimal",
+      "jobs": 6
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host",
+      "displayName": "Run host tests",
+      "description": "Build and run all host unit tests.",
+      "configurePreset": "host",
+      "execution": {
+        "workingDirectory": "${sourceDir}/build/host"
+      }
+    },
+    {
+      "name": "b70",
+      "displayName": "Run B70 tests",
+      "description": "Build and run all B70/SYCL tests (on B70 only).",
+      "configurePreset": "b70",
+      "execution": {
+        "workingDirectory": "${sourceDir}/build/b70"
+      }
+    }
+  ]
+}

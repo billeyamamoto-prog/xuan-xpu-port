@@ -1,0 +1,12 @@
+=== p67 minimal-harness run 2026-12-25T14:48:35+08:00 ===
+bin=/tmp/xuan-xpu-p67/bin/xpu_p67_minharness_native md5=b62221b6195f2b10db3c5f674fbdf57f  /tmp/xuan-xpu-p67/bin/xpu_p67_minharness_native
+src md5=2f91475113cc3effe0196d365c52e678  /tmp/xuan-xpu-p67/src/xpu_p57_fused_small_test.cpp
+module md5=c565fe4df0d354df981a5573ece995f8  /tmp/xuan-xpu-p67/src/dit_perf_opt.cpp
+hpp md5=dbf5f2f4383796e5f92d50a287e61790  /tmp/xuan-xpu-p67/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=<unset> P66_SCALAR_GEMM=<unset> P67_F32_FC1_OUT=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --dump-rows
+ph67: fc1 GEMM f32 output (xpu_i8_gemm_f32, default) ; ref V index vrow[h*D+d] (validated p65)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

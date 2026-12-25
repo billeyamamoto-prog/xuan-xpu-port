@@ -1,0 +1,12 @@
+diff -ruN a/xpu-cross-attn-grounding/CMakeLists.txt b/xpu-cross-attn-grounding/CMakeLists.txt
+--- a/xpu-cross-attn-grounding/CMakeLists.txt	2026-12-23 03:10:19.000000000 +0000
++++ b/xpu-cross-attn-grounding/CMakeLists.txt	2026-12-23 04:05:19.000000000 +0000
+@@ -11,7 +11,7 @@
+ # Optional XMX fast-path dependency. When XPU_USE_XMX_KERNELS=ON, add the
+ # xpu-xmx-kernels include dir so cross-attention can delegate QK/attention to
+ # XMX joint_matrix / oneDNN matmul. Scalar SYCL remains the default fallback.
+-// ---------------------------------------------------------------------------
++# ---------------------------------------------------------------------------
+ option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" OFF)
+ 
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")

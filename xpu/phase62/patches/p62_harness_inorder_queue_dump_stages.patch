@@ -1,0 +1,57 @@
+--- /tmp/p62work/xpu_p57_fused_small_test.cpp	2026-12-25 04:36:09.497251315 +0000
++++ samples/p62_minharness/tree/xpu_p57_fused_small_test.cpp	2026-12-25 04:59:01.344934204 +0000
+@@ -189,6 +189,7 @@
+     int32_t R = 1, S = 8, Sp = 64, row_offset = 0;
+     bool no_gpu = false, run_mlp = false;  // KV-only by default (redesign B)
+     int32_t neg_mod_row = -1;
++    bool dump_stages = false;  // PHASE62: per-segment stage summary (nonzero/max/norm)
+ };
+ 
+ static int run_case(const CaseCfg& cc) {
+@@ -393,6 +394,23 @@
+         fk.push_back(f16_to_f32(hk[(size_t)i * inner + j])); rk32.push_back(f16_to_f32(rk[(size_t)i * inner + j]));
+         fv.push_back(f16_to_f32(hv[(size_t)i * inner + j])); rv32.push_back(f16_to_f32(rv[(size_t)i * inner + j]));
+     }
++    if (cc.dump_stages) {
++        // PHASE62 stage-level summary (zero-extra-alloc; runs on the host
++        // copies already fetched by D2H).  q row [len=inner] and the k/v rows
++        // at row_offset are the only rows kernel-3 writes; report nonzero
++        // count / maxabs / L2 norm for each segment and for the reference.
++        auto seg = [](const std::vector<float>& v, size_t off, size_t n, const char* nm) {
++            size_t nz = 0; double l2 = 0; float mx = 0;
++            for (size_t i = 0; i < n; ++i) { float x = v[off + i]; if (x != 0.0f) ++nz; l2 += (double)x * x; mx = std::max(mx, std::fabs(x)); }
++            std::printf("STAGE %s nz=%zu/%zu maxabs=%.6e l2=%.6e\n", nm, nz, n, mx, std::sqrt(l2));
++        };
++        seg(fq, 0, (size_t)inner, "q_out row0");
++        seg(fk, (size_t)row_offset * inner, (size_t)inner, "k_out row_offset");
++        seg(fv, (size_t)row_offset * inner, (size_t)inner, "v_out row_offset");
++        seg(rq32, 0, (size_t)inner, "ref q row0");
++        seg(rk32, (size_t)row_offset * inner, (size_t)inner, "ref k row_offset");
++        seg(rv32, (size_t)row_offset * inner, (size_t)inner, "ref v row_offset");
++    }
+     STAGE_BEGIN("compare KV", 5000.0);
+     Stats sq_kv = compare(fq, rq32), sk_kv = compare(fk, rk32), sv_kv = compare(fv, rv32);
+     STAGE_END();
+@@ -460,6 +478,7 @@
+         else if (!std::strcmp(argv[i], "--suite")) suite = true;
+         else if (!std::strcmp(argv[i], "--mlp")) cc.run_mlp = true;   // opt-in (phase B)
+         else if (!std::strcmp(argv[i], "--R")) cc.R = std::atoi(argv[++i]);
++        else if (!std::strcmp(argv[i], "--dump-stages")) cc.dump_stages = true;
+     }
+     cc.no_gpu = no_gpu;
+     std::printf("[harness] asan_build=%d no_gpu=%d run_mlp=%d suite=%d R=%d\n",
+@@ -474,7 +493,13 @@
+                         "binary (-O2 -fsycl, no -fsanitize) for GPU; ASan is for --no-gpu preflight only.\n");
+             return 6;
+         }
+-        static sycl::queue q;  // single queue, single process, single handle
++        // PHASE62-F3: the fused-KV kernels communicate through USM pointers
++        // with no buffer/accessor dependencies, so an OUT-OF-ORDER queue
++        // (the SYCL default; B70 measured q.is_in_order()==0) gives NO
++        // ordering guarantee between prologue -> GEMM -> RoPE.  The queue is
++        // now explicitly IN-ORDER (single queue, single process, single
++        // handle, unchanged otherwise).
++        static sycl::queue q{sycl::property::queue::in_order()};  // single queue, single process, single handle
+         g_q = &q; g_has_queue = true;
+         std::printf("queue device: %s\n", q.get_device().get_info<sycl::info::device::name>().c_str());
+         std::printf("queue device type: %d, max work-group size: %zu\n",

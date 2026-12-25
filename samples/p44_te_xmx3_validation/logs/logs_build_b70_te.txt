@@ -1,0 +1,73 @@
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/xmx_fastpath.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/sycl_kernels.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/tmp/xuan-xpu-p44/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:276:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  276 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:276:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  276 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:400:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  400 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:400:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  400 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+2 warnings generated.
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:276:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  276 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:276:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  276 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:400:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  400 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:400:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  400 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/tmp/xuan-xpu-p44/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+2 warnings generated.
+[100%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/tmp/xuan-xpu-p44/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+[100%] Linking CXX static library libxpu_qwen3vl_encoder_sycl.a
+[100%] Built target xpu_qwen3vl_encoder_sycl
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/xmx_fastpath.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/sycl_kernels.cpp.o
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:277:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:277:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:404:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:404:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+2 warnings generated.
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:277:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:277:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:404:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp:404:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+2 warnings generated.
+[ 66%] Linking CXX static library libxpu_qwen3vl_encoder_sycl.a
+[100%] Built target xpu_qwen3vl_encoder_sycl

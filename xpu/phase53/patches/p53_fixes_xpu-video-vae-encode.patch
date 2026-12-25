@@ -1,0 +1,419 @@
+diff -ruN modules/xpu-video-vae-encode/CMakeLists.txt fixed_xpu-video-vae-encode/CMakeLists.txt
+--- modules/xpu-video-vae-encode/CMakeLists.txt	2026-12-25 01:18:15.000000000 +0800
++++ fixed_xpu-video-vae-encode/CMakeLists.txt	2026-12-25 03:30:27.698550373 +0800
+@@ -16,11 +16,9 @@
+ 
+ # SYCL (DPC++). Prefer CMake's FindSYCL; fall back to a manual include path.
+ find_package(SYCL QUIET)
+-if(SYCL_FOUND)
+-    target_compile_options(xpu_video_vae_encode PRIVATE $<COMPILE_LANGUAGE:CXX:-fsycl>)
+-else()
+-    message(STATUS "FindSYCL not found; assuming dpcpp/icpx driver handles -fsycl")
+-endif()
++# (FIX: the delivered file called target_compile_options on
++#  xpu_video_vae_encode BEFORE add_library() existed — configure error.
++#  The -fsycl flag is applied after the target is created, below.)
+ 
+ # oneDNN (dnnl) — optional for the production conv/GroupNorm swap. Prototype
+ # uses pure SYCL kernels, so oneDNN is not required to build.
+@@ -69,7 +67,7 @@
+ target_include_directories(xpu_video_vae_encode_test PRIVATE
+     ${CMAKE_CURRENT_SOURCE_DIR}/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/src)
+-target_compile_options(xpu_video_vae_encode_test PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_video_vae_encode_test PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)  # FIX: was $<CXX_COMPILER_ID:Intel,-fsycl> (evaluates to a literal 0/1 flag)
+ 
+ 
+ if(XPU_VAE_USE_ONEDNN)
+@@ -80,7 +78,7 @@
+ 
+ # DPC++ needs -fsycl for the translation units that use SYCL. With icpx/dpcpp the
+ # flag is inferred from <sycl/sycl.hpp> usage in some toolchains; be explicit here.
+-target_compile_options(xpu_video_vae_encode PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_video_vae_encode PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl> $<$<BOOL:${SYCL_FOUND}>:-fsycl>)  # FIX: genex form
+ 
+ if(XPU_VAE_USE_ONEDNN)
+     target_include_directories(xpu_video_vae_encode PRIVATE ${dnnl_INCLUDE_DIRS})
+diff -ruN modules/xpu-video-vae-encode/include/sycl_compat.hpp fixed_xpu-video-vae-encode/include/sycl_compat.hpp
+--- modules/xpu-video-vae-encode/include/sycl_compat.hpp	2026-12-23 08:09:55.000000000 +0800
++++ fixed_xpu-video-vae-encode/include/sycl_compat.hpp	2026-12-25 03:30:27.699800975 +0800
+@@ -16,10 +16,38 @@
+ #include <cstdint>
+ #include <cstring>
+ 
++// FIX: the delivered header included <sycl/sycl.hpp> unconditionally a few
++// lines below the __has_include guard, so host-only builds failed at that
++// include and the fallback branch could never activate.
+ #if defined(__has_include) && __has_include(<sycl/sycl.hpp>)
+ // Real oneAPI DPC++ path: use the real SYCL headers.
+ #include <sycl/sycl.hpp>
+ 
++// Team bf16 convention (cf. xpu-sparse-attn): on real SYCL builds the module
++// still needs a definition for __hip_bfloat16 (SYCL does not provide one).
++#if !defined(__hip_bfloat16__) && !defined(__HIP_PLATFORM_AMD__) && \
++    !defined(__HIP_PLATFORM_NVIDIA__)
++struct __hip_bfloat16 {
++    uint16_t bits;
++    __hip_bfloat16() : bits(0) {}
++    explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) : bits(0) {
++        uint32_t u; std::memcpy(&u, &v, sizeof(u));
++        if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++            bits = static_cast<uint16_t>((u >> 16) | 0x0040u);
++        } else {
++            u += 0x7fffu + ((u >> 16) & 1u);
++            bits = static_cast<uint16_t>(u >> 16);
++        }
++    }
++    operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float f; std::memcpy(&f, &u, sizeof(f)); return f;
++    }
++};
++static_assert(sizeof(__hip_bfloat16) == 2, "__hip_bfloat16 must be 2 bytes");
++#endif
++
+ #else
+ namespace sycl {
+ 
+diff -ruN modules/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp fixed_xpu-video-vae-encode/include/video_vae_encode_xpu.hpp
+--- modules/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp	2026-12-25 01:12:39.000000000 +0800
++++ fixed_xpu-video-vae-encode/include/video_vae_encode_xpu.hpp	2026-12-25 03:30:27.699818386 +0800
+@@ -53,6 +53,13 @@
+     bool use_int8_convrot = false;    // int8 ConvRot weights + int8 conv at runtime
+     bool prefer_onednn_conv = true;   // prefer oneDNN conv3d over scalar/XMX
+     bool prefer_xmx_conv = false;     // prefer XMX conv3d_bf16 (alternative to oneDNN)
++    // FIX: video_vae_encode_xpu.cpp reads/writes these four members but they
++    // were missing from the delivered struct (hard compile errors:
++    // "no member named 'spatial_downsample_factor' / 'temporal_downsample_
++    // factor' / 'out_channels' in 'EncoderSchema'").
++    int32_t out_channels = 0;                 // conv_out out_ch
++    int32_t spatial_downsample_factor = 1;    // product of space_down strides
++    int32_t temporal_downsample_factor = 1;   // product of time_down strides
+ };
+ 
+ struct TileAxisPlan {
+diff -ruN modules/xpu-video-vae-encode/src/detail_safetensors.hpp fixed_xpu-video-vae-encode/src/detail_safetensors.hpp
+--- modules/xpu-video-vae-encode/src/detail_safetensors.hpp	2026-12-22 23:03:04.000000000 +0800
++++ fixed_xpu-video-vae-encode/src/detail_safetensors.hpp	2026-12-25 04:08:40.525222116 +0800
+@@ -7,6 +7,7 @@
+ #include <cerrno>
+ #include <cmath>
+ #include <cstdint>
++#include <bit>  // Phase 53: std::bit_cast (C++20) used by read_f32
+ #include <cstring>
+ #include <map>
+ #include <string>
+diff -ruN modules/xpu-video-vae-encode/src/onednn_conv3d.cpp fixed_xpu-video-vae-encode/src/onednn_conv3d.cpp
+--- modules/xpu-video-vae-encode/src/onednn_conv3d.cpp	2026-12-23 11:03:58.000000000 +0800
++++ fixed_xpu-video-vae-encode/src/onednn_conv3d.cpp	2026-12-25 04:16:12.454001553 +0800
+@@ -4,19 +4,39 @@
+ // Compiled only when -DXPU_VAE_USE_ONEDNN=ON and oneDNN 2026.1 is found.
+ // Falls back to scalar SYCL (launch_causal_conv3d) on any error.
+ //
+-// NOT compiled here (no oneDNN / B70 in this environment). Verify on B70.
++// STATUS: UNCOMPILED (no oneDNN / DPC++ in this environment). Verify on B70.
++//
++// FIXES vs the delivered version (which could not run correctly on B70):
++//   * engine/stream are now created from the CALLER'S SYCL queue via the SYCL
++//     interop API (the delivered code built an independent engine(kind::gpu,0)
++//     whose USM context did not own the caller's device allocations — illegal
++//     cross-context access on B70);
++//   * scratchpad/workspace is queried from the primitive descriptor and
++//     allocated on the SAME engine, then freed after the stream wait (the
++//     delivered code passed no workspace at all — convolution_direct may
++//     require one depending on heuristic mode);
++//   * spatial padding: the scalar kernel uses REFLECT padding; oneDNN pads
++//     with zeros. To keep fast-path == fallback parity, any nonzero spatial
++//     pad now returns false (caller falls back to the scalar kernel) instead
++//     of silently changing the numerics. Temporal causal front-pad (zeros)
++//     is preserved via asymmetric padding, matching the scalar kernel;
++//   * SiLU fusion: spec.fuse_silu returns false (fallback applies SiLU);
++//     no silent numerics change;
++//   * prop_kind::forward_inference (forward_training would demand a
++//     reduction-oriented workspace for no benefit here).
+ 
+ #include "video_vae_encode_xpu.hpp"
+ #include "sycl_kernels.hpp"
+ 
+ #include <dnnl.hpp>
++#include <oneapi/dnnl/dnnl_sycl.hpp>  // Phase 53: sycl_interop::make_engine/make_stream
++#include <vector>
+ 
+ namespace xpu_vae {
+ 
+-// oneDNN conv3d fast path. Handles causal temporal front-pad (k_t-1 zeros) and
+-// spatial reflect padding via a separate SYCL pad kernel, then delegates the
+-// actual convolution to dnnl::convolution_forward (blocked layout, f32 acc,
+-// f32/bf16 compute). Bias and optional SiLU fusion are supported.
++// oneDNN conv3d fast path. Handles causal temporal front-pad (k_t-1 zeros).
++// Spatial reflect padding is NOT supported here (zero-padded) — callers with
++// spatial pad fall back to the scalar SYCL kernel for parity.
+ //
+ // Returns true on success (out_t/out_h/out_w filled), false on any error
+ // (caller falls back to scalar SYCL).
+@@ -24,84 +44,93 @@
+     sycl::queue& q,
+     const float* in, int32_t in_t, int32_t in_h, int32_t in_w,
+     float* out, int32_t& out_t, int32_t& out_h, int32_t& out_w,
+-    const Conv3dSpec& spec) {
++    const sycl_kernels::Conv3dSpec& spec) {
+     try {
+         using namespace dnnl;
+ 
+-        // oneDNN engine + stream from the SYCL queue.
+-        auto sycl_ctx = q.get_context();
+-        auto sycl_dev = q.get_device();
+-        engine eng(engine::kind::gpu, 0);  // device 0 = the SYCL queue's device
+-        // NOTE: For SYCL interop, construct engine from the native device:
+-        //   engine eng(engine::kind::gpu, 0);
+-        // The stream below is created from the engine.
+-        stream strm(eng);
++        // ---- Engine + stream bound to the CALLER'S queue (SYCL interop). ----
++        engine eng = sycl_interop::make_engine(q.get_device(), q.get_context());
++        stream strm = sycl_interop::make_stream(eng, q);  // Phase 53: takes sycl::queue& (not pointer) in oneDNN 2026.1
+ 
+         const int32_t kt = spec.k_t, kh = spec.k_h, kw = spec.k_w;
+-        const int32_t stride_t = spec.stride_t, stride_h = spec.stride_h, stride_w = spec.stride_w;
+         const int32_t in_ch = spec.in_ch, out_ch = spec.out_ch;
+ 
+-        // Output spatial/temporal dims (after causal front pad + spatial reflect pad).
+-        const int32_t pad_t = spec.front_t;  // k_t - 1 (causal)
++        // ---- Parity guards: reflect spatial pad and SiLU fusion are scalar-
++        //      kernel-only; fall back instead of changing numerics. ----
++        if (spec.pad_top != 0 || spec.pad_bottom != 0 ||
++            spec.pad_left != 0 || spec.pad_right != 0) {
++            return false;  // scalar kernel applies reflect pad
++        }
++        if (spec.fuse_silu) {
++            return false;  // scalar kernel applies SiLU
++        }
++
++        // ---- Output dims (causal temporal front-pad, zero back-pad). ----
++        const int32_t pad_t = spec.front_t;
+         const int32_t t_num = in_t + pad_t - kt;
+-        const int32_t h_num = in_h + spec.pad_top + spec.pad_bottom - kh;
+-        const int32_t w_num = in_w + spec.pad_left + spec.pad_right - kw;
++        const int32_t h_num = in_h - kh;
++        const int32_t w_num = in_w - kw;
+         if (t_num < 0 || h_num < 0 || w_num < 0) return false;
+-        out_t = t_num / stride_t + 1;
+-        out_h = h_num / stride_h + 1;
+-        out_w = w_num / stride_w + 1;
+-
+-        // oneDNN memory descriptors (blocked layout for GPU performance).
+-        memory::dims in_dims = {1, in_ch, in_t, in_h, in_w};
+-        memory::dims w_dims = {out_ch, in_ch, kt, kh, kw};
+-        memory::dims out_dims = {1, out_ch, out_t, out_h, out_w};
+-        memory::dims strides = {stride_t, stride_h, stride_w};
+-        memory::dims pad_l = {pad_t, spec.pad_top, spec.pad_left};
+-        memory::dims pad_r = {0, spec.pad_bottom, spec.pad_right};  // back/causal: no back temporal pad
+-
+-        auto md_in = memory::desc(in_dims, memory::data_type::f32, memory::format_tag::ndhwc);
+-        auto md_w = memory::desc(w_dims, memory::data_type::f32, memory::format_tag::oidhw);
+-        auto md_out = memory::desc(out_dims, memory::data_type::f32, memory::format_tag::ndhwc);
+-
+-        // oneDNN primitive descriptors.
+-        auto conv_desc = convolution_forward::desc(
+-            prop_kind::forward_training,
++        out_t = t_num / spec.stride_t + 1;
++        out_h = h_num / spec.stride_h + 1;
++        out_w = w_num / spec.stride_w + 1;
++
++        // ---- Memory descriptors: plain contiguous (N)CDHW tags — matches the
++        //      caller's [C, T, H, W] pointer layout with N folded to 1, no
++        //      silent layout reinterpretation. ----
++        const memory::dims in_dims  = {1, in_ch, in_t, in_h, in_w};
++        const memory::dims w_dims   = {out_ch, in_ch, kt, kh, kw};
++        const memory::dims out_dims = {1, out_ch, out_t, out_h, out_w};
++        const memory::dims strides  = {spec.stride_t, spec.stride_h, spec.stride_w};
++        const memory::dims pad_l    = {pad_t, 0, 0};   // causal front zeros only
++        const memory::dims pad_r    = {0, 0, 0};
++
++        auto md_in  = memory::desc(in_dims,  memory::data_type::f32, memory::format_tag::abcde);
++        auto md_w   = memory::desc(w_dims,   memory::data_type::f32, memory::format_tag::abcde);
++        auto md_out = memory::desc(out_dims, memory::data_type::f32, memory::format_tag::abcde);
++
++        primitive_attr attr;
++        auto conv_pd = convolution_forward::primitive_desc(
++            eng, prop_kind::forward_inference,
+             algorithm::convolution_direct,
+             md_in, md_w,
+             spec.bias ? memory::desc({out_ch}, memory::data_type::f32, memory::format_tag::x)
+                       : memory::desc(),
+             md_out,
+             strides, pad_l, pad_r,
+-            padding_kind::zero);
+-        auto conv_prim = convolution_forward(conv_desc);
++            attr);
+ 
+-        // Allocate oneDNN memory (USM accessible from SYCL queue).
+-        auto mem_in = memory(md_in, eng, const_cast<float*>(in));
+-        auto mem_w = memory(md_w, eng, const_cast<float*>(spec.weight));
+-        auto mem_out = memory(md_out, eng, out);
++        // ---- Scratchpad/workspace from the primitive descriptor (same engine
++        //      -> same USM context). Freed when `ws_mem` goes out of scope
++        //      after strm.wait() below. ----
++        std::shared_ptr<memory> ws_mem;
++        const auto ws_desc = conv_pd.workspace_desc();
++        if (ws_desc.get_size() > 0) {
++            ws_mem = std::make_shared<memory>(ws_desc, eng);
++        }
+ 
+-        // Bias (optional).
++        auto mem_in  = memory(md_in,  eng, const_cast<float*>(in));
++        auto mem_w   = memory(md_w,   eng, const_cast<float*>(spec.weight));
++        auto mem_out = memory(md_out, eng, out);
+         std::shared_ptr<memory> mem_bias;
+         if (spec.bias) {
+             auto md_bias = memory::desc({out_ch}, memory::data_type::f32, memory::format_tag::x);
+             mem_bias = std::make_shared<memory>(md_bias, eng, const_cast<float*>(spec.bias));
+         }
+ 
+-        // Arguments.
+         std::unordered_map<int, memory> args = {
+             {DNNL_ARG_SRC, mem_in},
+             {DNNL_ARG_WEIGHTS, mem_w},
+             {DNNL_ARG_DST, mem_out},
+         };
+         if (mem_bias) args[DNNL_ARG_BIAS] = *mem_bias;
++        if (ws_mem) args[DNNL_ARG_WORKSPACE] = *ws_mem;
+ 
+-        // Execute.
+-        conv_prim.execute(strm, args);
++        convolution_forward(conv_pd).execute(strm, args);
+         strm.wait();
+-
+         return true;
+-    } catch (const std::exception& e) {
+-        // oneDNN not available or error: fall back to scalar SYCL.
++    } catch (const std::exception&) {
++        // oneDNN unavailable or any error: caller falls back to scalar SYCL.
+         return false;
+     }
+ }
+diff -ruN modules/xpu-video-vae-encode/src/sycl_kernels.cpp fixed_xpu-video-vae-encode/src/sycl_kernels.cpp
+--- modules/xpu-video-vae-encode/src/sycl_kernels.cpp	2026-12-25 01:13:48.000000000 +0800
++++ fixed_xpu-video-vae-encode/src/sycl_kernels.cpp	2026-12-25 04:16:34.755964306 +0800
+@@ -88,7 +88,7 @@
+                 }
+             }
+         }
+-        out[g] = spec.fuse_silu ? (acc / (1.0f + std::expf(-acc))) : acc;
++        out[g] = spec.fuse_silu ? (acc / (1.0f + std::exp(-acc))) : acc;
+     });
+ }
+ 
+@@ -146,7 +146,7 @@
+         const float sc = gamma[ch] * rstd[j];
+         const float sh = beta[ch] - static_cast<float>(mean[j]) * sc;
+         const float y = x * sc + sh;
+-        out[g] = y / (1.0f + std::expf(-y));
++        out[g] = y / (1.0f + std::exp(-y));
+     });
+ }
+ 
+@@ -206,7 +206,7 @@
+             const float sc = gamma[c] * rstd;
+             const float sh = beta[c] - static_cast<float>(mean) * sc;
+             const float y = x * sc + sh;
+-            out[idx] = y / (1.0f + std::expf(-y));
++            out[idx] = y / (1.0f + std::exp(-y));
+         }
+     });
+ }
+diff -ruN modules/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp fixed_xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+--- modules/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-25 01:17:08.000000000 +0800
++++ fixed_xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-25 04:15:01.528771102 +0800
+@@ -40,6 +40,13 @@
+ // ===========================================================================
+ // Impl
+ // ===========================================================================
++// Phase 53: HostTensor was referenced but never defined anywhere in the module
++// (the module had never been compiled). Shape + host f32 data for one tensor.
++struct HostTensor {
++    std::vector<int64_t> shape;
++    std::vector<float> data;
++};
++
+ struct VideoVaeEncoderXpu::Impl {
+     sycl::queue* q = nullptr;          // not owned; caller keeps lifetime
+     ComputeDType compute = ComputeDType::F32;
+@@ -91,18 +98,23 @@
+         if (nbytes == 0) return true;
+         size_t offset = 0;
+         sycl::event prev_ev;
++        bool have_ev = false;  // Phase 53: sycl::event is not contextually convertible to bool under icpx
+         while (offset < nbytes) {
+             const size_t chunk = std::min(nbytes - offset, pinned_bytes);
++            // FIX: the dep chain only orders device copies against each other;
++            // without this wait the host overwrites the pinned buffer while the
++            // previous H2D copy may still be reading it (nondeterministic
++            // corruption of every chunked/second-and-later upload).
++            if (have_ev) prev_ev.wait();
+             std::memcpy(pinned_staging,
+                         static_cast<const char*>(host_ptr) + offset,
+                         chunk);
+-            std::vector<sycl::event> deps;
+-            if (prev_ev) deps.push_back(prev_ev);
+-            prev_ev = q.memcpy(static_cast<char*>(dev_ptr) + offset,
+-                               pinned_staging, chunk, deps);
++            prev_ev = q.memcpy(reinterpret_cast<char*>(dev_ptr) + offset,
++                               pinned_staging, chunk);
++            have_ev = true;
+             offset += chunk;
+         }
+-        if (prev_ev) prev_ev.wait();
++        if (have_ev) prev_ev.wait();
+         return true;
+     }
+ };
+@@ -319,15 +331,15 @@
+         size_t offset = 0;
+         while (offset < nbytes) {
+             const size_t chunk = std::min(nbytes - offset, impl_->pinned_bytes);
+-            // host -> pinned staging (synchronous host memcpy into pinned memory)
++            // FIX: wait for the previous H2D before refilling the shared pinned
++            // buffer (same race as upload_through_pinned_staging; without this,
++            // weight 2..N uploads corrupt weight 1's in-flight copy).
++            if (upload_event) upload_event.wait();
+             std::memcpy(impl_->pinned_staging,
+                         static_cast<const char*>(data.data()) + offset,
+                         chunk);
+-            // pinned staging -> device, depends on previous upload
+-            std::vector<sycl::event> deps;
+-            if (upload_event) deps.push_back(upload_event);
+             upload_event = q.memcpy(static_cast<char*>(dev) + offset,
+-                                    impl_->pinned_staging, chunk, deps);
++                                    impl_->pinned_staging, chunk);
+             offset += chunk;
+         }
+         impl_->dev_weights[kv.first] = dev;
+@@ -645,7 +657,7 @@
+ 
+     for (int32_t lv = 0; lv < s.num_levels; ++lv) {
+         const std::string lpre = "encoder.down." + std::to_string(lv) + ".";
+-        const int32_t max_blk = s.level_max_blk[static_cast<size_t>(lv)];
++        const int32_t max_blk = level_max_blk[static_cast<size_t>(lv)];  // FIX: Impl member, not schema
+         for (int32_t bi = 0; bi <= max_blk; ++bi) {
+             const std::string bpre = lpre + "block." + std::to_string(bi);
+             if (host_weights.count(bpre + ".conv1.weight") == 0) {
+@@ -828,13 +840,12 @@
+                     uint32_t r = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u;
+                     cur_bf16[g] = __hip_bfloat16(static_cast<uint16_t>(r >> 16));
+                 });
+-            xpu_vae::sycl_kernels::for_each_1d(
+-                q, out_numel,
+-                [=](int64_t g, int64_t /*total*/) {
+-                    uint32_t u = static_cast<uint32_t>(cur_bf16[g].bits) << 16;
+-                    std::memcpy(&out_moments.data()[g], &u, sizeof(out_moments.data()[g]));
+-                });
++            q.wait();  // FIX: conversion completes before the round-trip below / free
+             sycl::free(cur_bf16, q);
++            // FIX: the second for_each_1d wrote through out_moments.data() — a
++            // HOST std::vector — from a device kernel (host pointer in kernel
++            // = page fault on B70). Round-trip on device, then copy D2H.
++        } else {
+         } else {
+             q.memcpy(out_moments.data(), cur, out_numel * sizeof(float));
+         }

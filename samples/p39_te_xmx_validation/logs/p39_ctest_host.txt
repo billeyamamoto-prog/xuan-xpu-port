@@ -1,0 +1,18 @@
+Internal ctest changing into directory: /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/host
+Test project /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/host
+    Start 2: xpu_qwen3vl_encoder_host_mmap_test
+1/6 Test #2: xpu_qwen3vl_encoder_host_mmap_test ...   Passed    0.11 sec
+    Start 3: xpu_qwen3vl_encoder_host_gemm_test
+2/6 Test #3: xpu_qwen3vl_encoder_host_gemm_test ...   Passed    0.00 sec
+    Start 4: kernels_oracle
+3/6 Test #4: kernels_oracle .......................   Passed    0.03 sec
+    Start 5: xmx_tiling
+4/6 Test #5: xmx_tiling ...........................   Passed    0.38 sec
+    Start 6: xmx_emulation
+5/6 Test #6: xmx_emulation ........................   Passed    0.03 sec
+    Start 7: end_to_end
+6/6 Test #7: end_to_end ...........................   Passed    0.73 sec
+
+100% tests passed, 0 tests failed out of 6
+
+Total Test time (real) =   1.28 sec

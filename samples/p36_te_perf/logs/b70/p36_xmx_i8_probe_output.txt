@@ -1,0 +1,3 @@
+terminate called after throwing an instance of 'sycl::_V1::exception'
+  what():  joint_matrix with parameters matrix_type::sint32, use::accumulator, Rows=16, Cols=64 is not supported on this device
+timeout: the monitored command dumped core

@@ -1,0 +1,9 @@
+2026-12-25T20:37:18+08:00
+tag=p76_off_step1 steps=1 sampler=res_multistep chunk=8192 timeout=600
+P11_ATTN_MICRO=0 P10_VSCALE=<unset> P10_DUMP_QKVROPE=<unset> P10_DUMP_ATTN=<unset> P10_DBG_LAYER=<unset>
+lib md5: dfe4d06527d7c4dd7c7fe2945756b742  /tmp/xuan-xpu-p76/build/libp10dit.so
+src md5: 34ba5c93320f36aca67273326d1479c4  /tmp/xuan-xpu-p76/src/p10_long_dit.cpp
+f75886aa53f09892fa452e851b2110f0  /tmp/xuan-xpu-p76/src/p11_attn_micro.cpp
+a3bd3f3cb787360d262cdd0ae1c5abc1  /tmp/xuan-xpu-p76/src/p11_attn_micro.hpp
+python: 2.15.0+xpu
+icpx: 

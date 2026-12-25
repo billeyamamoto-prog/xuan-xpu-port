@@ -1,0 +1,5 @@
+=== p56 cell env 2026-12-25T06:51:58+08:00 ===
+work=/tmp/xuan-xpu-p56/work build=/tmp/xuan-xpu-p56/build venv=/home/imbelliz/h3-intel/.venv-xpu/bin/python
+vscale=0.000244140625 chunk=8192 nlayers=50 seed=4242 sampler=res_multistep steps=1
+dit-lib md5: f143c811957e36dbedacf5f8f03b0855  /tmp/xuan-xpu-p56/build/libp10dit.so
+torch 2.15.0+xpu xpu True Intel(R) Arc(TM) Pro B70 Graphics

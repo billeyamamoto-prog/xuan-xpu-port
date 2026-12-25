@@ -1,0 +1,8 @@
+{
+ "our_packed_vs_gold_packed_rel": 0.0032166432809826043,
+ "our_text_vs_gold_text_rel": 0.008843431400009994,
+ "fp_our_x_velocity_rel": 0.037336882289309474,
+ "fp_our_x_goldtext_velocity_rel": 0.029415784520980308,
+ "fp_gold_packed_velocity_rel": 0.02247229722630645,
+ "fp_gold_except_target_velocity_rel": 0.02714481800516007
+}

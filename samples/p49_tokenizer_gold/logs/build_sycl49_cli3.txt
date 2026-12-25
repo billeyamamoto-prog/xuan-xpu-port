@@ -1,0 +1,156 @@
+[  5%] Built target xpu_elementwise_host
+[ 21%] Built target xpu_missing_modules_host
+[ 26%] Built target xpu_av_vd
+[ 31%] Built target xpu_vmm_staging_allocator_host
+[ 36%] Built target xpu_vmm_staging_allocator_sycl
+[ 42%] Built target xpu_conditioning_host
+[ 47%] Built target xpu_preprocess_host
+[ 57%] Built target xpu_video_vae_encode
+[ 57%] Building CXX object xpu_pipeline/CMakeFiles/xpu_dit_p6_sycl_runtime.dir/tests/sycl_src/dit_p6_sycl_runtime.cpp.o
+[ 73%] Built target xpu_qwen3vl_encoder_sycl
+[ 78%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/module_stubs.cpp.o
+[ 78%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/xpu_pipeline.cpp.o
+[ 78%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/pipeline_stages.cpp.o
+[ 84%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/stage_plan_manager.cpp.o
+[ 84%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/dit_adapter.cpp.o
+[ 84%] Built target xpu_dit_p6_sycl_runtime
+[ 84%] Linking CXX static library libxpu_pipeline.a
+[ 84%] Built target xpu_pipeline
+[ 89%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/host_modules.cpp.o
+[ 89%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/pipeline_integration_main.cpp.o
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:210:48: warning: unused parameter 'path' [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:210:67: warning: unused parameter 'err' [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                                   ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:215:57: warning: unused parameter 'err' [-Wunused-parameter]
+  215 | bool HostTextEncoder::stage(void*, size_t, std::string* err) {
+      |                                                         ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:245:59: warning: unused parameter 'err' [-Wunused-parameter]
+  245 | bool HostVideoVae::probe(const std::string&, std::string* err) {
+      |                                                           ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:254:54: warning: unused parameter 'err' [-Wunused-parameter]
+  254 | bool HostVideoVae::stage(void*, size_t, std::string* err) {
+      |                                                      ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:277:59: warning: unused parameter 'err' [-Wunused-parameter]
+  277 | bool HostAudioVae::probe(const std::string&, std::string* err) {
+      |                                                           ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:286:54: warning: unused parameter 'err' [-Wunused-parameter]
+  286 | bool HostAudioVae::stage(void*, size_t, std::string* err) {
+      |                                                      ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:308:54: warning: unused parameter 'err' [-Wunused-parameter]
+  308 | bool HostDiT::probe(const std::string&, std::string* err) {
+      |                                                      ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:317:49: warning: unused parameter 'err' [-Wunused-parameter]
+  317 | bool HostDiT::stage(void*, size_t, std::string* err) {
+      |                                                 ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:340:60: warning: unused parameter 'err' [-Wunused-parameter]
+  340 | bool HostAttention::probe(const std::string&, std::string* err) { return true; }
+      |                                                            ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:341:55: warning: unused parameter 'err' [-Wunused-parameter]
+  341 | bool HostAttention::stage(void*, size_t, std::string* err) {
+      |                                                       ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:357:52: warning: unused parameter 'err' [-Wunused-parameter]
+  357 | bool HostFusion::stage(void*, size_t, std::string* err) {
+      |                                                    ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/pipeline_integration_main.cpp:116:42: warning: unused parameter 'use_stubs_for_device' [-Wunused-parameter]
+  116 |                                     bool use_stubs_for_device,
+      |                                          ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:391:14: warning: unused function 'bf16_to_f32' [-Wunused-function]
+  391 | inline float bf16_to_f32(__hip_bfloat16 v) {
+      |              ^~~~~~~~~~~
+13 warnings generated.
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/pipeline_integration_main.cpp:44:15: warning: unused function 'now_ms' [-Wunused-function]
+   44 | inline double now_ms() {
+      |               ^~~~~~
+2 warnings generated.
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:210:48: warning: unused parameter 'path' [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:210:67: warning: unused parameter 'err' [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                                   ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:215:57: warning: unused parameter 'err' [-Wunused-parameter]
+  215 | bool HostTextEncoder::stage(void*, size_t, std::string* err) {
+      |                                                         ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:245:59: warning: unused parameter 'err' [-Wunused-parameter]
+  245 | bool HostVideoVae::probe(const std::string&, std::string* err) {
+      |                                                           ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:254:54: warning: unused parameter 'err' [-Wunused-parameter]
+  254 | bool HostVideoVae::stage(void*, size_t, std::string* err) {
+      |                                                      ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:277:59: warning: unused parameter 'err' [-Wunused-parameter]
+  277 | bool HostAudioVae::probe(const std::string&, std::string* err) {
+      |                                                           ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:286:54: warning: unused parameter 'err' [-Wunused-parameter]
+  286 | bool HostAudioVae::stage(void*, size_t, std::string* err) {
+      |                                                      ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:308:54: warning: unused parameter 'err' [-Wunused-parameter]
+  308 | bool HostDiT::probe(const std::string&, std::string* err) {
+      |                                                      ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:317:49: warning: unused parameter 'err' [-Wunused-parameter]
+  317 | bool HostDiT::stage(void*, size_t, std::string* err) {
+      |                                                 ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:340:60: warning: unused parameter 'err' [-Wunused-parameter]
+  340 | bool HostAttention::probe(const std::string&, std::string* err) { return true; }
+      |                                                            ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:341:55: warning: unused parameter 'err' [-Wunused-parameter]
+  341 | bool HostAttention::stage(void*, size_t, std::string* err) {
+      |                                                       ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:357:52: warning: unused parameter 'err' [-Wunused-parameter]
+  357 | bool HostFusion::stage(void*, size_t, std::string* err) {
+      |                                                    ^
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/host_modules.cpp:391:14: warning: unused function 'bf16_to_f32' [-Wunused-function]
+  391 | inline float bf16_to_f32(__hip_bfloat16 v) {
+      |              ^~~~~~~~~~~
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/pipeline_integration_main.cpp:116:42: warning: unused parameter 'use_stubs_for_device' [-Wunused-parameter]
+  116 |                                     bool use_stubs_for_device,
+      |                                          ^
+13 warnings generated.
+/tmp/xuan-xpu-p49/xpu-pipeline-integration/src/pipeline_integration_main.cpp:44:15: warning: unused function 'now_ms' [-Wunused-function]
+   44 | inline double now_ms() {
+      |               ^~~~~~
+2 warnings generated.
+[ 94%] Linking CXX static library libxpu_pipeline_integration_host.a
+[ 94%] Built target xpu_pipeline_integration_host
+[ 94%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner_host.dir/src/cli_runner.cpp.o
+/tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:56:13: warning: unused function 'file_exists' [-Wunused-function]
+   56 | inline bool file_exists(const std::string& path) {
+      |             ^~~~~~~~~~~
+/tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:70:15: warning: unused function 'now_ms' [-Wunused-function]
+   70 | inline double now_ms() {
+      |               ^~~~~~
+/tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:107:13: warning: unused function 'str_to_bool' [-Wunused-function]
+  107 | inline bool str_to_bool(const std::string& s, bool& out) {
+      |             ^~~~~~~~~~~
+In file included from /tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:9:
+/tmp/xuan-xpu-p49/xpu-cli-runner/include/cli_runner.hpp:245:10: warning: private field 'queue_created_' is not used [-Wunused-private-field]
+  245 |     bool queue_created_ = false;
+      |          ^
+/tmp/xuan-xpu-p49/xpu-cli-runner/include/cli_runner.hpp:259:11: warning: private field 'real_handles_storage_' is not used [-Wunused-private-field]
+  259 |     void* real_handles_storage_[2] = {nullptr, nullptr};
+      |           ^
+5 warnings generated.
+/tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:56:13: warning: unused function 'file_exists' [-Wunused-function]
+   56 | inline bool file_exists(const std::string& path) {
+      |             ^~~~~~~~~~~
+/tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:70:15: warning: unused function 'now_ms' [-Wunused-function]
+   70 | inline double now_ms() {
+      |               ^~~~~~
+/tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:107:13: warning: unused function 'str_to_bool' [-Wunused-function]
+  107 | inline bool str_to_bool(const std::string& s, bool& out) {
+      |             ^~~~~~~~~~~
+In file included from /tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp:9:
+/tmp/xuan-xpu-p49/xpu-cli-runner/include/cli_runner.hpp:245:10: warning: private field 'queue_created_' is not used [-Wunused-private-field]
+  245 |     bool queue_created_ = false;
+      |          ^
+/tmp/xuan-xpu-p49/xpu-cli-runner/include/cli_runner.hpp:259:11: warning: private field 'real_handles_storage_' is not used [-Wunused-private-field]
+  259 |     void* real_handles_storage_[2] = {nullptr, nullptr};
+      |           ^
+5 warnings generated.
+[ 94%] Linking CXX static library libxpu_cli_runner_host.a
+[ 94%] Built target xpu_cli_runner_host
+[ 94%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner.dir/src/main.cpp.o
+[100%] Linking CXX executable xpu_cli_runner
+[100%] Built target xpu_cli_runner

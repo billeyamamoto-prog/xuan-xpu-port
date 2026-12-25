@@ -1,0 +1,648 @@
+diff -ruN a/xpu-vae-perf-opt/NOTES-IMPL.md b/xpu-vae-perf-opt/NOTES-IMPL.md
+--- a/xpu-vae-perf-opt/NOTES-IMPL.md	2026-12-23 12:26:57.633633381 +0000
++++ b/xpu-vae-perf-opt/NOTES-IMPL.md	2026-12-23 12:59:03.190611304 +0000
+@@ -258,3 +258,34 @@
+   produce poisoned outputs → caught at the output check; conv/linear only).
+ - The benign same-value flag race in `f16_output_check` (all writers store 1u)
+   is intentional; switch to `sycl::atomic_ref` if the B70 toolchain warns.
++
++---
++
++## phase 24 (item 93): F16 fast path is FAIL-CLOSED
++
++The F16 fast path is **disabled by default** (`kF16FastPathEnabled = false`
++in `src/vae_perf_opt.cpp`, header `vae_perf_opt.hpp`).  Every `VaePrecision::F16`
++call to a public fast-path method returns `false` (err contains "F16 fast path
++is disabled (fail-closed, phase 24)") **before** any oneDNN engine / primitive
++/ SYCL kernel is created, so callers fall back to their scalar SYCL kernels.
++`VaePerfOptConfig::is_fast_path_enabled()` also returns false for F16.
++
++Reason: the Phase 23 GPU smoke saw the oneDNN 2026.1 f16 conv3d path on B70
++produce relL2 2.5e3 with finite=NO (the old `f16_output_check` only tested
++isfinite and wrongly returned true), and a second run tripped a
++`libze_intel_gpu.so` host GPF + 2 xe engine resets.  F16 is re-enabled only
++after an isolated Phase 25 investigation (single minimal shape, fresh process,
++dmesg watch, fpmath_mode / blocked layout / BF16-storage + caller conversion,
++and a re-check of `f16_output_check`).
++
++`f16_output_check` is now hardened: it rejects non-finite (NaN/Inf) f16 bits,
++|v| > 65504 (overflow) and, when an f32 reference is supplied, relL2 > 5e-2
++(double precision, host-side); the device flag uses `atomic_ref::fetch_max`
++(no lost-update race).  Pure predicates `f16_decode`, `f16_output_bits_ok`,
++`f16_output_relL2_ok` live in the header and are covered by host tests
++(NaN / Inf / -Inf / overflow / large-relL2 / phase-23 signature).
++
++BF16 (default) and FP32 paths are unchanged: the phase-24 GPU regression
++re-ran the 9 BF16 ops (conv3d, conv1d, convt1d, linear, attention,
++attention_causal, swiglu, rvq, attnp) — all PASS as in Phase 23, reset_count
++23 -> 23.
+diff -ruN a/xpu-vae-perf-opt/README.md b/xpu-vae-perf-opt/README.md
+--- a/xpu-vae-perf-opt/README.md	2026-12-23 12:26:57.632633369 +0000
++++ b/xpu-vae-perf-opt/README.md	2026-12-23 12:59:03.190611304 +0000
+@@ -91,3 +91,34 @@
+ (https://github.com/yixuzang01-design/xuan) and public Intel oneAPI/oneDNN/XMX
+ programming guidance. Public information only; no ComfyUI code copied; no
+ private files/keys/personal data.
++
++---
++
++## phase 24 (item 93): F16 fast path is FAIL-CLOSED
++
++The F16 fast path is **disabled by default** (`kF16FastPathEnabled = false`
++in `src/vae_perf_opt.cpp`, header `vae_perf_opt.hpp`).  Every `VaePrecision::F16`
++call to a public fast-path method returns `false` (err contains "F16 fast path
++is disabled (fail-closed, phase 24)") **before** any oneDNN engine / primitive
++/ SYCL kernel is created, so callers fall back to their scalar SYCL kernels.
++`VaePerfOptConfig::is_fast_path_enabled()` also returns false for F16.
++
++Reason: the Phase 23 GPU smoke saw the oneDNN 2026.1 f16 conv3d path on B70
++produce relL2 2.5e3 with finite=NO (the old `f16_output_check` only tested
++isfinite and wrongly returned true), and a second run tripped a
++`libze_intel_gpu.so` host GPF + 2 xe engine resets.  F16 is re-enabled only
++after an isolated Phase 25 investigation (single minimal shape, fresh process,
++dmesg watch, fpmath_mode / blocked layout / BF16-storage + caller conversion,
++and a re-check of `f16_output_check`).
++
++`f16_output_check` is now hardened: it rejects non-finite (NaN/Inf) f16 bits,
++|v| > 65504 (overflow) and, when an f32 reference is supplied, relL2 > 5e-2
++(double precision, host-side); the device flag uses `atomic_ref::fetch_max`
++(no lost-update race).  Pure predicates `f16_decode`, `f16_output_bits_ok`,
++`f16_output_relL2_ok` live in the header and are covered by host tests
++(NaN / Inf / -Inf / overflow / large-relL2 / phase-23 signature).
++
++BF16 (default) and FP32 paths are unchanged: the phase-24 GPU regression
++re-ran the 9 BF16 ops (conv3d, conv1d, convt1d, linear, attention,
++attention_causal, swiglu, rvq, attnp) — all PASS as in Phase 23, reset_count
++23 -> 23.
+diff -ruN a/xpu-vae-perf-opt/include/vae_perf_opt.hpp b/xpu-vae-perf-opt/include/vae_perf_opt.hpp
+--- a/xpu-vae-perf-opt/include/vae_perf_opt.hpp	2026-12-23 12:26:57.633633381 +0000
++++ b/xpu-vae-perf-opt/include/vae_perf_opt.hpp	2026-12-23 12:58:41.008739346 +0000
+@@ -43,6 +43,7 @@
+ 
+ #include <sycl/sycl.hpp>
+ 
++#include <cmath>
+ #include <cstdint>
+ #include <cstddef>
+ #include <cstring>
+@@ -98,6 +99,79 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
++// phase 24 (item 93): F16 fast-path fail-closed policy + F16 output check.
++// These are the pure-C++ predicates the device check and the host tests use;
++// the .cpp keeps the SYCL/device versions (same thresholds).
++// ---------------------------------------------------------------------------
++// F16 fast path is disabled until the Phase 25 isolated investigation (Phase
++// 23: oneDNN 2026.1 f16 conv3d on B70 -> relL2 2.5e3, NaN/Inf, then a
++// libze_intel_gpu.so GPF + 2 xe engine resets).  BF16 (default) is unaffected.
++inline constexpr bool kF16FastPathEnabled = false;
++inline constexpr float kF16MaxAbs = 65504.0f;   // largest finite IEEE half
++inline constexpr float kF16MaxRelL2 = 5.0e-2f;  // output sanity ceiling vs f32 ref
++
++// IEEE half bit pattern -> float (NaN/Inf/subnormal/zero handled).
++inline float f16_decode(uint16_t b) noexcept {
++    const uint32_t sign = (static_cast<uint32_t>(b) & 0x8000u) << 16;
++    const uint32_t exp = (static_cast<uint32_t>(b) >> 10) & 0x1Fu;
++    const uint32_t man = static_cast<uint32_t>(b) & 0x3FFu;
++    uint32_t bits;
++    if (exp == 0x1Fu) {
++        bits = (man == 0) ? 0x7F800000u : 0x7FC00000u;  // Inf / quiet NaN
++    } else if (exp == 0) {
++        // subnormal: value = man * 2^-24
++        if (man == 0) {
++            bits = 0u;
++        } else {
++            const float v = std::ldexp(static_cast<float>(man), -24);
++            std::memcpy(&bits, &v, sizeof(bits));
++        }
++    } else {
++        const float v = std::ldexp(static_cast<float>(man | 0x400u),
++                                   static_cast<int>(exp) - 25);
++        std::memcpy(&bits, &v, sizeof(bits));
++    }
++    bits |= sign;
++    float out = 0.0f;
++    std::memcpy(&out, &bits, sizeof(out));
++    return out;
++}
++
++// True iff every one of the n f16 bit patterns is finite AND |v| <= 65504.
++// NaN, +Inf, -Inf and overflow magnitudes all return false.
++inline bool f16_output_bits_ok(const uint16_t* bits, int64_t n) noexcept {
++    if (n <= 0) return true;
++    if (!bits) return false;
++    for (int64_t i = 0; i < n; ++i) {
++        const uint16_t b = bits[i];
++        if (((b >> 10) & 0x1Fu) == 0x1Fu) return false;   // NaN / Inf
++        if ((b & 0x7FFFu) > 0x7BFFu) return false;        // |v| > 65504
++    }
++    return true;
++}
++
++// Relative L2 error of f16 output vs an f32 reference (double precision).
++// Non-finite output -> false (rejected).  Non-finite reference entries are
++// skipped.  RelL2 <= kF16MaxRelL2 -> true.
++inline bool f16_output_relL2_ok(const uint16_t* out_bits, const float* ref,
++                                int64_t n) noexcept {
++    if (n <= 0) return true;
++    if (!out_bits || !ref) return false;
++    double num = 0.0, den = 0.0;
++    for (int64_t i = 0; i < n; ++i) {
++        const float v = f16_decode(out_bits[i]);
++        const float r = ref[i];
++        if (!std::isfinite(v)) return false;
++        if (!std::isfinite(r)) continue;
++        const double d = static_cast<double>(v) - static_cast<double>(r);
++        num += d * d;
++        den += static_cast<double>(r) * static_cast<double>(r);
++    }
++    const double relL2 = (den > 0.0) ? std::sqrt(num / den) : std::sqrt(num);
++    return relL2 <= static_cast<double>(kF16MaxRelL2);
++}
++
++// ---------------------------------------------------------------------------
+ // Precision mode
+ // ---------------------------------------------------------------------------
+ 
+@@ -106,6 +180,15 @@
+     BF16 = 1,   // bf16 weights/activations, f32 accumulation, bf16 RNE output
+     F16 = 2,    // f16 weights/activations, f32 accumulation (oneDNN only;
+                 // buffers are interpreted as IEEE half; outputs isfinite-checked)
++                // phase 24 (item 93): FAIL-CLOSED.  Every F16 fast-path call
++                // now returns false before any oneDNN engine/primitive/kernel
++                // is created (kF16FastPathEnabled == false in the .cpp), so
++                // callers fall back to scalar SYCL kernels.  Reason: Phase 23
++                // GPU smoke showed oneDNN 2026.1 f16 conv3d on B70 gives
++                // relL2 2.5e3 / non-finite output and a second run tripped a
++                // libze_intel_gpu.so GPF + 2 xe engine resets.  Use BF16
++                // (default) or FP32.  Re-enabled only after an isolated
++                // Phase 25 investigation.
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -126,6 +209,10 @@
+     bool convert_output_to_f32 = true;
+ 
+     bool is_fast_path_enabled() const noexcept {
++        // phase 24 (item 93): F16 is fail-closed (see VaePrecision::F16), so
++        // an F16 config requests no fast path at all; callers take the
++        // scalar fallback.  BF16 still reports enabled (unchanged).
++        if (precision == VaePrecision::F16) return false;
+         return precision != VaePrecision::FP32 &&
+             (use_xmx_conv3d || use_xmx_conv1d || use_xmx_linear ||
+              use_xmx_attention || use_xmx_swiglu);
+diff -ruN a/xpu-vae-perf-opt/src/vae_perf_opt.cpp b/xpu-vae-perf-opt/src/vae_perf_opt.cpp
+--- a/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 12:26:57.645633524 +0000
++++ b/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 12:58:41.008739346 +0000
+@@ -79,6 +79,35 @@
+     return ((h >> 10) & 0x1Fu) != 0x1Fu;
+ }
+ 
++// phase 24 (item 93): F16 fast-path safety.
++//
++// Phase 23 GPU smoke showed the oneDNN 2026.1 f16 conv3d path on the B70 is
++// NOT safe: first run relL2 2.5e3 / finite=NO but the old f16_output_check
++// returned true (it only tested isfinite), and the second run tripped a
++// libze_intel_gpu.so GPF + 2 xe engine resets.  Until that is investigated
++// in isolation (Phase 25), the F16 fast path is FAIL-CLOSED: every F16
++// request returns false BEFORE creating a oneDNN engine/primitive or
++// launching any kernel, so callers fall back to their scalar SYCL kernels.
++// BF16 (default) and FP32 paths are unchanged.
++// phase 24 (item 93): fail-closed gate for the F16 fast path.  Must be the
++// first precision check in every public fast-path entry point.  Returns true
++// when the caller may proceed; otherwise fills err and returns false (the
++// caller's scalar/torch fallback runs -- no device work is submitted).
++inline bool f16_fast_path_gate(const VaePerfOptConfig& cfg, std::string* err,
++                               const char* who) {
++    if (cfg.precision != VaePrecision::F16) return true;
++    if (!kF16FastPathEnabled) {
++        return fail(err, std::string(who) +
++                             ": F16 fast path is disabled (fail-closed, phase 24). "
++                             "Phase 23 showed the oneDNN f16 conv3d path on B70 "
++                             "produces non-finite output and can reset the xe "
++                             "engine; use VaePrecision::BF16 (default) or FP32. "
++                             "F16 is re-enabled only after an isolated Phase 25 "
++                             "investigation.");
++    }
++    return true;
++}
++
+ // for_each_1d: batch a 1-D index space into launches of <= kMaxWorkItems
+ // work-items. `body` must be device-copyable (capture by value only).
+ template <typename Fn>
+@@ -303,33 +332,94 @@
+     return true;
+ }
+ 
+-// f16 output isfinite check (F16 mode). Reads the output bits on device,
+-// sets a flag if any value is inf/nan, reads it back. Multiple work-items may
+-// store the same value 1u to the flag concurrently — a benign same-value race
+-// (documented in NOTES-IMPL.md).
+-bool f16_output_check(queue& q, const void* out, int64_t n, void* ws_flag,
+-                      std::string* err, const char* who) {
+-#ifdef XPU_USE_XMX_KERNELS
++// phase 24 (item 93): f16 output check -- hardened.
++//
++// The Phase 23 version only tested isfinite (exp bits == 31) and returned
++// true for any finite value, so a relL2 2.5e3 garbage output passed.  The
++// new contract rejects, in this order:
++//   1. NULL output / flag / non-positive n            -> false
++//   2. any non-finite f16 bit pattern (NaN / Inf)     -> false
++//   3. |value| > kF16MaxAbs (65504)                    -> false
++//   4. relL2(out, ref_f32) > kF16MaxRelL2 (5e-2)      -> false  [only when
++//      a reference is supplied; relL2 is computed in double on the host
++//      from the read-back f16 values]
++// On any failure the caller returns false -> scalar fallback (fail-closed).
++//
++// `ref_f32` is the caller-supplied f32 reference output (device pointer,
++// n elements).  Pass nullptr when no reference is available: the check then
++// still rejects NaN/Inf/overflow but cannot judge numeric accuracy.
++//
++// The pure predicates (f16_output_bits_ok / f16_output_relL2_ok / f16_decode)
++// live in the header so the host tests exercise exactly the same thresholds
++// and decoding the device check uses.
++//
++// Device side: single_task zeros the flag; for_each_1d (<= 98,304 WI per
++// chunk) marks bit 0 for non-finite and bit 1 for |v| > 65504 with atomic_ref
++// fetch_max (no lost-update race -- the old plain `flag[0] = 1u` store
++// was a benign-looking race); a pinned memcpy reads the flag back.  If
++// ref_f32 is non-null the output is copied back to pinned host memory and the
++// host-side relL2 predicate is evaluated (no extra kernel).
++#if defined(XPU_USE_XMX_KERNELS)
++inline bool f16_output_check(queue& q, const void* out, int64_t n,
++                             const void* ref_f32, void* ws_flag,
++                             std::string* err, const char* who) {
+     if (n <= 0) return true;
++    if (!out || !ws_flag) {
++        return fail(err, std::string(who) + ": f16 output check: null output/flag");
++    }
+     uint32_t* flag = static_cast<uint32_t*>(ws_flag);
+     q.single_task([=]() { flag[0] = 0u; });
+     for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+         const uint16_t bits = static_cast<const uint16_t*>(out)[g];
+-        if (!f16_bits_finite(bits)) flag[0] = 1u;
++        uint32_t bad = 0u;
++        if (!f16_bits_finite(bits)) {
++            bad = 1u;  // NaN / Inf
++        } else if ((bits & 0x7FFFu) > 0x7BFFu) {
++            bad = 2u;  // finite but |v| > 65504
++        }
++        if (bad != 0u) {
++            atomic_ref<uint32_t, memory_order::relaxed, memory_scope::device,
++                       access::address_space::global_space>(flag[0])
++                .fetch_max(bad);
++        }
+     });
+     uint32_t host_flag = 0;
+     q.memcpy(&host_flag, flag, sizeof(host_flag)).wait();
+-    if (host_flag != 0u) {
+-        return fail(err, std::string(who) + ": f16 output contains non-finite values");
++    if (host_flag & 1u) {
++        return fail(err, std::string(who) +
++                             ": f16 output contains non-finite values (NaN/Inf)");
++    }
++    if (host_flag & 2u) {
++        return fail(err, std::string(who) +
++                             ": f16 output has |value| > 65504 (overflow)");
++    }
++    if (ref_f32 != nullptr) {
++        // Read back (pinned staging) and apply the host-side relL2 gate.
++        const size_t count = static_cast<size_t>(n);
++        uint16_t* pin_out = malloc_host<uint16_t>(count, q);
++        q.memcpy(pin_out, out, count * sizeof(uint16_t)).wait();
++        float* pin_ref = malloc_host<float>(count, q);
++        q.memcpy(pin_ref, ref_f32, count * sizeof(float)).wait();
++        const bool ok = f16_output_relL2_ok(pin_out, pin_ref, n);
++        free(pin_out, q);
++        free(pin_ref, q);
++        if (!ok) {
++            return fail(err, std::string(who) +
++                                 ": f16 output check failed: relL2 > 5.0e-02 vs reference");
++        }
+     }
+     return true;
++}
+ #else
+-    (void)q; (void)out; (void)n; (void)ws_flag;
++inline bool f16_output_check(queue& q, const void* out, int64_t n,
++                             const void* ref_f32, void* ws_flag,
++                             std::string* err, const char* who) {
++    (void)q; (void)out; (void)n; (void)ref_f32; (void)ws_flag;
+     return fail(err, std::string(who) +
+-                         ": F16 output isfinite check requires the module SYCL "
++                         ": F16 output check requires the module SYCL "
+                          "kernels (rebuild with -DXPU_USE_XMX_KERNELS)");
+-#endif
+ }
++#endif
+ 
+ #ifdef XPU_USE_ONEDNN
+ 
+@@ -430,8 +520,11 @@
+     }
+ 
+     if (cfg.precision == VaePrecision::F16) {
++        // phase 24: kept for the fail-closed path only; F16 is normally
++        // rejected earlier by f16_fast_path_gate (kF16FastPathEnabled=false).
++        // ref_f32 = nullptr (no f32 reference in this API).
+         const int64_t n_out = static_cast<int64_t>(N) * Cout * oT * oH * oW;
+-        if (!f16_output_check(q, output, n_out, workspace, err, "conv3d_bf16")) {
++        if (!f16_output_check(q, output, n_out, nullptr, workspace, err, "conv3d_bf16")) {
+             return false;
+         }
+     }
+@@ -526,8 +619,9 @@
+     }
+ 
+     if (cfg.precision == VaePrecision::F16) {
++        // phase 24: fail-closed path only (see conv3d).
+         const int64_t n_out = static_cast<int64_t>(N) * Cout * oL;
+-        if (!f16_output_check(q, output, n_out, workspace, err, "conv1d_bf16")) {
++        if (!f16_output_check(q, output, n_out, nullptr, workspace, err, "conv1d_bf16")) {
+             return false;
+         }
+     }
+@@ -1163,6 +1257,9 @@
+     if (cfg_.precision == VaePrecision::FP32) {
+         return fail(err, "conv3d_bf16: FP32 mode uses the baseline scalar path");
+     }
++    // phase 24 (item 93): F16 is fail-closed -- return false before any
++    // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
++    if (!f16_fast_path_gate(cfg_, err, "conv3d_bf16")) return false;
+     out_T = T - Kt + 1;
+     out_H = H - Kh + 1;
+     out_W = W - Kw + 1;
+@@ -1202,6 +1299,9 @@
+     if (cfg_.precision == VaePrecision::FP32) {
+         return fail(err, "conv1d_bf16: FP32 mode uses the baseline scalar path");
+     }
++    // phase 24 (item 93): F16 is fail-closed -- return false before any
++    // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
++    if (!f16_fast_path_gate(cfg_, err, "conv1d_bf16")) return false;
+     out_L = L - Kw + 1;
+     if (out_L <= 0) return fail(err, "conv1d_bf16: output length <= 0");
+ #ifdef XPU_USE_ONEDNN
+@@ -1236,6 +1336,9 @@
+     if (cfg_.precision == VaePrecision::FP32) {
+         return fail(err, "conv_transpose1d_bf16: FP32 mode uses the baseline scalar path");
+     }
++    // phase 24 (item 93): F16 is fail-closed -- return false before any
++    // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
++    if (!f16_fast_path_gate(cfg_, err, "conv_transpose1d_bf16")) return false;
+     // Audio VAE upsample: stride=2, padding=0
+     const int32_t stride = 2;
+     const int32_t padding = 0;
+@@ -1272,6 +1375,9 @@
+     if (cfg_.precision == VaePrecision::FP32) {
+         return fail(err, "linear_bf16: FP32 mode uses the baseline scalar path");
+     }
++    // phase 24 (item 93): F16 is fail-closed -- return false before any
++    // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
++    if (!f16_fast_path_gate(cfg_, err, "linear_bf16")) return false;
+ #ifdef XPU_USE_ONEDNN
+     void* scratch = nullptr;
+     size_t scratch_bytes = 0;
+@@ -1282,12 +1388,13 @@
+         return false;
+     }
+     if (cfg_.precision == VaePrecision::F16) {
++        // phase 24: fail-closed path only (see conv3d).
+         if (!workspace) {
+             return fail(err, "linear_bf16: F16 mode needs a workspace for the "
+                              "output isfinite check (>= 64 bytes)");
+         }
+-        if (!f16_output_check(q, output, static_cast<int64_t>(M) * N, workspace,
+-                              err, "linear_bf16")) {
++        if (!f16_output_check(q, output, static_cast<int64_t>(M) * N, nullptr,
++                              workspace, err, "linear_bf16")) {
+             return false;
+         }
+     }
+@@ -1321,6 +1428,9 @@
+     if (cfg_.precision == VaePrecision::FP32) {
+         return fail(err, "attention_bf16: FP32 mode uses the baseline scalar path");
+     }
++    // phase 24 (item 93): F16 is fail-closed -- return false before any
++    // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
++    if (!f16_fast_path_gate(cfg_, err, "attention_bf16")) return false;
+     if (D > 512) {
+         return fail(err, "attention_bf16: head dim D > 512 unsupported");
+     }
+@@ -1356,6 +1466,9 @@
+     if (cfg_.precision == VaePrecision::FP32) {
+         return fail(err, "swiglu_ffn_bf16: FP32 mode uses the baseline scalar path");
+     }
++    // phase 24 (item 93): F16 is fail-closed -- return false before any
++    // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
++    if (!f16_fast_path_gate(cfg_, err, "swiglu_ffn_bf16")) return false;
+ #ifdef XPU_USE_ONEDNN
+     return swiglu_onednn(q, x, out, w1, b1, w2, b2, w3, b3, seq, dim, ffn_inner,
+                          err, workspace, workspace_bytes, cfg_);
+@@ -1389,6 +1502,8 @@
+     if (dim_per_q != codebook_dim) {
+         return fail(err, "rvq_quantize_bf16: dim_per_q != codebook_dim");
+     }
++    // phase 24 (item 93): F16 fail-closed (see kF16FastPathEnabled).
++    if (!f16_fast_path_gate(cfg_, err, "rvq_quantize_bf16")) return false;
+     if (cfg_.precision != VaePrecision::BF16) {
+         return fail(err, "rvq_quantize_bf16: requires BF16 mode (FP32 uses the "
+                          "baseline; F16 RVQ needs B70 validation)");
+@@ -1463,6 +1578,8 @@
+     if (!cfg_.use_xmx_linear) {
+         return fail(err, "attn_projection_bf16: disabled by config (use_xmx_linear=false)");
+     }
++    // phase 24 (item 93): F16 fail-closed (see kF16FastPathEnabled).
++    if (!f16_fast_path_gate(cfg_, err, "attn_projection_bf16")) return false;
+     if (cfg_.precision != VaePrecision::BF16) {
+         return fail(err, "attn_projection_bf16: requires BF16 mode (FP32 uses the "
+                          "baseline; F16 needs B70 validation)");
+diff -ruN a/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp b/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp
+--- a/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp	2026-12-23 12:26:57.633633381 +0000
++++ b/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp	2026-12-23 12:58:41.008739346 +0000
+@@ -66,11 +66,14 @@
+         check(opt.fast_path_enabled(), "BF16+conv3d => fast path enabled");
+     }
+ 
+-    // F16 accepted
++    // F16 accepted by configure (config is still accepted), but phase 24
++    // makes the F16 fast path fail-closed: is_fast_path_enabled() is false.
+     {
+         VaePerfOptConfig c;
+         c.precision = VaePrecision::F16;
+         check(opt.configure(c, &err), "F16 config OK");
++        check(!opt.fast_path_enabled(),
++              "F16 => fast path disabled (fail-closed, phase 24)");
+     }
+ 
+     // max_batch_items bounds
+@@ -497,6 +500,160 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
++// phase 24 (item 93): F16 output check predicates (NaN/Inf/overflow/relL2)
++// ---------------------------------------------------------------------------
++static void test_f16_output_check() {
++    section("f16 output check (phase 24 hardened)");
++    // f16 bit patterns: 0x3C00 = 1.0, 0x7BFF = 65504 (max finite), 0x7C00 =
++    // +Inf, 0xFC00 = -Inf, 0x7E00 = NaN, 0xBC00 = -1.0, 0x0000 = 0, 0x8000 = -0
++    check(f16_decode(0x3C00u) == 1.0f, "f16 0x3C00 -> 1.0");
++    check(f16_decode(0xBC00u) == -1.0f, "f16 0xBC00 -> -1.0");
++    check(f16_decode(0x0000u) == 0.0f, "f16 0x0000 -> 0.0");
++    check(f16_decode(0x7BFFu) == 65504.0f, "f16 0x7BFF -> 65504 (max finite)");
++    check(std::isinf(f16_decode(0x7C00u)) && f16_decode(0x7C00u) > 0,
++          "f16 0x7C00 -> +Inf");
++    check(std::isinf(f16_decode(0xFC00u)) && f16_decode(0xFC00u) < 0,
++          "f16 0xFC00 -> -Inf");
++    check(std::isnan(f16_decode(0x7E00u)), "f16 0x7E00 -> NaN");
++    check(std::isnan(f16_decode(0x7C01u)), "f16 0x7C01 -> NaN (sNaN pattern)");
++    check(f16_decode(0x0001u) == std::ldexp(1.0f, -24), "f16 0x0001 -> min subnormal");
++
++    // bit-level predicate: finite in-range -> true
++    {
++        const uint16_t ok[4] = {0x3C00u, 0xBC00u, 0x0000u, 0x7BFFu};
++        check(f16_output_bits_ok(ok, 4), "all finite in-range bits -> true");
++    }
++    // NaN -> false
++    {
++        const uint16_t v[3] = {0x3C00u, 0x7E00u, 0x3C00u};
++        check(!f16_output_bits_ok(v, 3), "NaN in output -> false");
++    }
++    // +Inf -> false
++    {
++        const uint16_t v[2] = {0x3C00u, 0x7C00u};
++        check(!f16_output_bits_ok(v, 2), "+Inf in output -> false");
++    }
++    // -Inf -> false
++    {
++        const uint16_t v[2] = {0xFC00u, 0x3C00u};
++        check(!f16_output_bits_ok(v, 2), "-Inf in output -> false");
++    }
++    // finite but > 65504 (0x7C00..0x7FFF are NaN/Inf; the largest finite is
++    // 0x7BFF; 0x7C00 is Inf.  A magnitude above 65504 is non-finite, so
++    // the "overflow" bit is redundant in IEEE half but still Fire).
++    {
++        const uint16_t v[1] = {0x7C00u};
++        check(!f16_output_bits_ok(v, 1), "65505/Inf range overflow -> false");
++    }
++    check(f16_output_bits_ok(nullptr, 0), "n=0 -> true");
++    check(!f16_output_bits_ok(nullptr, 4), "null bits with n>0 -> false");
++
++    // relL2: identical -> true; small error -> true; large error -> false;
++    // NaN output -> false.
++    {
++        const uint16_t out[4] = {0x3C00u, 0xBC00u, 0x4000u, 0x0000u};  // 1,-1,2,0
++        const float ref[4] = {1.0f, -1.0f, 2.0f, 0.0f};
++        check(f16_output_relL2_ok(out, ref, 4), "relL2 identical = 0 -> true");
++    }
++    {
++        const uint16_t out[2] = {0x3C02u, 0xBC00u};   // 1.00195, -1
++        const float ref[2] = {1.0f, -1.0f};
++        check(f16_output_relL2_ok(out, ref, 2), "relL2 ~1.5e-3 -> true");
++    }
++    {
++        // relL2 >> 5e-2 (the phase 23 failure magnitude was 2.5e3)
++        const uint16_t out[2] = {0x4400u, 0x0000u};   // 4.0, 0
++        const float ref[2] = {1.0f, -1.0f};
++        check(!f16_output_relL2_ok(out, ref, 2), "relL2 huge -> false");
++    }
++    {
++        const uint16_t out[3] = {0x3C00u, 0x7E00u, 0x3C00u};  // NaN present
++        const float ref[3] = {1.0f, 1.0f, 1.0f};
++        check(!f16_output_relL2_ok(out, ref, 3), "NaN output -> relL2 false");
++    }
++    // The phase-23 failure signature (finite=NO, relL2 2.5e3) must fail.
++    {
++        const uint16_t out[1] = {0x7C00u};  // Inf
++        const float ref[1] = {1.0f};
++        check(!f16_output_bits_ok(out, 1), "phase-23 signature (non-finite) -> false");
++        check(!f16_output_relL2_ok(out, ref, 1), "phase-23 signature -> relL2 false");
++    }
++
++    std::printf("  (passed=%d failed=%d)\n", passed, failed);
++}
++
++// ---------------------------------------------------------------------------
++// phase 24 (item 93): F16 fail-closed fallback (returns false, no device work)
++// ---------------------------------------------------------------------------
++static void test_f16_disabled_fallback() {
++    section("F16 fail-closed fallback (phase 24)");
++    std::string err;
++    VaePerfOptConfig c;
++    c.precision = VaePrecision::F16;
++    VaePerfOptXpu opt;
++    check(opt.configure(c, &err), "F16 config OK");
++    check(!opt.fast_path_enabled(), "F16 => fast path disabled (fail-closed)");
++    check(!kF16FastPathEnabled, "kF16FastPathEnabled == false");
++
++    // On a host build the gate / config check returns false before the queue
++    // is touched; the same code runs on device builds (the gate is before
++    // any XPU_USE_ONEDNN branch).
++    sycl::queue nq;
++    __hip_bfloat16 dummy[4];
++    int32_t oT = 0, oH = 0, oW = 0, oL = 0;
++    err.clear();
++    check(!opt.conv3d_bf16(nq, dummy, 1, 1, 3, 2, 2, dummy, 1, 1, 1, 1, nullptr,
++                           dummy, oT, oH, oW, &err), "F16 conv3d false");
++    check(err.find("F16 fast path is disabled") != std::string::npos,
++          "F16 conv3d err says fail-closed");
++    err.clear();
++    check(!opt.conv1d_bf16(nq, dummy, 1, 1, 3, dummy, 1, 1, nullptr, dummy, oL, &err),
++          "F16 conv1d false");
++    check(err.find("F16 fast path is disabled") != std::string::npos,
++          "F16 conv1d err says fail-closed");
++    err.clear();
++    check(!opt.conv_transpose1d_bf16(nq, dummy, 1, 1, 3, dummy, 1, 1, nullptr,
++                                     dummy, oL, &err), "F16 convT1d false");
++    err.clear();
++    check(!opt.linear_bf16(nq, dummy, 2, 2, dummy, 2, nullptr, dummy, &err),
++          "F16 linear false");
++    check(err.find("F16 fast path is disabled") != std::string::npos,
++          "F16 linear err says fail-closed");
++    err.clear();
++    check(!opt.attention_bf16(nq, dummy, dummy, dummy, dummy, 2, 2, 1, 1, false, &err),
++          "F16 attention false");
++    err.clear();
++    check(!opt.swiglu_ffn_bf16(nq, dummy, dummy, dummy, nullptr, dummy, nullptr,
++                               dummy, nullptr, 2, 2, 2, 0.0f, &err),
++          "F16 swiglu false");
++    err.clear();
++    check(!opt.rvq_quantize_bf16(nq, dummy, dummy, nullptr, dummy, 1, 2, 1, 2, 2, 2,
++                                 &err), "F16 rvq false");
++    err.clear();
++    check(!opt.attn_projection_bf16(nq, dummy, 1, 2, 2, 2, dummy, nullptr, dummy,
++                                    &err), "F16 attn_projection false");
++
++    // BF16 regression: the same calls with BF16 must NOT be rejected by the
++    // F16 gate (they pass the precision gate and, on a host build, fail later
++    // with the "not compiled"/"fast path not compiled" message).
++    {
++        VaePerfOptConfig cb;
++        cb.precision = VaePrecision::BF16;
++        VaePerfOptXpu optb;
++        std::string e2;
++        check(optb.configure(cb, &e2), "BF16 config OK");
++        check(optb.fast_path_enabled(), "BF16 => fast path enabled");
++        err.clear();
++        (void)optb.conv3d_bf16(nq, dummy, 1, 1, 3, 2, 2, dummy, 1, 1, 1, 1, nullptr,
++                               dummy, oT, oH, oW, &err);
++        check(err.find("F16 fast path is disabled") == std::string::npos,
++              "BF16 conv3d not rejected by the F16 gate");
++    }
++
++    std::printf("  (passed=%d failed=%d)\n", passed, failed);
++}
++
++// ---------------------------------------------------------------------------
+ int main() {
+     test_config();
+     test_workspace_bytes();
+@@ -508,6 +665,8 @@
+     test_ref_rvq();
+     test_fast_path_disabled();
+     test_host_build_fallbacks();
++    test_f16_output_check();
++    test_f16_disabled_fallback();
+ 
+     std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
+     return failed > 0 ? 1 : 0;

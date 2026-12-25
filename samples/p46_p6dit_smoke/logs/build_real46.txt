@@ -1,0 +1,197 @@
+make: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[1]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[  1%] Built target test_xmx_tiling
+[  2%] Built target xpu_av_vd
+[  4%] Built target test_xmx_p41_repro
+[  6%] Built target test_xmx_emulation
+[ 10%] Built target xpu_qwen3vl_encoder_host
+[ 11%] Built target xpu_vmm_staging_allocator_host
+[ 14%] Built target xpu_qwen3vl_encoder_host_mmap_test
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 17%] Built target test_kernels_oracle
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 19%] Built target xpu_qwen3vl_encoder_host_gemm_test
+[ 19%] Built target xpu_addguide_multiref_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 23%] Built target xpu_longctx
+[ 28%] Built target xpu_bf16_attn_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 33%] Built target xpu_fusion
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 39%] Built target xpu_video_vae_encode
+[ 39%] Built target test_end_to_end
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 42%] Built target xpu_missing_modules_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 43%] Built target xpu_conditioning_host
+[ 45%] Built target xpu_lora_upscale
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 46%] Built target xpu_elementwise_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 47%] Built target xpu_controlnet_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 50%] Built target xpu_cross_attn_grounding_host
+[ 50%] Built target xpu_preprocess_host
+[ 53%] Built target xpu_conditioning_elementwise_sycl_kernels_host
+[ 54%] Built target xpu_addguide_reinject_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 55%] Built target xpu_sparse_attn_host
+[ 58%] Built target xpu_xmx_kernels_host
+[ 62%] Built target xpu_audio_vae_encode_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 64%] Built target xpu_lora_upscale_sycl_kernels_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 65%] Built target xpu_te_vae_stage_runtime_host
+[ 66%] Built target test_vmm_staging_allocator
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 67%] Built target xpu_vae_perf_opt_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 68%] Built target tokenize
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 69%] Built target sample_schedule
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 71%] Built target muxer
+[ 72%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/dit_adapter.cpp.o
+[ 74%] Built target xpu_cross_attn_grounding_test
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 75%] Built target xpu_preprocess_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 76%] Built target xpu_conditioning_elementwise_sycl_kernels_test
+[ 77%] Built target xpu_conditioning_test
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 78%] Built target xpu_elementwise_test
+[ 79%] Built target xpu_controlnet_test
+[ 80%] Built target xpu_addguide_reinject_sycl_kernels_test
+[ 81%] Built target convert_weights
+[ 82%] Built target xpu_audio_vae_encode_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 83%] Built target xpu_sparse_attn_test
+[ 85%] Built target xpu_xmx_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 86%] Built target test_stage_runtime
+[ 87%] Built target xpu_vae_perf_opt_test
+[ 88%] Built target xpu_lora_upscale_sycl_kernels_test
+[ 88%] Linking CXX static library libxpu_pipeline.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 90%] Built target xpu_pipeline
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 92%] Built target xpu_pipeline_integration_host
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 93%] Built target xpu_cli_runner_host
+[ 94%] Linking CXX executable xpu_pipeline_integration_test
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 96%] Linking CXX executable xpu_pipeline_stages_test
+[ 96%] Linking CXX executable xpu_p43_real_adapters_test
+[ 97%] Linking CXX executable xpu_p43_dit_adapter_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[ 98%] Linking CXX executable xpu_cli_runner_test
+[100%] Linking CXX executable xpu_cli_runner
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[100%] Built target xpu_pipeline_integration_test
+[100%] Built target xpu_p43_dit_adapter_test
+[100%] Built target xpu_cli_runner_test
+[100%] Built target xpu_p43_real_adapters_test
+[100%] Built target xpu_cli_runner
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+[100%] Built target xpu_pipeline_stages_test
+make[1]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'
+make: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_real46'

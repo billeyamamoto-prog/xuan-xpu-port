@@ -1,0 +1,208 @@
+diff --git a/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp b/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp
+index 917e6ea..76461d7 100644
+--- a/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp
++++ b/xpu-vae-perf-opt/tests/test_vae_perf_opt.cpp
+@@ -40,10 +40,19 @@ static void test_config() {
+     VaePerfOptXpu opt;
+ 
+     // FP32: fast path disabled
++    // phase 22 test fix: the header's default precision is BF16 (README
++    // config table: precision default BF16), so a default-constructed config
++    // has the fast path ENABLED. The prototype test called the default config
++    // "FP32" and expected it disabled. Set FP32 explicitly.
+     {
+         VaePerfOptConfig c;
+         bool ok = opt.configure(c, &err);
+         check(ok && err.empty(), "default config OK");
++        check(c.precision == VaePrecision::BF16,
++              "default precision is BF16 (README config table)");
++        c.precision = VaePrecision::FP32;
++        ok = opt.configure(c, &err);
++        check(ok && err.empty(), "FP32 config OK");
+         check(!opt.fast_path_enabled(), "FP32 => fast path disabled");
+     }
+ 
+@@ -168,13 +177,13 @@ static void test_bf16_conversion() {
+     check(bf16_to_f32(b3) == -1.0f, "bf16 0xBF80 -> -1.0f");
+ 
+     // relL2 of identical buffers = 0
+-    __hip_bfloat16 buf[4] = {__hip_bfloat16(0x3F80u), __hip_bfloat16(0x4000u),
+-                             __hip_bfloat16(0x0000u), __hip_bfloat16(0xBF80u)};
++    __hip_bfloat16 buf[4] = {__hip_bfloat16(static_cast<uint16_t>(0x3F80u)), __hip_bfloat16(static_cast<uint16_t>(0x4000u)),
++                             __hip_bfloat16(static_cast<uint16_t>(0x0000u)), __hip_bfloat16(static_cast<uint16_t>(0xBF80u))};
+     check(rel_l2_bf16(buf, buf, 4) == 0.0f, "relL2 identical = 0");
+ 
+     // relL2 of different buffers > 0
+-    __hip_bfloat16 buf2[4] = {__hip_bfloat16(0x3F80u), __hip_bfloat16(0x4001u),
+-                              __hip_bfloat16(0x0000u), __hip_bfloat16(0xBF80u)};
++    __hip_bfloat16 buf2[4] = {__hip_bfloat16(static_cast<uint16_t>(0x3F80u)), __hip_bfloat16(static_cast<uint16_t>(0x4001u)),
++                              __hip_bfloat16(static_cast<uint16_t>(0x0000u)), __hip_bfloat16(static_cast<uint16_t>(0xBF80u))};
+     check(rel_l2_bf16(buf, buf2, 4) > 0.0f, "relL2 different > 0");
+ 
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -189,7 +198,10 @@ static void test_ref_conv3d() {
+     __hip_bfloat16 in[12];
+     __hip_bfloat16 w[2];
+     __hip_bfloat16 bias[2];
+-    __hip_bfloat16 out[12];
++    // phase 22 test fix: Cout=2 -> output [N,Cout,T,H,W] = 1x2x3x2x2 = 24
++    // elements; the prototype declared out[12] and wrote 24 (stack-buffer
++    // overflow -> "stack smashing detected" at exit, found with ASAN).
++    __hip_bfloat16 out[24];
+     for (int i = 0; i < 12; ++i) in[i] = bf(static_cast<float>(i + 1));
+     w[0] = bf(1.0f);
+     w[1] = bf(0.0f);
+@@ -242,7 +254,11 @@ static void test_ref_conv1d() {
+     __hip_bfloat16 in[6];   // 1x2x3
+     __hip_bfloat16 w[4];    // 2x2x1
+     __hip_bfloat16 bias[2];
+-    __hip_bfloat16 out[4];  // 1x2x2
++    // phase 22 test fix: out_L = L - Kw + 1 = 3 - 1 + 1 = 3, so the output is
++    // 1x2x3 = 6 elements [n][oc][l].  The prototype allocated out[4] (1x2x2)
++    // and expected oL == 2 — an out-of-bounds write of 2 elements (the run
++    // ended with "stack smashing detected") plus a wrong length check.
++    __hip_bfloat16 out[6];  // 1x2x3
+     for (int i = 0; i < 6; ++i) in[i] = bf(static_cast<float>(i + 1));
+     w[0] = bf(1.0f); w[1] = bf(0.0f);
+     w[2] = bf(0.0f); w[3] = bf(1.0f);
+@@ -251,10 +267,14 @@ static void test_ref_conv1d() {
+ 
+     int32_t oL = 0;
+     ref_conv1d_bf16(in, 1, 2, 3, w, 2, 1, bias, out, oL);
+-    check(oL == 2, "conv1d out length 2");
+-    // oc0 = in[0] (ic0,k0=1), oc1 = in[1] (ic1,k0=1)
+-    check(fb(out[0]) == 1.0f, "conv1d oc0 = in[0]");
+-    check(fb(out[1]) == 2.0f, "conv1d oc1 = in[1]");
++    check(oL == 3, "conv1d out length 3 (L - Kw + 1)");
++    // layout [n][oc][l]: oc0 = in[ic0] = [1,2,3], oc1 = in[ic1] = [4,5,6]
++    check(fb(out[0]) == 1.0f, "conv1d oc0 l0 = 1");
++    check(fb(out[1]) == 2.0f, "conv1d oc0 l1 = 2");
++    check(fb(out[2]) == 3.0f, "conv1d oc0 l2 = 3");
++    check(fb(out[3]) == 4.0f, "conv1d oc1 l0 = 4");
++    check(fb(out[4]) == 5.0f, "conv1d oc1 l1 = 5");
++    check(fb(out[5]) == 6.0f, "conv1d oc1 l2 = 6");
+ 
+     // multi-ic + bias: C=2, L=2, Kw=1, w=[1,2], bias=[10] -> [21, 27]
+     __hip_bfloat16 in2[4] = {bf(3.0f), bf(5.0f), bf(4.0f), bf(6.0f)};
+@@ -314,7 +334,11 @@ static void test_ref_attention() {
+     ref_attention_bf16(Q, K, V, outc, Sq, Sk, H, D, 1.0f, /*causal=*/true);
+     check(fb(outc[0]) == 5.0f, "attention causal row0 == V0");
+     float s0 = fb(Q[1]) * fb(K[0]), s1 = fb(Q[1]) * fb(K[1]);
+-    float p0 = 1.0f, p1 = std::exp(s1 - std::max(s0, s1));
++    // phase 22 test fix: the softmax weights are p_j = exp(s_j - max(s0, s1));
++    // the prototype hard-coded p0 = 1.0f (only correct if s0 is the max), so
++    // the causal row-1 oracle was wrong whenever s1 > s0 (here 8 > 6).
++    float smax = std::max(s0, s1);
++    float p0 = std::exp(s0 - smax), p1 = std::exp(s1 - smax);
+     float expect1 = (p0 * fb(V[0]) + p1 * fb(V[1])) / (p0 + p1);
+     check(std::fabs(fb(outc[1]) - expect1) / expect1 < 2e-2f,
+           "attention causal row1 matches oracle");
+@@ -327,6 +351,15 @@ static void test_ref_attention() {
+ // ---------------------------------------------------------------------------
+ static void test_ref_rvq() {
+     section("ref_rvq_quantize_bf16");
++    // phase 22 test rewrite: the prototype test assumed a single SHARED
++    // codebook and a [B, Ta, latent_dim] (time-major) layout.  The documented
++    // API (vae_perf_opt.hpp: quant_in/quant_out [B, latent_dim, Ta], codebook
++    // [num_quantizers, codebook_size, codebook_dim]; codes [B, num_quantizers,
++    // Ta]), the device kernel and the existing xpu-audio-vae-encode
++    // launch_quantizer_rvq all use a PER-QUANTIZER codebook and channel-major
++    // ([c][t], channel stride Ta) layout.  The expectations below follow that
++    // contract (and the cb2[4] buffer that was too small — the ref reads
++    // num_quantizers*codebook_size*codebook_dim = 8 entries).
+     // B=1, latent_dim=4, Ta=1, num_quantizers=2, codebook_size=2, codebook_dim=2
+     __hip_bfloat16 qin[4];   // [1,4,1]
+     __hip_bfloat16 cb[8];    // [2,2,2]
+@@ -337,12 +370,14 @@ static void test_ref_rvq() {
+     qin[1] = bf(2.0f);
+     qin[2] = bf(3.0f);
+     qin[3] = bf(4.0f);
+-    // cb[0] = [[1,2],[3,4]] ; cb[1] = [[5,6],[7,8]]
+-    for (int i = 0; i < 8; ++i) cb[i] = bf(static_cast<float>(i + 1));
++    // per-quantizer codebook: q0 = [[1,2],[3,4]], q1 = [[5,6],[3,4]]
++    // (q1's k1 == the q1 input [3,4] so the k=1 branch is exercised).
++    cb[0] = bf(1.0f); cb[1] = bf(2.0f); cb[2] = bf(3.0f); cb[3] = bf(4.0f);
++    cb[4] = bf(5.0f); cb[5] = bf(6.0f); cb[6] = bf(3.0f); cb[7] = bf(4.0f);
+ 
+     ref_rvq_quantize_bf16(qin, cb, codes, qout, 1, 4, 1, 2, 2, 2);
+-    // q0 dim [1,2]: closest to cb[0][0]=[1,2] -> k=0
+-    // q1 dim [3,4]: closest to cb[0][1]=[3,4] -> k=1
++    // q0 input [1,2] -> q0 k0=[1,2] (dist 0) -> k=0, dequant [1,2]
++    // q1 input [3,4] -> q1 k1=[3,4] (dist 0) -> k=1, dequant [3,4]
+     check(codes[0] == 0, "rvq q0 -> k=0");
+     check(codes[1] == 1, "rvq q1 -> k=1");
+     check(fb(qout[0]) == 1.0f, "rvq out[0]=1");
+@@ -351,12 +386,17 @@ static void test_ref_rvq() {
+     check(fb(qout[3]) == 4.0f, "rvq out[3]=4");
+ 
+     // Ta=2 layout check: quantizer q owns channels [q*cd, (q+1)*cd), strided
+-    // by Ta across time.
++    // by Ta across time (element index = c*Ta + t).
+     __hip_bfloat16 qin2[8];  // B=1, latent_dim=4, Ta=2
+     for (int i = 0; i < 8; ++i) qin2[i] = bf(0.0f);
+-    qin2[0] = bf(1.0f); qin2[2] = bf(2.0f);  // ch0 at t0/t1
+-    qin2[1] = bf(1.0f); qin2[3] = bf(2.0f);  // ch1 at t0/t1
+-    __hip_bfloat16 cb2[4] = {bf(1.0f), bf(1.0f), bf(2.0f), bf(2.0f)};  // q0: k0=[1,1], k1=[2,2]
++    // q0 channels 0,1: t0 -> [1,1], t1 -> [2,2]  (c0t0=idx0, c1t0=idx2,
++    // c0t1=idx1, c1t1=idx3)
++    qin2[0] = bf(1.0f); qin2[2] = bf(1.0f);
++    qin2[1] = bf(2.0f); qin2[3] = bf(2.0f);
++    // q1 channels 2,3 stay zero.
++    // per-quantizer codebook [2,2,2]: q0 = q1 = [[1,1],[2,2]]
++    __hip_bfloat16 cb2[8] = {bf(1.0f), bf(1.0f), bf(2.0f), bf(2.0f),
++                             bf(1.0f), bf(1.0f), bf(2.0f), bf(2.0f)};
+     int32_t codes2[4];       // [B=1, q=2, Ta=2]
+     __hip_bfloat16 qout2[8];
+     ref_rvq_quantize_bf16(qin2, cb2, codes2, qout2, 1, 4, 2, 2, 2, 2);
+@@ -369,9 +409,13 @@ static void test_ref_rvq() {
+     check(codes2[2] == 0 && codes2[3] == 0, "rvq Ta=2 q1 zeros -> k0");
+     // Dequant layout [B, latent_dim, Ta]: ch c at c*Ta + t. q0 writes channels
+     // 0..1, q1 writes channels 2..3.
+-    check(fb(qout2[0]) == 1.0f && fb(qout2[1]) == 1.0f, "rvq Ta=2 dequant q0t0=k0");
+-    check(fb(qout2[2]) == 2.0f && fb(qout2[3]) == 2.0f, "rvq Ta=2 dequant q0t1=k1");
+-    check(fb(qout2[4]) == 1.0f && fb(qout2[7]) == 1.0f, "rvq Ta=2 dequant q1=k0");
++    check(fb(qout2[0]) == 1.0f && fb(qout2[2]) == 1.0f,
++          "rvq Ta=2 dequant q0t0=k0 [c0t0,c1t0]");
++    check(fb(qout2[1]) == 2.0f && fb(qout2[3]) == 2.0f,
++          "rvq Ta=2 dequant q0t1=k1 [c0t1,c1t1]");
++    check(fb(qout2[4]) == 1.0f && fb(qout2[7]) == 1.0f && fb(qout2[5]) == 1.0f &&
++              fb(qout2[6]) == 1.0f,
++          "rvq Ta=2 dequant q1=k0 (all 4 ch/t)");
+ 
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+@@ -389,11 +433,20 @@ static void test_fast_path_disabled() {
+     check(!opt.fast_path_enabled(), "FP32 => fast path disabled");
+ 
+     // conv3d should fail (fallback to caller)
++    // phase 22: a null sycl::queue reference was built with
++    // reinterpret_cast<sycl::queue*>(nullptr), which g++ rejects
++    // ("invalid cast from std::nullptr_t").  A plain default queue object is
++    // used instead; on the host build the config gate rejects before any
++    // queue call, so no GPU/device is ever touched.
++    sycl::queue nq;
+     __hip_bfloat16 dummy[1];
+     int32_t oT = 0, oH = 0, oW = 0;
+-    bool ok = opt.conv3d_bf16(*reinterpret_cast<sycl::queue*>(nullptr),
++    // phase 22 test fix: the call was missing the `output` argument
++    // (conv3d_bf16(q, input, N,C,T,H,W, weight, Cout,Kt,Kh,Kw, bias, output,
++    // out_T, out_H, out_W, err)); the prototype passed oT there.
++    bool ok = opt.conv3d_bf16(nq,
+                               dummy, 1, 1, 1, 1, 1, dummy, 1, 1, 1, 1, dummy,
+-                              oT, oH, oW, &err);
++                              dummy, oT, oH, oW, &err);
+     check(!ok && !err.empty(), "conv3d disabled on host stub");
+     (void)ok;
+ 
+@@ -413,8 +466,9 @@ static void test_host_build_fallbacks() {
+     check(opt.fast_path_enabled(), "BF16 => fast path requested");
+ 
+     // NOTE: on the host build these return false BEFORE touching the queue
+-    // (config/compile-time gates), so the null-queue placeholder is safe here.
+-    sycl::queue& nq = *reinterpret_cast<sycl::queue*>(nullptr);
++    // (config/compile-time gates). phase 22: use a plain default queue object
++    // instead of reinterpret_cast<sycl::queue*>(nullptr) (g++ rejects the cast).
++    sycl::queue nq;
+     __hip_bfloat16 dummy[4];
+     int32_t oT = 0, oH = 0, oW = 0, oL = 0;
+     check(!opt.conv3d_bf16(nq, dummy, 1, 1, 3, 2, 2, dummy, 1, 1, 1, 1, nullptr,

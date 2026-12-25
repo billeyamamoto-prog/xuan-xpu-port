@@ -1,0 +1,162 @@
+--- a/xpu-pipeline/src/dit_adapter.cpp
++++ b/xpu-pipeline/src/dit_adapter.cpp
+@@ -973,9 +973,10 @@
+ }
+ 
+ // f32 -> bf16 RNE (round-to-nearest-even) as uint16 bits, then convert back
+-// to f32: p6_embed_batch(kind 2) wants bf16 rows; the TE seam hands f32
+-// values.  (The p6 path itself rounds internally as bf16; we mirror that
+-// exactly: rne to bf16, widen back to f32 so the buffer is bf16-valued f32.)
++// to f32: p6_embed_batch(kind 0/1) takes f32 rows (h2d n*in*4 bytes), so the
++// patch rows are handed over as bf16-VALUED f32 (the vendor casts the sampler
++// x to model dtype bf16 at the model boundary; the f32 widen-back keeps the
++// buffer 4 bytes per element as the p6 ABI expects for kinds 0/1).
+ inline float bf16_rne_round(float x) {
+     uint32_t u;
+     std::memcpy(&u, &x, 4);
+@@ -988,6 +989,21 @@
+     return r;
+ }
+ 
++// f32 -> bf16 RNE bits (uint16, the top half of the rounded f32):
++// p6_embed_batch(kind 2) and p6_upload consume RAW BF16 BIT BUFFERS
++// (h2d n*5120*2 / S*5376*2 bytes — 2 bytes per element), so the text rows and
++// the packed x must be uint16 bf16 bit arrays, NOT float arrays (phase 49
++// parity bug: a float array passed there is re-read as bf16 bit pairs, which
++// garbles the text condition rows and shifts the packed audio/video rows).
++inline uint16_t bf16_rne_bits(float x) {
++    uint32_t u;
++    std::memcpy(&u, &x, 4);
++    if ((u & 0x7f800000u) == 0x7f800000u) return static_cast<uint16_t>(u >> 16);
++    const uint32_t lsb = (u >> 16) & 1u;
++    u += 0x7fffu + lsb;
++    return static_cast<uint16_t>(u >> 16);
++}
++
+ 
+ // ---- phase 46: PackedLayout position grid + RoPE tables ---------------------
+ // Validated p6_layout.py semantics (rope_cos_sin / rope_cos_sin_text /
+@@ -1621,18 +1637,21 @@
+         }
+     }
+     // Text rows: the seam's text_embed is f32 [text_len, 5376]; the p6
+-    // condition path consumes bf16 values of TEXT_DIM=5120 per row.  The TE
+-    // hidden for p6 is the [S,5120] condition tensor; when hidden_size is
+-    // 5376 (pipeline default) the first 5120 columns are used (the TE module
+-    // emits 5120-wide for MiniMax-H3 — see XPU_PORT_PHASE45.md §5.3).
++    // condition path consumes RAW BF16 BITS of TEXT_DIM=5120 per row
++    // (p6_embed_batch kind 2 h2d's n*5120*2 bytes into a bf16 device buffer).
++    // The TE hidden for p6 is the [S,5120] condition tensor; when hidden_size
++    // is 5376 (pipeline default) the first 5120 columns are used (the TE
++    // module emits 5120-wide for MiniMax-H3 — see XPU_PORT_PHASE45.md §5.3).
++    // (Phase 49 parity bug: this buffer was a float array, which p6 re-read as
++    // bf16 bit pairs -> every text row became [0, v0, 0, v1, ...] garbage.)
+     const int32_t kTextDim = 5120;
+-    std::vector<float> text_rows(static_cast<size_t>(text_len) * kTextDim);
++    std::vector<uint16_t> text_rows(static_cast<size_t>(text_len) * kTextDim);
+     for (int32_t r = 0; r < text_len; ++r)
+         for (int32_t c = 0; c < kTextDim; ++c) {
+             const float v = (c < args.hidden_size)
+                 ? args.text_embed[static_cast<size_t>(r) * args.hidden_size + c]
+                 : 0.0f;
+-            text_rows[static_cast<size_t>(r) * kTextDim + c] = bf16_rne_round(v);
++            text_rows[static_cast<size_t>(r) * kTextDim + c] = bf16_rne_bits(v);
+         }
+ 
+     // ---- RoPE tables (phase 46) -------------------------------------------
+@@ -1689,25 +1708,29 @@
+     // embed: video rows (kind 0), audio rows (kind 1), text rows (kind 2)
+     // out bf16 [rows, 5376].  The combined packed x [S,5376] is assembled
+     // in the packed layout order [text | cond | audio | video]
+-    // (validated PackedLayout).
++    // (validated PackedLayout).  p6_embed_batch writes RAW BF16 BITS
++    // (d2h n*5376*2 bytes) and p6_upload reads the packed x as raw bf16 bits
++    // (h2d S*5376*2 bytes), so every buffer here is a uint16 bf16 bit array —
++    // a float array would be re-read as bf16 bit pairs (phase 49 parity bug:
++    // text rows garbled, audio rows shifted +7, most video rows lost).
+     const int32_t audio_off = text_len + cr.cond_total;
+     const int32_t video_off = audio_off + audio_r;
+-    std::vector<float> x(static_cast<size_t>(S) * kP6DiTHidden, 0.0f);
++    std::vector<uint16_t> x(static_cast<size_t>(S) * kP6DiTHidden, 0);
+     if (video_r > 0) {
+-        std::vector<float> vout(static_cast<size_t>(video_r) * kP6DiTHidden, 0.0f);
++        std::vector<uint16_t> vout(static_cast<size_t>(video_r) * kP6DiTHidden, 0);
+         double ms = 0;
+         if (rt->embed_batch(uh, 0, video_bf16val.data(), video_r,
+                             vout.data(), &ms) != 0)
+             return rt_fail("p6_embed_batch(video)");
+         std::memcpy(x.data() + static_cast<size_t>(video_off) * kP6DiTHidden,
+-                    vout.data(), vout.size() * sizeof(float));
++                    vout.data(), vout.size() * sizeof(uint16_t));
+     }
+     // Cond rows are placed at their segment offsets in the caller's segment
+     // order (CondVideo and RefAudio segments may be interleaved or repeated).
+     // cond_video_patch / cond_audio_patch hold the blocks in segment order.
+     if (cr.n_cond_video > 0) {
+-        std::vector<float> cout(static_cast<size_t>(cr.n_cond_video) *
+-                                kP6DiTHidden, 0.0f);
++        std::vector<uint16_t> cout(static_cast<size_t>(cr.n_cond_video) *
++                                kP6DiTHidden, 0);
+         double ms = 0;
+         if (rt->embed_batch(uh, 0, cond_video_patch.data(), cr.n_cond_video,
+                             cout.data(), &ms) != 0)
+@@ -1733,22 +1756,22 @@
+             if (n <= 0) continue;
+             std::memcpy(x.data() + static_cast<size_t>(off) * kP6DiTHidden,
+                         cout.data() + src_row * kP6DiTHidden,
+-                        static_cast<size_t>(n) * kP6DiTHidden * sizeof(float));
++                        static_cast<size_t>(n) * kP6DiTHidden * sizeof(uint16_t));
+             src_row += static_cast<size_t>(n);
+         }
+     }
+     if (audio_r > 0) {
+-        std::vector<float> aout(static_cast<size_t>(audio_r) * kP6DiTHidden, 0.0f);
++        std::vector<uint16_t> aout(static_cast<size_t>(audio_r) * kP6DiTHidden, 0);
+         double ms = 0;
+         if (rt->embed_batch(uh, 1, audio_patch.data(), audio_r,
+                             aout.data(), &ms) != 0)
+             return rt_fail("p6_embed_batch(audio)");
+         std::memcpy(x.data() + static_cast<size_t>(audio_off) * kP6DiTHidden,
+-                    aout.data(), aout.size() * sizeof(float));
++                    aout.data(), aout.size() * sizeof(uint16_t));
+     }
+     if (cr.n_cond_audio > 0) {
+-        std::vector<float> cout(static_cast<size_t>(cr.n_cond_audio) *
+-                                kP6DiTHidden, 0.0f);
++        std::vector<uint16_t> cout(static_cast<size_t>(cr.n_cond_audio) *
++                                kP6DiTHidden, 0);
+         double ms = 0;
+         if (rt->embed_batch(uh, 1, cond_audio_patch.data(), cr.n_cond_audio,
+                             cout.data(), &ms) != 0)
+@@ -1770,17 +1793,17 @@
+             if (n <= 0) continue;
+             std::memcpy(x.data() + static_cast<size_t>(off) * kP6DiTHidden,
+                         cout.data() + src_row * kP6DiTHidden,
+-                        static_cast<size_t>(n) * kP6DiTHidden * sizeof(float));
++                        static_cast<size_t>(n) * kP6DiTHidden * sizeof(uint16_t));
+             src_row += static_cast<size_t>(n);
+         }
+     }
+     {
+-        std::vector<float> tout(static_cast<size_t>(text_len) * kP6DiTHidden, 0.0f);
++        std::vector<uint16_t> tout(static_cast<size_t>(text_len) * kP6DiTHidden, 0);
+         double ms = 0;
+         if (rt->embed_batch(uh, 2, text_rows.data(), text_len,
+                             tout.data(), &ms) != 0)
+             return rt_fail("p6_embed_batch(text)");
+-        std::memcpy(x.data(), tout.data(), tout.size() * sizeof(float));
++        std::memcpy(x.data(), tout.data(), tout.size() * sizeof(uint16_t));
+     }
+ 
+     // text-row RoPE tables for the refiner (p6_text_rope); p6_upload's per-row
+@@ -1792,7 +1815,9 @@
+         impl_->text_rope_uploaded = true;
+     }
+ 
+-    // ---- p6_upload: x [S,5376], seg triples, M, tvals, cosf, sinf ----------
++    // ---- p6_upload: x [S,5376] bf16 bits, seg triples, M, tvals, cosf, sinf
++    // (p6_upload h2d's S*5376*2 bytes into the bf16 device x — x above is the
++    // uint16 bf16 bit array, matching the validated p13 orchestrator contract.)
+     std::vector<int32_t> seg = table.triples;
+     const int nseg = table.nseg();
+     if (rt->upload(uh, x.data(), seg.data(), nseg, M,

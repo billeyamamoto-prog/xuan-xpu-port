@@ -1,0 +1,2 @@
+probe 5.51s frames=39 ws=1127993600 weight_bytes=9694125312
+RESULT t_lat=12 h=32 w=48 frames=39 mode=base probe_s=5.51 stage_s=0.75 base_s=39.79 fast_s=0.00 nonfinite=0 min=0.1269 max=1.0000 PASS

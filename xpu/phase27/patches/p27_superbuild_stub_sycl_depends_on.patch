@@ -1,0 +1,22 @@
+--- xpu/phase26/snapshot/xpu-superbuild/common/sycl/sycl.hpp	2026-12-23 14:39:19.900783301 +0000
++++ xpu/phase27/snapshot/xpu-superbuild/common/sycl/sycl.hpp	2026-12-23 15:04:40.102566501 +0000
+@@ -72,6 +72,7 @@
+ #include <functional>
+ #include <type_traits>
+ #include <string>
++#include <vector>
+ 
+ // phase 17: this host stub now models the SYCL subset that the xpu-* device
+ // kernel sources actually use (queue::submit / parallel_for / nd_range /
+@@ -305,6 +306,11 @@
+ 
+ class handler {
+ public:
++    // phase 27: command-group dependency hint (SYCL 2020). The host stub runs
++    // every command group synchronously in submission order, so ordering is
++    // already satisfied; the call is accepted and ignored.
++    void depends_on(const event&) {}
++    void depends_on(const std::vector<event>&) {}
+     // 1-D parallel_for over a range with an id<1> item functor.
+     template <typename Fn>
+     void parallel_for(range<1> r, Fn&& fn) {

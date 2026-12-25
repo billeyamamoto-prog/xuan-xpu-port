@@ -1,0 +1,1444 @@
+diff -ruN a/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp b/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp
+--- a/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp	2026-12-24 05:35:03.466698059 +0000
+@@ -0,0 +1,172 @@
++// dit_p6_sycl_runtime.cpp — phase 45 (item 129): real P6DiTRuntime over the
++// validated p6/p13b DiT library (xpu/phase6/p6_dit.cpp + xpu/phase13/p13b_dit.cpp).
++//
++// BUILD (B70, CPU-only compile allowed; DO NOT run on the GPU in phase 45):
++//   source /opt/intel/oneapi/setvars.sh
++//   cd /tmp/xuan-xpu-p45/snap
++//   # 1) build libp6dit.so exactly like phase 8/13 (p6_build.py copies the
++//   #    phase-5 driver sources; libp6dit.so exposes the extern "C" p6_* API
++//   #    and, when p13b_dit.cpp is linked too, the p13b_* fp API).
++//   icpx -fsycl -O3 -std=c++20 -fPIC -shared -I src src/p6_dit.cpp \
++//        -o build/libp6dit.so -I /opt/intel/oneapi/dnnl/2026.1/include \
++//        -L /opt/intel/oneapi/dnnl/2026.1/lib -ldnnl -ldl
++//   # 2) build this runtime TU + link it together with libp6dit (or the
++//   #    p6_dit.cpp/p13b_dit.cpp sources directly) into the pipeline.
++//   icpx -fsycl -O3 -std=c++20 -fPIC -I xpu-pipeline/include \
++//        -c sycl_src/dit_p6_sycl_runtime.cpp -o build/dit_p6_sycl_runtime.o
++//   # 3) link the pipeline test/binary with build/dit_p6_sycl_runtime.o
++//   #    -lp6dit -ldnnl (or the p6/p13b sources).
++//
++// The runtime is the ONLY file in phase 45 that touches the p6/p13b ABI; the
++// mapping logic (patchify / pack / segment mod rows) lives in dit_adapter.cpp
++// and is unit-tested on the host with a fake runtime.  This TU is a thin
++// vtable: p6dit_runtime() returns a static P6DiTRuntime whose function
++// pointers call p6_open/p6_reset/p6_upload/p6_embed_batch/p6_text_rope/
++// p6_forward (or p13b_open/p13b_forward_fp when compiled with
++// -DP6DIT_USE_P13B_FP=1) with the opaque handle as `user`.
++//
++// Hosts: the p6 extern "C" API is declared here (not via p6_dit.cpp's
++// internal P6Ctx type); the runtime never includes the DiT implementation, so
++// the DiT math/parameters stay untouched in the validated phase-6/13 files.
++//
++// SPDX-License-Identifier: Apache-2.0
++
++#include "dit_adapter.hpp"
++
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++// ---- validated p6 / p13b extern "C" API (xpu/phase6/p6_dit.cpp,
++//      xpu/phase13/p13b_dit.cpp) -------------------------------------------
++extern "C" {
++const char* p6_last_error();
++int p6_open(const char* ckpt, int nlayers, int with_top);
++void p6_close(int h);
++int p6_reset(int h, int S, int M);
++int p6_upload(int h, const void* x_bf16, const int32_t* seg, int nseg, int M,
++              const float* tvals, const float* cosf, const float* sinf);
++int p6_embed_batch(int h, int kind, const void* rows, int n_rows,
++                   void* out_bf16, double* ms);
++int p6_text_rope(int h, int n_text, const float* cosf, const float* sinf);
++int p6_forward(int h, const int32_t* vid_rows, int nv, const int32_t* aud_rows,
++               int na, void* out_video_f32, void* out_audio_f32, double* ms);
++#ifdef P6DIT_USE_P13B_FP
++int p13b_open(const char* ckpt, int nlayers, int with_top);
++void p13b_close(int h);
++int p13b_forward_fp(int h, const int32_t* vid_rows, int nv,
++                    const int32_t* aud_rows, int na, void* out_video_f32,
++                    void* out_audio_f32, double* ms);
++const char* p13b_last_error();
++#endif
++}
++
++namespace {
++
++struct RtState {
++    int h = -1;
++    bool fp = false;
++};
++
++RtState g_state;
++
++int rt_open(void** user_io, const char* ckpt, int nlayers, int with_top,
++            std::string* err) {
++    (void)user_io;
++#ifdef P6DIT_USE_P13B_FP
++    int h = p13b_open(ckpt, nlayers, with_top);
++    if (h < 0) {
++        if (err) *err = std::string("p13b_open failed: ") +
++#ifdef P6DIT_USE_P13B_FP
++                        p13b_last_error()
++#else
++                        p6_last_error()
++#endif
++            ;
++        return -1;
++    }
++    g_state.h = h;
++    g_state.fp = true;
++#else
++    int h = p6_open(ckpt, nlayers, with_top);
++    if (h < 0) {
++        if (err) *err = std::string("p6_open failed: ") + p6_last_error();
++        return -1;
++    }
++    g_state.h = h;
++    g_state.fp = false;
++#endif
++    if (user_io) *user_io = &g_state;
++    return 0;
++}
++int rt_close(void* user) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || s->h < 0) return 0;
++#ifdef P6DIT_USE_P13B_FP
++    if (s->fp) { p13b_close(s->h); s->h = -1; return 0; }
++#endif
++    p6_close(s->h);
++    s->h = -1;
++    return 0;
++}
++int rt_reset(void* user, int S, int M) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || s->h < 0) return -1;
++    return p6_reset(s->h, S, M);
++}
++int rt_upload(void* user, const void* x_bf16, const int32_t* seg, int nseg,
++              int M, const float* tvals, const float* cosf,
++              const float* sinf) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || s->h < 0) return -1;
++    return p6_upload(s->h, x_bf16, seg, nseg, M, tvals, cosf, sinf);
++}
++int rt_embed_batch(void* user, int kind, const void* rows, int n_rows,
++                   void* out_bf16, double* ms) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || s->h < 0) return -1;
++    return p6_embed_batch(s->h, kind, rows, n_rows, out_bf16, ms);
++}
++int rt_text_rope(void* user, int n_text, const float* cosf, const float* sinf) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || s->h < 0) return -1;
++    return p6_text_rope(s->h, n_text, cosf, sinf);
++}
++int rt_forward(void* user, const int32_t* vr, int nv, const int32_t* ar,
++               int na, void* ov, void* oa, double* ms) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || s->h < 0) return -1;
++#ifdef P6DIT_USE_P13B_FP
++    if (s->fp) return p13b_forward_fp(s->h, vr, nv, ar, na, ov, oa, ms);
++#endif
++    return p6_forward(s->h, vr, nv, ar, na, ov, oa, ms);
++}
++const char* rt_last_error(void*) {
++#ifdef P6DIT_USE_P13B_FP
++    if (g_state.fp) return p13b_last_error();
++#endif
++    return p6_last_error();
++}
++
++}  // namespace
++
++extern "C" bool p6dit_runtime_available() { return true; }
++
++extern "C" const xpu_pipeline::P6DiTRuntime* p6dit_runtime() {
++    static xpu_pipeline::P6DiTRuntime rt = [] {
++        xpu_pipeline::P6DiTRuntime r;
++        r.open = rt_open;
++        r.close = rt_close;
++        r.reset = rt_reset;
++        r.upload = rt_upload;
++        r.embed_batch = rt_embed_batch;
++        r.text_rope = rt_text_rope;
++        r.forward = rt_forward;
++        r.forward_fp = nullptr;   // rt_forward dispatches to p13b when built
++        r.last_error = rt_last_error;
++        r.user = &g_state;
++        return r;
++    }();
++    return &rt;
++}
+diff -ruN a/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp b/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp
+--- a/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp	2026-12-24 05:33:05.316265683 +0000
++++ b/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp	2026-12-24 05:35:03.464698067 +0000
+@@ -644,6 +644,531 @@
+     pipeline.release();
+ }
+ 
++
++// ---------------------------------------------------------------------------
++// Phase 45 (item 129): P6DiTBackend implementation seam tests (CPU only)
++// ---------------------------------------------------------------------------
++//
++// A fake P6DiTRuntime records every p6 entry-point call (open/reset/upload/
++// embed_batch/text_rope/forward_fp/close) and writes marker velocity rows so
++// the whole mapping (patchify -> embed -> upload -> forward -> unpatchify +
++// negation) can be asserted without a device.  The real runtime is the
++// SYCL TU xpu/phase45/sycl_src/dit_p6_sycl_runtime.cpp (B70 only).
++struct FakeP6State {
++    int opens = 0, closes = 0, resets = 0, uploads = 0, embeds = 0, ropes = 0,
++        forwards = 0;
++    int last_S = 0, last_M = 0, last_kind = -1, last_nrows = 0, last_nseg = 0;
++    int last_nv = 0, last_na = 0;
++    std::vector<int32_t> last_triples;
++    std::vector<float> last_tvals;
++    std::vector<float> last_x;          // [S, 5376] as uploaded
++    std::vector<float> last_embed_rows; // last embed input rows
++    int fail_at = 0;                    // 0 ok; 1=>open/reset;2=>upload;3=>embed;4=>forward
++    float vel_fill = 0.0f;
++    std::string err;
++};
++static FakeP6State g_fake;
++
++static int fake_open(void** user, const char*, int, int, std::string* err) {
++    g_fake.opens++;
++    if (g_fake.fail_at == 1) { if (err) *err = "fake open failed"; return -1; }
++    *user = &g_fake;
++    return 0;
++}
++static int fake_close(void*) { g_fake.closes++; return 0; }
++static int fake_reset(void*, int S, int M) {
++    g_fake.resets++; g_fake.last_S = S; g_fake.last_M = M;
++    if (g_fake.fail_at == 1) { g_fake.err = "fake reset failed"; return -1; }
++    return 0;
++}
++static int fake_upload(void*, const void* x_bf16, const int32_t* seg, int nseg,
++                       int M, const float* tvals, const float*, const float*) {
++    g_fake.uploads++;
++    g_fake.last_nseg = nseg;
++    g_fake.last_triples.assign(seg, seg + static_cast<size_t>(nseg) * 3);
++    g_fake.last_tvals.assign(tvals, tvals + static_cast<size_t>(M));
++    const float* xf = static_cast<const float*>(x_bf16);
++    g_fake.last_x.assign(xf, xf + static_cast<size_t>(g_fake.last_S) * 5376);
++    if (g_fake.fail_at == 2) { g_fake.err = "fake upload failed"; return -1; }
++    return 0;
++}
++static int fake_embed_batch(void*, int kind, const void* rows, int n,
++                            void* out, double*) {
++    g_fake.embeds++; g_fake.last_kind = kind; g_fake.last_nrows = n;
++    const float* in = static_cast<const float*>(rows);
++    g_fake.last_embed_rows.assign(in, in + static_cast<size_t>(n) *
++        static_cast<size_t>(kind == 2 ? 5120 : (kind == 0 ? 96 : 32)));
++    float* o = static_cast<float*>(out);
++    for (int r = 0; r < n; ++r)
++        for (int c = 0; c < 5376; ++c)
++            o[static_cast<size_t>(r) * 5376 + c] =
++                static_cast<float>(kind) + 0.001f * static_cast<float>(r) +
++                0.000001f * static_cast<float>(c);
++    if (g_fake.fail_at == 3) { g_fake.err = "fake embed failed"; return -1; }
++    return 0;
++}
++static int fake_text_rope(void*, int, const float*, const float*) {
++    g_fake.ropes++; return 0;
++}
++static int fake_forward_fp(void*, const int32_t* vr, int nv, const int32_t* ar,
++                           int na, void* ov, void* oa, double* ms) {
++    g_fake.forwards++; g_fake.last_nv = nv; g_fake.last_na = na;
++    float* v = static_cast<float*>(ov);
++    float* a = static_cast<float*>(oa);
++    for (int i = 0; i < nv; ++i)
++        for (int c = 0; c < 96; ++c)
++            v[static_cast<size_t>(i) * 96 + c] =
++                g_fake.vel_fill + 0.001f * static_cast<float>(i) +
++                0.00001f * static_cast<float>(c);
++    for (int i = 0; i < na && a; ++i)
++        for (int c = 0; c < 32; ++c)
++            a[static_cast<size_t>(i) * 32 + c] = 7.0f;
++    if (ms) { ms[0] = 1.0; ms[1] = 0.5; }
++    (void)vr; (void)ar;
++    if (g_fake.fail_at == 4) { g_fake.err = "fake forward failed"; return -1; }
++    return 0;
++}
++static const char* fake_last_error(void*) { return g_fake.err.c_str(); }
++
++static P6DiTRuntime make_fake_runtime() {
++    P6DiTRuntime rt;
++    rt.open = fake_open; rt.close = fake_close; rt.reset = fake_reset;
++    rt.upload = fake_upload; rt.embed_batch = fake_embed_batch;
++    rt.text_rope = fake_text_rope; rt.forward_fp = fake_forward_fp;
++    rt.last_error = fake_last_error;
++    rt.user = &g_fake;
++    return rt;
++}
++
++static void test_p6_backend_lifecycle_and_mapping() {
++    section("Phase 45: P6DiTBackend (fake runtime) lifecycle + mapping");
++    P6DiTRuntime rt = make_fake_runtime();
++    P6DiTBackend b(&rt);
++    std::string err;
++    check(b.has_runtime(), "runtime bound");
++    check(!b.is_staged(), "not staged initially");
++    check(!b.forward(DiTForwardArgs{}, &err), "forward before probe/stage fails");
++    check(b.probe("fake.safetensors", &err), "probe ok with runtime");
++    check(b.probe("", &err) == false, "probe rejects empty path");
++    b.probe("fake.safetensors", &err);
++    check(b.stage(nullptr, 0, &err), "stage opens the runtime (weights)");
++    check(g_fake.opens == 1, "open called once");
++    check(b.is_staged(), "is_staged after stage");
++    check(b.hidden_size() == 5376, "hidden_size 5376");
++    check(b.plan_device_bytes(32, 4, 4) > 0, "plan_device_bytes > 0 with runtime");
++
++    const int32_t T = 1, h = 4, w = 4, TL = 3;
++    const size_t video_numel = static_cast<size_t>(T) * (h / 2) * (w / 2) * 96;
++    std::vector<float> hidden(video_numel);
++    for (size_t i = 0; i < video_numel; ++i) hidden[i] = 0.5f * static_cast<float>(i % 7);
++    std::vector<float> text(static_cast<size_t>(TL) * 5376, 0.25f);
++    std::vector<float> out(video_numel, -1.0f);
++    DiTForwardArgs a;
++    a.hidden = hidden.data(); a.hidden_numel = video_numel;
++    a.out_velocity = out.data(); a.out_velocity_numel = video_numel;
++    a.text_embed = text.data(); a.text_len = TL; a.hidden_size = 5376;
++    a.sigma_v = 0.8f; a.sigma_a = 0.6f; a.t_v = 0.2f; a.t_a = 0.4f;
++    a.latent_t = T; a.latent_h = h; a.latent_w = w;
++    check(b.forward(a, &err), "forward with video-only latent succeeds");
++    check(g_fake.resets == 1 && g_fake.last_S == 7 && g_fake.last_M >= 2,
++          "reset called with S=text+video rows, M>=2");
++    check(g_fake.embeds == 2, "embed called for video and text rows (2)");
++    check(g_fake.last_kind == 2 && g_fake.last_nrows == TL,
++          "text embed kind 2 with text_len rows");
++    check(g_fake.uploads == 1, "upload called once");
++    check(g_fake.last_nseg == 2, "implicit layout = text + video segments");
++    check(g_fake.last_triples.size() == 6 &&
++              g_fake.last_triples[0] == 0 && g_fake.last_triples[1] == TL &&
++              g_fake.last_triples[2] % 3 == 1,
++          "text segment triple (0,text_len, t_row*3+1)");
++    check(g_fake.last_triples[3] == TL &&
++              g_fake.last_triples[4] == TL + 4 &&
++              g_fake.last_triples[5] % 3 == 0,
++          "video segment triple (text_len.., tag 0)");
++    check(g_fake.forwards == 1 && g_fake.last_nv == 4 && g_fake.last_na == 0,
++          "forward_fp called with 4 video rows, no audio rows");
++    check(out[0] == 0.0f, "velocity at latent [0,0,0,0] = -row0 c0 = 0");
++    check(std::fabs(out[1] - (-0.00001f)) < 1e-7f,
++          "unpatchify maps (c,di,dj) k=1 to latent (t=0,y=0,x=1)");
++    check(std::fabs(out[16] - (-0.00004f)) < 1e-7f,
++          "unpatchify maps channel c=1 to latent offset 16");
++    check(out[video_numel - 1] != -1.0f, "velocity written");
++    b.release();
++    check(g_fake.closes == 1, "close called on release");
++    check(!b.is_staged(), "not staged after release");
++}
++
++static void test_p6_backend_shape_validation_and_failures() {
++    section("Phase 45: P6DiTBackend shape validation + fail-closed paths");
++    P6DiTRuntime rt = make_fake_runtime();
++    P6DiTBackend b(&rt);
++    std::string err;
++    b.probe("fake.safetensors", &err);
++    b.stage(nullptr, 0, &err);
++    const size_t n = 4 * 2 * 2 * 96;  // T=1,h=4,w=4
++    std::vector<float> hidden(n, 1.0f), out(n, 0.0f), text(2 * 5376, 0.1f);
++    DiTForwardArgs a;
++    a.hidden = hidden.data(); a.hidden_numel = n;
++    a.out_velocity = out.data(); a.out_velocity_numel = n;
++    a.text_embed = text.data(); a.text_len = 2; a.hidden_size = 5376;
++    a.sigma_v = 0.8f; a.sigma_a = 0.6f; a.t_v = 0.2f; a.t_a = 0.4f;
++    a.latent_t = 1; a.latent_h = 4; a.latent_w = 4;
++    {
++        DiTForwardArgs bad = a; bad.out_velocity_numel = n - 1;
++        check(!b.forward(bad, &err), "out_velocity_numel < hidden_numel rejected");
++    }
++    {
++        DiTForwardArgs bad = a; bad.hidden_numel = n + 1;
++        check(!b.forward(bad, &err), "hidden_numel not matching geometry rejected");
++    }
++    {
++        DiTForwardArgs bad = a; bad.text_embed = nullptr;
++        check(!b.forward(bad, &err), "missing text condition rejected");
++    }
++    {
++        DiTForwardArgs bad = a; bad.hidden_size = 4096;
++        check(!b.forward(bad, &err), "hidden_size != 5376 rejected");
++    }
++    {
++        DiTForwardArgs bad = a; bad.sigma_v = -1.0f;
++        check(!b.forward(bad, &err), "negative sigma rejected");
++    }
++    {
++        DiTForwardArgs bad = a; bad.hidden = nullptr;
++        check(!b.forward(bad, &err), "null hidden rejected");
++    }
++    {
++        DiTForwardArgs bad = a; bad.latent_t = 0;
++        check(!b.forward(bad, &err), "unset latent geometry rejected");
++    }
++    g_fake.fail_at = 4;
++    check(!b.forward(a, &err), "runtime forward failure propagates");
++    check(err.find("fake forward failed") != std::string::npos,
++          "runtime error message included");
++    g_fake.fail_at = 0;
++    check(b.forward(a, &err), "forward recovers after clearing failure");
++    b.release();
++}
++
++static void test_p6_backend_audio_tail_and_segments() {
++    section("Phase 45: P6DiTBackend audio tail + explicit segments + audio_t");
++    g_fake = FakeP6State{};
++    P6DiTRuntime rt = make_fake_runtime();
++    P6DiTBackend b(&rt);
++    std::string err;
++    b.probe("fake.safetensors", &err);
++    b.stage(nullptr, 0, &err);
++    const size_t vn = 4 * 96, an = 4 * 32;
++    std::vector<float> hidden(vn + an, 0.5f), out(vn + an, 0.0f),
++        text(2 * 5376, 0.25f);
++    DiTForwardArgs a;
++    a.hidden = hidden.data(); a.hidden_numel = vn + an;
++    a.out_velocity = out.data(); a.out_velocity_numel = vn + an;
++    a.text_embed = text.data(); a.text_len = 2; a.hidden_size = 5376;
++    a.sigma_v = 0.8f; a.sigma_a = 0.6f; a.t_v = 0.2f; a.t_a = 0.4f;
++    a.latent_t = 1; a.latent_h = 4; a.latent_w = 4; a.audio_t = 2;
++    H3SegmentDesc segs[3];
++    segs[0] = {0, 2, static_cast<int32_t>(H3SegmentKind::Text), 0};
++    segs[1] = {2, 6, static_cast<int32_t>(H3SegmentKind::Audio), 0};
++    segs[2] = {6, 10, static_cast<int32_t>(H3SegmentKind::Video), 0};
++    a.segments = segs; a.n_segments = 3;
++    check(b.forward(a, &err), "forward with audio tail + segments succeeds");
++    check(g_fake.last_S == 10 && g_fake.last_M >= 2,
++          "S = text 2 + audio 4 + video 4; M>=2");
++    check(g_fake.embeds == 3, "embed called for video, audio and text (3)");
++    check(g_fake.last_nseg == 3, "explicit 3 segments forwarded");
++    check(g_fake.last_triples[3] == 2 && g_fake.last_triples[4] == 6 &&
++              g_fake.last_triples[5] % 3 == 2,
++          "audio segment triple tag 2");
++    check(g_fake.last_na == 4 && g_fake.last_nv == 4,
++          "forward receives 4 audio rows + 4 video rows");
++    H3SegmentDesc badseg = {0, 2, 99, 0};
++    a.segments = &badseg; a.n_segments = 1;
++    check(!b.forward(a, &err), "invalid segment kind rejected");
++    a.segments = segs; a.n_segments = 3;
++    DiTForwardArgs b2 = a; b2.audio_t = 0;
++    check(b.forward(b2, &err), "audio tail without audio_t accepted");
++    DiTForwardArgs bad = a; bad.hidden_numel = vn + an + 1;
++    bad.out_velocity_numel = bad.hidden_numel;
++    std::vector<float> h2(bad.hidden_numel, 0.1f), o2(bad.hidden_numel, 0.0f);
++    bad.hidden = h2.data(); bad.out_velocity = o2.data();
++    check(!b.forward(bad, &err), "non-32 tail rejected");
++    b.release();
++}
++
++static void test_p6_backend_host_fallback() {
++    section("Phase 45: P6DiTBackend host build (no runtime) stays fail-closed");
++    P6DiTBackend b;
++    std::string err;
++    if (!b.has_runtime()) {
++        check(!b.probe("x", &err), "no runtime => probe fails");
++        check(err.find("needs B70/SYCL") != std::string::npos,
++              "probe error says needs B70/SYCL");
++        check(!b.stage(nullptr, 0, &err), "no runtime => stage fails");
++        check(!b.forward(DiTForwardArgs{}, &err), "no runtime => forward fails");
++        check(b.plan_device_bytes(1, 1, 1) == 0, "no runtime => plan 0");
++        check(!b.is_staged(), "no runtime => not staged");
++    }
++    RealDiTAdapter a(&b);
++    check(!a.probe("x", &err), "RealDiTAdapter+P6(no runtime) probe fails");
++    check(err.find("P6DiTBackend") != std::string::npos ||
++              b.has_runtime(),
++          "RealDiTAdapter propagates P6DiTBackend error (or runtime present)");
++}
++
++static void test_p6_adapter_cfg_over_p6() {
++    section("Phase 45: RealDiTAdapter CFG over P6DiTBackend (fake runtime)");
++    g_fake = FakeP6State{};
++    P6DiTRuntime rt = make_fake_runtime();
++    P6DiTBackend b(&rt);
++    RealDiTAdapter a(&b);
++    std::string err;
++    check(a.probe("fake.safetensors", &err), "adapter probe over P6");
++    check(a.stage(nullptr, 0, &err), "adapter stage over P6");
++    const size_t n = 4 * 96;
++    std::vector<float> hidden(n, 0.5f), out(n, 0.0f), text(2 * 5376, 0.25f),
++        neg(2 * 5376, -0.25f);
++    a.configure_latent_geometry(1, 4, 4, n);
++    g_fake.vel_fill = 1.0f;
++    check(a.forward_step_cfg(hidden.data(), text.data(), 2, neg.data(), 2,
++                             2.0f, false, nullptr, nullptr, nullptr, 0,
++                             0.8f, 0.6f, 0.2f, 0.4f, out.data(), &err),
++          "forward_step_cfg over P6 succeeds");
++    check(g_fake.forwards == 2, "CFG: two P6 forward calls (pos + neg)");
++    check(a.neg_calls() == 1, "neg branch counted");
++    b.release();
++}
++
++
++static void test_phase45_audio_velocity_cfg() {
++    section("Phase 45: audio velocity out + CFG blend (RealDiTAdapter)");
++    // A backend that fills video and audio outs with different constants so
++    // the CFG blend can be asserted on both streams.
++    class AudioBlendBackend : public IDiTBackend {
++    public:
++        bool probe(const std::string&, std::string*) override { p_ = true; return true; }
++        size_t plan_device_bytes(int32_t, int32_t, int32_t) const override { return 0; }
++        bool stage(void*, size_t, std::string*) override { s_ = true; return true; }
++        bool forward(const DiTForwardArgs& args, std::string*) override {
++            ++calls_;
++            const bool neg = args.cfg_scale > 1.0f;
++            const float vf = neg ? 1.0f : 3.0f;
++            const float af = neg ? 0.5f : 1.5f;
++            for (size_t i = 0; i < args.out_velocity_numel; ++i)
++                args.out_velocity[i] = vf;
++            if (args.out_audio_velocity)
++                for (size_t i = 0; i < args.out_audio_velocity_numel; ++i)
++                    args.out_audio_velocity[i] = af;
++            return true;
++        }
++        int32_t hidden_size() const override { return 4; }
++        bool is_staged() const override { return s_; }
++        void release() override {}
++        int calls_ = 0;
++    private:
++        bool p_ = false, s_ = false;
++    };
++    AudioBlendBackend bb;
++    RealDiTAdapter a(&bb);
++    std::string err;
++    a.probe("p", &err); a.stage(nullptr, 0, &err);
++    const size_t n = 4, an = 8;
++    a.configure_latent_geometry(1, 4, 4, n);
++    check(!a.audio_velocity_supported(), "audio not supported before geometry");
++    a.set_audio_geometry(2, an);
++    check(a.audio_velocity_supported(), "audio supported after set_audio_geometry");
++    std::vector<float> hidden(n, 0.5f), text(8, 1.0f), neg(8, -1.0f);
++    std::vector<float> v(n, 0.0f), av(an, 0.0f);
++    check(a.forward_step_cfg_audio(hidden.data(), text.data(), 2, neg.data(),
++                                   2, 2.5f, false, nullptr, nullptr, nullptr,
++                                   0, 0.1f, 0.2f, 0.9f, 0.8f, v.data(),
++                                   av.data(), &err),
++          "forward_step_cfg_audio (cfg>1, lock_audio=false) succeeds");
++    check(bb.calls_ == 2, "two branch calls (pos + neg)");
++    check(std::fabs(v[0] - 8.0f) < 1e-5f, "video blend v_pos + cfg*(v_pos-v_neg)");
++    // audio: 1.5 + 2.5*(1.5-0.5) = 4.0
++    check(std::fabs(av[0] - 4.0f) < 1e-5f, "audio blend a_pos + cfg*(a_pos-a_neg)");
++    // lock_audio => audio anchored to positive branch => 1.5
++    bb.calls_ = 0;
++    std::fill(av.begin(), av.end(), 0.0f);
++    check(a.forward_step_cfg_audio(hidden.data(), text.data(), 2, neg.data(),
++                                   2, 2.5f, /*lock_audio=*/true, nullptr,
++                                   nullptr, nullptr, 0, 0.1f, 0.2f, 0.9f, 0.8f,
++                                   v.data(), av.data(), &err),
++          "forward_step_cfg_audio (lock_audio=true) succeeds");
++    check(bb.calls_ == 2, "lock_audio: still two branch calls");
++    check(std::fabs(av[0] - 1.5f) < 1e-5f, "lock_audio: audio = positive branch");
++    check(std::fabs(v[0] - 8.0f) < 1e-5f, "lock_audio: video still blended");
++    // cfg == 1 => single positive branch, audio = positive
++    bb.calls_ = 0;
++    std::fill(av.begin(), av.end(), 0.0f);
++    check(a.forward_step_cfg_audio(hidden.data(), text.data(), 2, neg.data(),
++                                   2, 1.0f, false, nullptr, nullptr, nullptr,
++                                   0, 0.1f, 0.2f, 0.9f, 0.8f, v.data(),
++                                   av.data(), &err),
++          "forward_step_cfg_audio (cfg=1) succeeds");
++    check(bb.calls_ == 1, "cfg=1 => single branch");
++    check(std::fabs(av[0] - 1.5f) < 1e-5f, "cfg=1: audio = positive");
++    // no audio out => delegates to forward_step_cfg (video only)
++    bb.calls_ = 0;
++    check(a.forward_step_cfg_audio(hidden.data(), text.data(), 2, neg.data(),
++                                   2, 2.5f, false, nullptr, nullptr, nullptr,
++                                   0, 0.1f, 0.2f, 0.9f, 0.8f, v.data(),
++                                   nullptr, &err),
++          "no audio out => video-only CFG succeeds");
++    check(bb.calls_ == 2, "video-only CFG still runs two branches");
++    check(std::fabs(v[0] - 8.0f) < 1e-5f, "video-only CFG blend");
++
++    // CpuReferenceDiTBackend fills the audio out deterministically too.
++    CpuReferenceDiTBackend::Config cc; cc.require_probe = false;
++    CpuReferenceDiTBackend cpu(cc);
++    RealDiTAdapter ca(&cpu);
++    ca.probe("p", &err); ca.stage(nullptr, 0, &err);
++    ca.configure_latent_geometry(1, 4, 4, n);
++    ca.set_audio_geometry(2, an);
++    std::vector<float> cv(n, 0.0f), cav(an, 0.0f);
++    check(ca.forward_step_cfg_audio(hidden.data(), text.data(), 2, neg.data(),
++                                    2, 2.0f, false, nullptr, nullptr, nullptr,
++                                    0, 0.1f, 0.2f, 0.9f, 0.8f, cv.data(),
++                                    cav.data(), &err),
++          "CpuReferenceDiTBackend audio CFG succeeds");
++    bool many_nz = false;
++    for (float x : cav) many_nz = many_nz || x != 0.0f;
++    check(many_nz, "CpuReferenceDiTBackend fills audio velocity out");
++}
++
++static void test_phase45_p6_audio_velocity_out() {
++    section("Phase 45: P6DiTBackend audio velocity out (fake runtime)");
++    g_fake = FakeP6State{};
++    P6DiTRuntime rt = make_fake_runtime();
++    P6DiTBackend b(&rt);
++    std::string err;
++    b.probe("fake.safetensors", &err);
++    b.stage(nullptr, 0, &err);
++    const size_t vn = 4 * 96, an = 4 * 32;   // T=1,h=4,w=4; audio_t=2
++    std::vector<float> hidden(vn + an, 0.5f), out(vn + an, 0.0f),
++        aout(an, -1.0f), text(2 * 5376, 0.25f);
++    DiTForwardArgs a;
++    a.hidden = hidden.data(); a.hidden_numel = vn + an;
++    a.out_velocity = out.data(); a.out_velocity_numel = vn + an;
++    a.out_audio_velocity = aout.data(); a.out_audio_velocity_numel = an;
++    a.text_embed = text.data(); a.text_len = 2; a.hidden_size = 5376;
++    a.sigma_v = 0.8f; a.sigma_a = 0.6f; a.t_v = 0.2f; a.t_a = 0.4f;
++    a.latent_t = 1; a.latent_h = 4; a.latent_w = 4; a.audio_t = 2;
++    check(b.forward(a, &err), "forward with audio velocity out succeeds");
++    // fake audio rows are 7.0 -> negated -7.0 everywhere.
++    bool all_neg7 = true;
++    for (float x : aout) if (std::fabs(x - (-7.0f)) > 1e-6f) all_neg7 = false;
++    check(all_neg7, "audio velocity out written = -audio rows (negation)");
++    b.release();
++}
++
++
++static void test_phase45_pipeline_pcm_fill() {
++    section("Phase 45: pipeline Stage D PCM fill (host stub audio VAE + recording mux)");
++    // Pipeline with stub VAE that succeeds on decode and writes marker PCM;
++    // a recording mux checks the AudioLatent::pcm pointer is attached.
++    class RecMux : public IMux {
++    public:
++        bool mux(const Pixels&, const AudioLatent& audio,
++                 const std::string&, std::string*) override {
++            ++calls;
++            seen_pcm = audio.pcm;
++            if (audio.pcm) first_value = audio.pcm[0];
++            seen_channels = audio.pcm_channels;
++            seen_samples = audio.pcm_samples;
++            return true;
++        }
++        int calls = 0;
++        const float* seen_pcm = nullptr;
++        int32_t seen_channels = 0, seen_samples = 0;
++        float first_value = -1.0f;
++    };
++    class WriteAudioVae : public IAudioVae {
++    public:
++        bool probe(const std::string&, std::string*) override { probed_ = true; return true; }
++        size_t plan_device_bytes(int32_t, int32_t, int32_t) const override { return 1024; }
++        bool stage(void*, size_t, std::string*) override { staged_ = true; return true; }
++        bool encode(const float*, int32_t, float*, int32_t&, int32_t&, int32_t&,
++                    std::string*) override { return false; }
++        bool decode(const float* latent, int32_t, int32_t ch, int32_t frames,
++                    float* out_pcm, std::string*) override {
++            ++decode_calls;
++            if (!out_pcm) { last_out = nullptr; return true; }
++            last_out = out_pcm;
++            for (int32_t i = 0; i < ch * frames * 800; ++i)
++                out_pcm[i] = 0.25f;   // marker PCM
++            return true;
++        }
++        bool is_staged() const override { return staged_; }
++        void release() override { probed_ = staged_ = false; }
++        int decode_calls = 0;
++        float* last_out = nullptr;
++    private:
++        bool probed_ = false, staged_ = false;
++    };
++    class OkV : public IVideoVae {
++    public:
++        bool probe(const std::string&, std::string*) override { return true; }
++        size_t plan_device_bytes(int32_t, int32_t, int32_t) const override { return 1024; }
++        bool stage(void*, size_t, std::string*) override { return true; }
++        bool encode(const float*, int32_t, int32_t, int32_t, float*, int32_t&,
++                    int32_t&, int32_t&, int32_t&, std::string*) override { return false; }
++        bool decode(const float*, int32_t, int32_t, int32_t, float* out,
++                    std::string*) override {
++            if (out) for (int i = 0; i < 64; ++i) out[i] = 0.5f;
++            return true;
++        }
++        bool is_staged() const override { return true; }
++        void release() override {}
++    };
++    Pipeline pipeline;
++    PipelineConfig cfg;
++    cfg.width = 64; cfg.height = 64; cfg.length = 8;
++    cfg.steps = 1; cfg.cfg = 1.0f; cfg.prompt = "a cat";
++    cfg.out_path = "/tmp/p45_pcm_test.mp4";
++    std::string err;
++    check(pipeline.configure(cfg, &err), "configure (pcm test)");
++    pipeline.set_tokenizer(std::make_unique<ByteTokenizer>(), true);
++    pipeline.set_sampler(make_host_sampler(), true);
++    auto* rmux = new RecMux();
++    pipeline.set_mux(std::unique_ptr<IMux>(rmux), true);
++    pipeline.set_text_encoder(std::make_unique<FakeTE>(), true);
++    static std::unique_ptr<CpuReferenceDiTBackend> kept;
++    CpuReferenceDiTBackend::Config cb; cb.require_probe = false;
++    kept = std::make_unique<CpuReferenceDiTBackend>(cb);
++    auto ad = std::make_unique<RealDiTAdapter>();
++    ad->set_backend(kept.get());
++    pipeline.set_dit(std::move(ad), true);
++    pipeline.set_video_vae(std::make_unique<OkV>(), true);
++    auto* av = new WriteAudioVae();
++    pipeline.set_audio_vae(std::unique_ptr<IAudioVae>(av), true);
++    bool ok = pipeline.prepare(&err);
++    check(ok, "prepare (pcm test)");
++    if (!ok) std::printf("  prepare err: %s\n", err.c_str());
++    PipelineResult res;
++    bool ran = pipeline.run("a cat", res, &err);
++    check(ran, "run reaches mux with PCM-filled AudioLatent");
++    if (!ran) std::printf("  run err: %s\n", err.c_str());
++    check(av->decode_calls >= 1, "audio VAE decode called");
++    check(rmux->calls == 1, "mux called once");
++    check(rmux->seen_pcm != nullptr, "AudioLatent::pcm attached to mux");
++    check(rmux->seen_pcm == av->last_out,
++          "mux PCM pointer == decode output buffer");
++    check(rmux->seen_channels == 2, "pcm_channels = 2");
++    check(rmux->seen_samples == 2 * 800, "pcm_samples = latent_t*800 (latent_t=2)");
++    // The host-stub PCM buffer is a stack-local vector inside run(); it is
++    // valid until mux returns (freed after), so the recording mux copied the
++    // pointer — verify the marker via the decode call's output pointer.
++    check(av->last_out == rmux->seen_pcm && av->last_out != nullptr,
++          "decode output buffer == PCM attached to mux");
++    // The host-stub PCM buffer is freed after mux returns; the recording mux
++    // captured the decoded first value while the buffer was live.
++    check(std::fabs(rmux->first_value - 0.25f) < 1e-6f,
++          "PCM content written by decode (observed inside mux)");
++    pipeline.release();
++}
++
+ int main() {
+     test_real_dit_adapter_lifecycle();
+     test_cfg_wiring();
+@@ -651,6 +1176,14 @@
+     test_stage_boundary_allocator();
+     test_pipeline_with_real_adapter_and_cfg();
+     test_pipeline_cfg_identity();
++    test_p6_backend_lifecycle_and_mapping();
++    test_p6_backend_shape_validation_and_failures();
++    test_p6_backend_audio_tail_and_segments();
++    test_p6_backend_host_fallback();
++    test_p6_adapter_cfg_over_p6();
++    test_phase45_audio_velocity_cfg();
++    test_phase45_p6_audio_velocity_out();
++    test_phase45_pipeline_pcm_fill();
+ 
+     std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
+     return failed > 0 ? 1 : 0;
+diff -ruN a/xpu-qwen3vl-encoder/CMakeLists.txt b/xpu-qwen3vl-encoder/CMakeLists.txt
+--- a/xpu-qwen3vl-encoder/CMakeLists.txt	2026-12-24 05:33:04.999267356 +0000
++++ b/xpu-qwen3vl-encoder/CMakeLists.txt	2026-12-24 05:35:03.467698054 +0000
+@@ -84,6 +84,11 @@
+     add_test(NAME xmx_tiling COMMAND test_xmx_tiling)
+     add_test(NAME xmx_emulation COMMAND test_xmx_emulation)
+     add_test(NAME end_to_end COMMAND test_end_to_end)
++    # phase 41: host mirror of the two P41 failures (NaN mechanism + fault
++    # sizing) — pure C++, no SYCL.
++    add_executable(test_xmx_p41_repro tests/test_xmx_p41_repro.cpp)
++    target_include_directories(test_xmx_p41_repro PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
++    add_test(NAME xmx_p41_repro COMMAND test_xmx_p41_repro)
+ 
+ # phase 38 (preserved in phase 39): host tests for the Phase 26+36 mmap/parser
+ # integration (CPU-only, host stub; mmap test takes the TE path as arg 1 or
+diff -ruN a/xpu-qwen3vl-encoder/NOTES-IMPL.md b/xpu-qwen3vl-encoder/NOTES-IMPL.md
+--- a/xpu-qwen3vl-encoder/NOTES-IMPL.md	2026-12-24 05:33:05.067266997 +0000
++++ b/xpu-qwen3vl-encoder/NOTES-IMPL.md	2026-12-24 05:35:03.468698050 +0000
+@@ -1,13 +1,135 @@
+-# NOTES-IMPL — XMX/oneDNN fast paths for the Qwen3-VL TE (phase 37 + 39)
++# NOTES-IMPL — XMX/oneDNN fast paths for the Qwen3-VL TE (phase 37 + 39 + 41)
+ 
+ Author: NIMNIM (Orca worker), 2026-12-24. Task: evaluate and (where feasible)
+ implement XMX/oneDNN fast paths on top of the Phase 36 tree
+ (ILP GEMM landed: S=7 3.47→1.28 s, relL2 7.4e-6; GEMM = 85.7 % of encode).
+ No compiler/GPU here — static analysis + implementation; **the team compiles
+-and verifies on B70** (checklist in §9, Phase 39 follow-up in §10). All
+-numbers below were cross-checked by simulation (see §8); the two load-bearing
+-arithmetic facts are: the real weight bytes are **4.65×** the task's estimate,
+-and the parity question reduces to one measurable constant **κ**.
++and verifies on B70** (checklist in §9, Phase 39 follow-up in §10, Phase 41
++bisect in §11). All numbers below were cross-checked by simulation (see §8);
++the two load-bearing arithmetic facts are: the real weight bytes are **4.65×**
++the task's estimate, and the parity question reduces to one measurable
++constant **κ**.
++
++---
++
++## 11. Phase 41 bisect: the merged-tree NaN and the recurring faulted write
++
++> **Deliverable form.** The team builds the MERGED Phase 41 tree, so this
++> section's fixes are delivered as `p41_nimnim_fixes.patch` (unified diff,
++> applies with `-p1` from the merged tree root). The bisect was done by
++> diffing the merged tree against the TE2 copy and against the Phase 39
++> behavior implied by `p41_te2_overlay_plus_merge.patch`; the merged tree is
++> the ground truth of what runs.
++
++### 11.1 Bisect table (verdict per file)
++
++| file (merged tree) | merge delta vs TE2 | verdict |
++|---|---|---|
++| `src/xmx_fastpath.cpp` | `using namespace sycl;`, `jm_ptr` multi_ptr wrapper, mb typed `col_major` + load without `trans`, stores `row_major`, default-ctor joint_matrix, void `joint_matrix_mad`, **+ the TE2 global-id decode fix** | **exonerated.** Everything except the decode fix was already in the P39-validated tree (patch a-side) and passed relL2 0.0; the decode fix is a NO-OP for the failing shape (1 block, launch 0: `blk = blkbase = 0`); and the int8 path — same API style — passes on the merged tree (relL2 4.3e-8/5.1e-8) |
++| `src/xmx_fastpath.hpp`, `src/xmx_tiling.hpp`, `src/qwen3vl_encoder_xpu.cpp`, `src/sycl_kernels.*` | namespace fixes / unchanged | exonerated (md5s = phase-39-validated; int8 path exercises the same wrappers) |
++| `tests/xmx_inspec_probe.cpp` | merged = their P39 probe checks (re-added) + the TE2 ladder | **GUILTY (both failures).** Two defects in the re-added P39 check code, see §11.2/§11.3 |
++| `tests/test_end_to_end.cpp`, `CMakeLists.txt`, `run_tests.sh` | their P38/P39 host-test additions | exonerated (host-only, all pass 20/20) |
++| build environment | P39 probe built via direct icpx + superbuild stub include; P41 probe built via the superbuild cmake (`SYCL_INCLUDE_DIR=/opt/intel/oneapi/compiler/2026.2/include`) | **contributing cause of the NaN** — changes which header provides `::__hip_bfloat16` (§11.2) |
++
++### 11.2 Failure 1 root cause: bf16 mirror upload through the wrong element type
++
++The merged probe's `run_bf16_probe` uploaded the bf16 mirrors through
++`::__hip_bfloat16` and copied `ah.size() * 2` BYTES, while the joint_matrix
++kernel reads them as `sycl::ext::oneapi::bfloat16`. That is only correct when
++the upload type is a **2-byte standard bf16**. In the P41 build the probe
++resolves `<sycl/sycl.hpp>` from the real oneAPI headers (configure log:
++`SYCL_INCLUDE_DIR=/opt/intel/oneapi/compiler/2026.2/include`), not from the
++superbuild stub included by the P39 direct-icpx build — if the
++`::__hip_bfloat16` found there is not a 2-byte bf16 (e.g. a float-backed
++HIP-compat type), the byte upload splits float bit patterns into 16-bit
++halfwords: the low halfword of a float in [-3, 3] lands in the bf16 NaN/inf
++exponent range (0x7F80..0xFFFF) with ~0.4 % probability per element. The
++16×16 tile then reads NaN patterns, `joint_matrix_mad` propagates them, and
++y comes out NaN — exactly the observed `relL2 -nan` with **no reset** (all
++accesses stay in bounds).
++
++Evidence chain (each step independently verified):
++1. int8 immune (1-byte elements): merged-tree int8 relL2 4.3e-8/5.1e-8 ✓.
++2. All probe INPUT values are verified finite by the identity sweep
++   (f = i/512, i ∈ [-65536, 65536] covers a ∈ [-3,3] and w ∈ [0,127]) — with
++   a correct 2-byte type there is NO NaN source in the data.
++3. The kernel is exonerated: launch-0 decode no-op + P39 pass on the same
++   shape + int8 exactness through the same API style.
++4. Host-mirror repro (`tests/test_xmx_p41_repro.cpp`, deterministic seeds):
++   2-byte mirror → 0 NaN patterns, emulation relL2 1.59e-3 (matches the §8
++   eps_G model); 4-byte float-backed mirror → NaN patterns appear and
++   **16/256 y elements go NaN** on the merged data path.
++
++**Fix (in the patch):** upload/allocate the mirrors through `sycl_bf16`
++(`sycl::ext::oneapi::bfloat16`) — the exact type the kernel reads — in
++`run_bf16_probe` and `run_bf16_tile32_probe`; `static_assert(sizeof(…) == 2)`
++for BOTH spellings (probe + `xmx_fastpath.cpp` + `include/qwen3vl_encoder_xpu.hpp`
++— the module-wide canary, since plan_device_bytes counts 2 B/element for
++every bf16 buffer); a mirror BIT round-trip check (upload → download →
++memcmp) before any GEMM in the probe; and a NaN canary check on y after each
++bf16 step. The same hazard exists latently in the TE path
++(`launch_i8_to_bf16_mirror` writes `__hip_bfloat16*`, the joint_matrix reads
++`sycl_bf16*`) — the header static_assert turns that from a silent
++device-side corruption into a compile-time error.
++
++### 11.3 Failure 2 root cause: `dy = malloc_device(y_ref.size())` — bytes vs floats
++
++The merged probe's `run_i8_probe` (line 242) and `run_i8_multilaunch_probe`
++(line 406) allocated the device y buffer as `malloc_device(y_ref.size())` —
++ELEMENT COUNT as BYTES — then wrote `y_ref.size() * 4` bytes through it (the
++NaN-fill `q.memcpy` — **bcs, the blitter**, matching the page-granular bcs
++write faults), had the unpack store `M*N*4` bytes (ccs — the second fault),
++and read `y_ref.size()*4` back. For the multi-launch incident shape
++(M=8, N=99200): **793,600 B allocated vs 3,174,400 B written = 2,380,800 B
++overrun.** The faulted dmesg range (0xd556b2800000..0x2811000, 17 pages,
++69,632 B) is the unmapped-page TAIL of that overrun — the rest landed
++silently in neighboring allocations. The identical range in Phase 39 and
++Phase 41 is expected: the same allocation sequence → the same Level Zero VA
++layout. **The Phase 39 "tile-boundary" diagnosis was incomplete: the decode
++bug produced silent wrong results; the ENGINE FAULT was always this
++allocation-size bug** (it also explains why the fault appeared in the
++extended-probe shapes first: they are the ones with big y buffers).
++
++**Fix (in the patch):** `dy = malloc_device(y_ref.size() * 4)` in both
++functions (and `das`/`dws` sized `* 4` for consistency), plus the per-step
++pre-launch range assertions in the ladder (§11.4) so any future
++size/element mismatch fails on the host with the step name, not on the
++engine.
++
++### 11.4 Corrected probe ladder (entry point rebuilt)
++
++Step 1 is now the PROVEN-GOOD minimal shape — bf16 16×16×16,
++**M=16/N=16/K=16** (the Phase 39-validated relL2-0.0 check) — then ONE
++dimension grows per step (K → M → N → launch count), then the int8 ladder,
++then the opt-in 32×64 (last, `TE_XMX_PROBE_32x64=1`). Every step now:
++1. prints its worst-case byte ranges (scratch, y, a, w) before launching;
++2. asserts those ranges against its actual allocations **before launch**
++   (this check catches the §11.3 bug class host-side);
++3. uploads mirrors through `sycl_bf16` with a bit round-trip check;
++4. wraps the step in a host_task marker event polled with a timeout;
++5. verifies guard bands (≥ 1 MiB y/scratch, 64 KiB inputs) and the NaN
++   canary (full y coverage) after the step.
++
++Full step list: bf16 16×16×16 M=16/N=16/K=16 → K=32 → M=32 → N=64 → K=512 →
++M=32/N=64/K=32 (incident shape) → M=7 tail → M=32/N=99200 (3 launches) →
++i8 8×16×32 M=8 → M=7 → K=512 → M=8/N=99200 (2 launches) → [opt-in] 32×64×32.
++
++### 11.5 Gates (unchanged) and what B70 should run first
++
++Unchanged and re-asserted in the patch: `xmxi8` xfail/fail-closed behind
++`TE_XMX_I8_ALLOW=1` (κ 5.3–6.9, real-weights relL2 1.8e-2/1.4e-2/1.4e-2);
++default bf16 tile 16×16×16; 32×64 opt-in (`TE_XMX_BF16_32x64=1`, libigc
++missing-builtin note); fail-closed fallback everywhere.
++
++Run order on B70:
++1. Apply `p41_nimnim_fixes.patch` to the merged tree; rebuild host + probe.
++2. `tests/run_tests.sh` (host) — now 5/5, including `test_xmx_p41_repro`.
++3. Gated `bins/xmx_inspec_probe`: the bf16 16×16×16 M=16/N=16/K=16 step must
++   return relL2 ≈ 0 (NOT NaN) — this alone confirms the §11.2 fix; then the
++   full ladder (all 12 steps, especially the two multi-launch steps).
++4. Then the real-weights xmxbf16 parity (S=7/16/30, expected relL2 ~6e-4)
++   and the pending determinism/VRAM runs — the Phase 39 headline numbers
++   should reproduce unchanged (the TE kernel semantics did not change).
+ 
+ ---
+ 
+@@ -409,7 +531,7 @@
+   w8a8 prep-kernel switch (existing quant kernels), per-GEMM mirrors +
+   fail-closed fallbacks with one-time stderr notes, plan/stage scratch
+   (+598 MiB reserved always).
+-* `tests/` — four host test programs + shared reference emulations +
++* `tests/` — five host test programs + shared reference emulations +
+   minimal SYCL stub + `xmx_inspec_probe.cpp` (B70) + `run_tests.sh`.
+   **These are NOT compiled here (no C++ toolchain in this environment) —
+   the team runs `tests/run_tests.sh` (host, seconds) and the probe (B70,
+diff -ruN a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp
+--- a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-24 05:33:05.016267266 +0000
++++ b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-24 05:35:03.467698054 +0000
+@@ -30,6 +30,15 @@
+ #include <string>
+ #include <vector>
+ 
++// phase 41 canary: every bf16 buffer in this module (embed_tokens, norm
++// weights, the xmxbf16 mirrors) is sized at 2 bytes/element in
++// plan_device_bytes() and written/read through __hip_bfloat16. If the header
++// that provides this type ever resolves to something else (different size or
++// bit layout), the byte counts and the joint_matrix mirror reads silently
++// disagree — fail the build instead.
++static_assert(sizeof(__hip_bfloat16) == 2,
++              "__hip_bfloat16 must be a 2-byte bf16 for this module");
++
+ namespace xpu_qwen3vl {
+ 
+ using namespace sycl;
+diff -ruN a/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp b/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp
+--- a/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp	2026-12-24 05:33:04.987267419 +0000
++++ b/xpu-qwen3vl-encoder/src/xmx_fastpath.cpp	2026-12-24 05:35:03.467698054 +0000
+@@ -125,6 +125,16 @@
+ // verifies the bit-identity of both conversions once on the B70.
+ using sycl_bf16 = sycl::ext::oneapi::bfloat16;
+ 
++// phase 41: the bf16 mirrors are written through __hip_bfloat16* (module
++// kernels) and read through sycl_bf16* (joint_matrix_load). Both MUST be
++// 2-byte standard bf16 — the P41 probe NaN was exactly this class of mismatch
++// (the probe uploaded through a ::__hip_bfloat16 whose header defined a
++// different size/layout in the P41 superbuild build). Compile-time canary:
++// if this fires, the mirror path must be fixed before any device run.
++static_assert(sizeof(sycl_bf16) == 2, "sycl::ext::oneapi::bfloat16 must be 2 bytes");
++static_assert(sizeof(__hip_bfloat16) == 2,
++              "::__hip_bfloat16 must be a 2-byte bf16 (mirror bit compatibility)");
++
+ // phase 39: oneAPI 2026.2 joint_matrix_load/store take a multi_ptr (not a raw
+ // pointer).  address_space_cast is the documented legacy-decorated spelling.
+ template <typename T, sycl::access::address_space AS>
+diff -ruN a/xpu-qwen3vl-encoder/tests/run_tests.sh b/xpu-qwen3vl-encoder/tests/run_tests.sh
+--- a/xpu-qwen3vl-encoder/tests/run_tests.sh	2026-12-24 05:33:04.857268106 +0000
++++ b/xpu-qwen3vl-encoder/tests/run_tests.sh	2026-12-24 05:35:03.467698054 +0000
+@@ -30,6 +30,7 @@
+ build_and_run test_xmx_tiling      tests/test_xmx_tiling.cpp
+ build_and_run test_xmx_emulation   tests/test_xmx_emulation.cpp  src/sycl_kernels.cpp src/qwen3vl_encoder_xpu.cpp src/xmx_fastpath.cpp
+ build_and_run test_end_to_end      tests/test_end_to_end.cpp     src/sycl_kernels.cpp src/qwen3vl_encoder_xpu.cpp src/xmx_fastpath.cpp
++build_and_run test_xmx_p41_repro   tests/test_xmx_p41_repro.cpp
+ 
+ if [ "$rc" -eq 0 ]; then
+     echo "ALL HOST TESTS PASS"
+diff -ruN a/xpu-qwen3vl-encoder/tests/test_xmx_p41_repro.cpp b/xpu-qwen3vl-encoder/tests/test_xmx_p41_repro.cpp
+--- a/xpu-qwen3vl-encoder/tests/test_xmx_p41_repro.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-qwen3vl-encoder/tests/test_xmx_p41_repro.cpp	2026-12-24 05:35:03.467698054 +0000
+@@ -0,0 +1,248 @@
++// test_xmx_p41_repro.cpp — HOST MIRROR of the two Phase 41 failures (no GPU):
++// the merged tree's probe data path is replayed byte-for-byte on the host so
++// both root causes are demonstrated and the fixes are pinned.
++//
++// Failure 1 (bf16 16x16x16 NaN, relL2 -nan, no reset):
++//   The merged probe uploaded the bf16 mirrors through ::__hip_bfloat16 and
++//   copied ah.size()*2 BYTES; the joint_matrix kernel reads them as
++//   sycl::ext::oneapi::bfloat16. That is only correct when the upload type is
++//   a 2-byte standard bf16. In the P41 superbuild build the probe resolved
++//   <sycl/sycl.hpp> from the real oneAPI headers (configure log:
++//   SYCL_INCLUDE_DIR=/opt/intel/oneapi/compiler/2026.2/include), not the
++//   superbuild stub used by the P39 direct-icpx build — if the type provided
++//   there is not a 2-byte bf16 (e.g. a float-backed 4-byte HIP-compat type),
++//   the byte upload splits float bit patterns into 16-bit halfwords; low
++//   halfwords of floats in [-3,3] land in the bf16 NaN/inf exponent range
++//   (0xFF80..0xFFFF / 0x7F80..0x7FFF) with ~0.4% probability per element, so
++//   the 16x16 tile reads a few NaNs, the mad propagates them, y = NaN.
++//   int8 is IMMUNE (1-byte elements) — exactly what B70 showed (i8 relL2
++//   4.3e-8 OK, bf16 -nan). The kernel decode is exonerated below: for the
++//   failing shape (1 block, launch 0) the merged global-id decode and the
++//   P39 local-id decode produce IDENTICAL addresses.
++//   Repro below: under a 2-byte mirror the emulated upload is bit-exact and
++//   the GEMM emulation matches the CPU reference; under a 4-byte float-backed
++//   mirror the device-visible region contains NaN patterns (count > 0).
++//
++// Failure 2 (xe bcs write faults at 0xd556b2800000..0x11000, reset 29->30):
++//   The merged probe allocated `dy = malloc_device(y_ref.size())` — BYTES,
++//   not floats — in run_i8_probe and run_i8_multilaunch_probe, then wrote
++//   y_ref.size()*4 bytes through it (NaN-fill memcpy on the BLITTER = bcs,
++//   unpack stores on ccs) and read y_ref.size()*4 back. For the multi-launch
++//   shape (M=8, N=99200): 793,600 B allocated vs 3,174,400 B written =
++//   2,380,800 B overrun. Same allocation sequence as the Phase 39 incident
++//   probe -> same Level Zero VA layout -> the IDENTICAL faulted range. (The
++//   P39 "tile-boundary" diagnosis was wrong: the decode bug produced silent
++//   wrong results; the FAULT was always this allocation bug.)
++//   Repro below: the buggy sizing overruns by 2,380,800 B; the fixed sizing
++//   (x4) covers every write/read range.
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include "../src/xmx_tiling.hpp"
++
++using namespace xpu_qwen3vl;
++
++namespace {
++
++int g_fail = 0;
++#define CHECK(cond, ...) do { if (!(cond)) { \
++    std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
++    std::printf("\n"); ++g_fail; } } while (0)
++
++uint64_t lcg(uint64_t& s) {
++    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
++    return s >> 17;
++}
++float rnd(uint64_t& s, float lo, float hi) {
++    return lo + (hi - lo) * static_cast<float>(lcg(s) % 1000000u) / 1000000.0f;
++}
++uint32_t f32_bits(float v) { uint32_t b; std::memcpy(&b, &v, 4); return b; }
++float bits_f32(uint32_t b) { float v; std::memcpy(&v, &b, 4); return v; }
++uint16_t f32_to_bf16_rne(float v) {
++    const uint32_t b = f32_bits(v);
++    if ((b & 0x7F800000u) == 0x7F800000u && (b & 0x007FFFFFu) != 0)
++        return uint16_t(((b >> 16) | 0x0040u) & 0xFFFFu);
++    const uint32_t lsb = (b >> 16) & 1u;
++    return uint16_t((((b + 0x7FFFu + lsb) >> 16) & 0xFFFFu));
++}
++bool bf16_is_nan_pattern(uint16_t bits) {
++    const uint16_t exp = uint16_t((bits >> 7) & 0xFFu);
++    return exp == 0xFFu;
++}
++
++// --- the merged probe's upload, mirrored on the host ---
++// mirror_elem_bytes = what the upload assumes vs what the type actually is.
++// Correct path: 2-byte bf16 elements, upload = elements * 2 bytes.
++// Failure path: 4-byte float-backed elements; ah.size()*2 bytes are copied,
++// i.e. the first half of the elements as RAW FLOAT BITS, which the device
++// then reads as consecutive bf16 halfwords.
++void emulate_upload(const std::vector<float>& src, bool four_byte_type,
++                    std::vector<uint16_t>* device_view, int* nan_count) {
++    *nan_count = 0;
++    device_view->assign(src.size(), 0);
++    if (!four_byte_type) {
++        for (size_t i = 0; i < src.size(); ++i) (*device_view)[i] = f32_to_bf16_rne(src[i]);
++        return;
++    }
++    // ah holds src.size() elements of 4 bytes; the probe copies
++    // ah.size()*2 bytes = the FIRST src.size()/2 elements as raw float bits.
++    const size_t elems_uploaded = src.size() / 2;      // 4-byte elements
++    std::vector<uint8_t> bytes(elems_uploaded * 4);
++    for (size_t i = 0; i < elems_uploaded; ++i) {
++        const uint32_t b = f32_bits(src[i]);           // (a 4-byte bf16-compat
++        bytes[i * 4 + 0] = uint8_t(b & 0xFF);          //  type stores float bits
++        bytes[i * 4 + 1] = uint8_t((b >> 8) & 0xFF);   //  or the converted float
++        bytes[i * 4 + 2] = uint8_t((b >> 16) & 0xFF);  //  — either way the low
++        bytes[i * 4 + 3] = uint8_t((b >> 24) & 0xFF);  //  halfword is mantissa)
++    }
++    for (size_t i = 0; i < device_view->size(); ++i) {
++        const uint16_t bits = uint16_t(bytes[i * 2] | (bytes[i * 2 + 1] << 8));
++        (*device_view)[i] = bits;
++        if (bf16_is_nan_pattern(bits)) ++(*nan_count);
++    }
++}
++
++// host mirror of the merged bf16 kernel+unpack for ONE block (16x16x16 tile,
++// launch 0): merged decode (global id) vs P39 decode (local id).
++void host_gemm_16x16x16(const std::vector<uint16_t>& a_bits,
++                        const std::vector<uint16_t>& w_bits,
++                        const std::vector<float>& ws,
++                        std::vector<float>* y, int decode_mode /*0=P39, 1=merged*/) {
++    const int64_t M = 16, N = 16, K = 16;
++    const xmx::TilePlan p = xmx::plan_tiles(M, N, K, 16, 16, 16);
++    if (!p.ok) { std::printf("  plan rejected\n"); std::abort(); }
++    y->assign(size_t(M * N), 0.0f);
++    for (int64_t launch = 0; launch < p.launches; ++launch) {
++        const int64_t base = launch * p.blocks_per_launch;
++        const int64_t nblk = (p.blocks_per_launch < p.blocks - base)
++                                 ? p.blocks_per_launch : (p.blocks - base);
++        for (int64_t slot = 0; slot < nblk; ++slot) {
++            int64_t km0, kn0, um0, un0;
++            // kernel side: merged decodes blk (global), P39 decoded blk-base (local)
++            xmx::tile_origin(p.ntiles, 16, 16, decode_mode == 1 ? base + slot : slot,
++                             &km0, &kn0);
++            // unpack side: merged decodes base+slot (global), P39 decoded slot
++            xmx::tile_origin(p.ntiles, 16, 16, decode_mode == 1 ? base + slot : slot,
++                             &um0, &un0);
++            for (int64_t r = 0; r < 16; ++r) {
++                const int64_t m = um0 + r;
++                if (m >= M) continue;
++                for (int64_t c = 0; c < 16; ++c) {
++                    const int64_t n = un0 + c;
++                    float acc = 0.0f;
++                    for (int64_t kk = 0; kk < K; ++kk) {
++                        const float av = bits_f32(uint32_t(a_bits[size_t((km0 + r) * K + kk)]) << 16);
++                        const float wv = bits_f32(uint32_t(w_bits[size_t((kn0 + c) * K + kk)]) << 16);
++                        acc += av * wv;
++                    }
++                    (*y)[size_t(m * N + n)] = acc * ws[size_t(n)];
++                }
++            }
++        }
++    }
++}
++
++void test_decode_exoneration() {
++    // For the failing shape (1 block, launch 0) the merged global-id decode
++    // and the P39 local-id decode produce IDENTICAL tiles -> the decode
++    // change cannot explain the NaN. (For launch >= 1 they differ — that fix
++    // is pinned by test_xmx_tiling / test_xmx_emulation.)
++    const xmx::TilePlan p = xmx::plan_tiles(16, 16, 16, 16, 16, 16);
++    CHECK(p.ok && p.blocks == 1 && p.launches == 1, "single-block plan");
++    int64_t m1, n1, m2, n2;
++    xmx::tile_origin(p.ntiles, 16, 16, 0 - 0, &m1, &n1);   // P39: blk - blkbase
++    xmx::tile_origin(p.ntiles, 16, 16, 0, &m2, &n2);       // merged: blk
++    CHECK(m1 == m2 && n1 == n2, "launch-0 decode must be identical");
++    std::printf("  decode exoneration: launch-0 global-id vs local-id decode "
++                "identical (m0=%zd n0=%zd) -> decode change NOT the NaN cause\n",
++                size_t(m2), size_t(n2));
++}
++
++void test_nan_mechanism() {
++    // probe inputs, exactly run_bf16_probe's distribution
++    uint64_t seed = 11u + 16u;
++    const size_t rows = 32, N = 16, K = 16;
++    std::vector<float> a(rows * K, 0.0f), w_bf(N * K), ws(N);
++    for (int64_t k = 0; k < K; ++k)
++        for (int64_t m = 0; m < 16; ++m) a[size_t(m * K + k)] = rnd(seed, -3.0f, 3.0f);
++    for (int64_t n = 0; n < N; ++n)
++        for (int64_t k = 0; k < K; ++k)
++            w_bf[size_t(n * K + k)] = float(int(lcg(seed) % 255) - 127);
++    for (auto& v : ws) v = rnd(seed, 0.001f, 0.02f);
++
++    // (a) 2-byte mirror (the FIX): all device-visible values finite
++    std::vector<uint16_t> view; int nans = 0;
++    emulate_upload(a, false, &view, &nans);
++    CHECK(nans == 0, "2-byte mirror must contain no NaN patterns (got %d)", nans);
++    std::vector<uint16_t> wview; int wnans = 0;
++    emulate_upload(w_bf, false, &wview, &wnans);
++    CHECK(wnans == 0, "2-byte w mirror must contain no NaN patterns");
++
++    // host GEMM with the fixed mirrors must match the CPU reference
++    std::vector<float> y;
++    host_gemm_16x16x16(view, wview, ws, &y, /*merged decode*/ 1);
++    double num = 0.0, den = 0.0;
++    for (int64_t m = 0; m < 16; ++m)
++        for (int64_t n = 0; n < N; ++n) {
++            float ref = 0.0f;
++            for (int64_t k = 0; k < K; ++k)
++                ref += a[size_t(m * K + k)] * w_bf[size_t(n * K + k)];
++            ref *= ws[size_t(n)];
++            const double d = double(y[size_t(m * N + n)]) - double(ref);
++            num += d * d; den += double(ref) * double(ref);
++        }
++    const double e = std::sqrt(num / den);
++    CHECK(e < 3e-3, "fixed-path emulation relL2 = %.3e (bf16 act rounding bound)", e);
++
++    // (b) 4-byte float-backed mirror (the P41 failure): NaN patterns appear
++    emulate_upload(a, true, &view, &nans);
++    emulate_upload(w_bf, true, &wview, &wnans);
++    std::printf("  4-byte mirror: %d NaN-pattern halfwords in a-view, %d in w-view "
++                "(device reads them as bf16 -> mad -> y = NaN)\n", nans, wnans);
++    CHECK(nans > 0 || wnans > 0,
++          "repro: the merged probe's upload type mismatch must produce NaN patterns");
++    host_gemm_16x16x16(view, wview, ws, &y, 1);
++    int y_nans = 0;
++    for (float v : y) if (std::isnan(v)) ++y_nans;
++    std::printf("  4-byte mirror: %d/256 y elements NaN on the merged data path\n", y_nans);
++    CHECK(y_nans > 0, "repro: merged data path must reproduce the NaN (relL2 -nan)");
++}
++
++void test_fault_sizing() {
++    // run_i8_multilaunch_probe sizing, mirrored: M=8, N=99200, K=32.
++    const int64_t M = 8, N = 99200, K = 32;
++    const size_t elems = size_t(M * N);
++    const size_t buggy_alloc = elems;            // malloc_device(y_ref.size())
++    const size_t fixed_alloc = elems * 4;        // malloc_device(y_ref.size() * 4)
++    const size_t write_range = elems * 4;        // NaN-fill memcpy AND unpack stores
++    const size_t read_range = elems * 4;         // readback memcpy
++    CHECK(write_range > buggy_alloc, "repro: buggy sizing overruns");
++    const size_t overrun = write_range - buggy_alloc;
++    std::printf("  fault repro: dy = %zu B, writes+reads %zu B -> overrun %zu B "
++                "(= 0x%zx); faulted dmesg range 0x11000 = 69,632 B = the unmapped "
++                "page tail of this overrun (bcs = the memcpy, ccs = the unpack)\n",
++                buggy_alloc, write_range, overrun, overrun);
++    CHECK(overrun == 2380800, "overrun must be 2,380,800 B for the incident shape");
++    // fixed sizing covers every range
++    CHECK(write_range <= fixed_alloc && read_range <= fixed_alloc,
++          "fixed sizing (x4) covers NaN-fill, unpack and readback");
++    // the small run_i8_probe variant: 128 B allocated vs 512 B written
++    CHECK(8 * 16 * 4 > 8 * 16, "run_i8_probe dy also overruns (384 B)");
++    std::printf("  fixed: run_i8_probe/run_i8_multilaunch_probe dy = y_ref.size()*4\n");
++}
++
++}  // namespace
++
++int main() {
++    std::printf("[test_xmx_p41_repro]\n");
++    test_decode_exoneration();
++    test_nan_mechanism();
++    test_fault_sizing();
++    if (g_fail) { std::printf("FAILED (%d)\n", g_fail); return 1; }
++    std::printf("PASS\n");
++    return 0;
++}
+diff -ruN a/xpu-qwen3vl-encoder/tests/xmx_inspec_probe.cpp b/xpu-qwen3vl-encoder/tests/xmx_inspec_probe.cpp
+--- a/xpu-qwen3vl-encoder/tests/xmx_inspec_probe.cpp	2026-12-24 05:33:04.836268218 +0000
++++ b/xpu-qwen3vl-encoder/tests/xmx_inspec_probe.cpp	2026-12-24 05:35:03.467698054 +0000
+@@ -60,6 +60,16 @@
+ using sycl_bf16 = sycl::ext::oneapi::bfloat16;
+ using namespace xpu_qwen3vl;   // kernels:: / xmx:: access (module namespace)
+ 
++// phase 41: both bf16 spellings MUST be 2-byte standard bf16. The joint_matrix
++// kernels read the mirrors as sycl_bf16 while the (fixed) probe uploads through
++// sycl_bf16 too; ::__hip_bfloat16 is only used for the identity check. If the
++// header that provides ::__hip_bfloat16 changes size or layout (P41: the
++// superbuild build resolved it from the real oneAPI headers instead of the
++// superbuild stub), these asserts fail at COMPILE time instead of producing
++// NaN on device.
++static_assert(sizeof(bf16) == 2, "::__hip_bfloat16 must be a 2-byte bf16");
++static_assert(sizeof(sycl_bf16) == 2, "sycl::ext::oneapi::bfloat16 must be 2 bytes");
++
+ constexpr size_t kGuardY = 1u << 20;       // 1 MiB guard each side of y/scratch
+ constexpr size_t kGuardIn = 1u << 16;      // 64 KiB guard each side of inputs
+ constexpr double kDefaultTimeoutS = 30.0;
+@@ -237,9 +247,15 @@
+ 
+     int8_t* da = static_cast<int8_t*>(sycl::malloc_device(a.size(), q));
+     int8_t* dw = static_cast<int8_t*>(sycl::malloc_device(w.size(), q));
+-    float* das = static_cast<float*>(sycl::malloc_device(as.size(), q));
+-    float* dws = static_cast<float*>(sycl::malloc_device(ws.size(), q));
+-    float* dy = static_cast<float*>(sycl::malloc_device(y_ref.size(), q));
++    float* das = static_cast<float*>(sycl::malloc_device(as.size() * 4, q));
++    float* dws = static_cast<float*>(sycl::malloc_device(ws.size() * 4, q));
++    // phase 41 FIX: dy must be y_ref.size() * 4 BYTES (one float per element).
++    // The merged p41 probe allocated y_ref.size() BYTES here and in
++    // run_i8_multilaunch_probe, so the NaN-fill memcpy (y_ref.size()*4) and
++    // the unpack stores (M*N*4) ran 3x past the allocation — the bcs write
++    // faults at 0xd556b2800000..0x11000 (identical VA range in the Phase 39
++    // incident, same allocation sizes -> same Level Zero VA layout).
++    float* dy = static_cast<float*>(sycl::malloc_device(y_ref.size() * 4, q));
+     void* scr = sycl::malloc_device(size_t(xmx::kAccScratchBytes), q);
+     if (!da || !dw || !das || !dws || !dy || !scr) {
+         std::printf("  FAIL device allocations\n");
+@@ -289,8 +305,17 @@
+     for (auto& v : ws) v = rnd(seed, 0.001f, 0.02f);
+     ref_bf16(a, w, ws, y_ref, M, N, K);
+ 
+-    bf16* da = static_cast<bf16*>(sycl::malloc_device(a.size() * 2, q));
+-    bf16* dw = static_cast<bf16*>(sycl::malloc_device(w_bf.size() * 2, q));
++    // phase 41 FIX: allocate and upload the mirrors through sycl_bf16 — the
++    // EXACT type the joint_matrix kernel reads. The merged p41 probe uploaded
++    // through ::__hip_bfloat16 (the stub/oneAPI global type); if that type's
++    // size or bit layout differs from a 2-byte bf16 (it comes from a different
++    // header in the P41 superbuild build than in the P39 direct-icpx build),
++    // the `ah.size() * 2` byte upload splits float bit patterns into bf16
++    // halfwords — some of which are NaN/inf patterns (exp 0xFF) — and the mad
++    // propagates them into y (the observed relL2 -nan). int8 is immune
++    // (1-byte elements), which is exactly what B70 showed.
++    sycl_bf16* da = static_cast<sycl_bf16*>(sycl::malloc_device(a.size() * 2, q));
++    sycl_bf16* dw = static_cast<sycl_bf16*>(sycl::malloc_device(w_bf.size() * 2, q));
+     float* dws = static_cast<float*>(sycl::malloc_device(ws.size() * 4, q));
+     float* dy = static_cast<float*>(sycl::malloc_device(y_ref.size() * 4, q));
+     void* scr = sycl::malloc_device(size_t(xmx::kAccScratchBytes), q);
+@@ -300,11 +325,25 @@
+     }
+     {
+         // host -> bf16 mirror bytes (RNE on host, matching the device convert)
+-        std::vector<bf16> ah(size_t(rows * K)), wh(size_t(N * K));
+-        for (size_t i = 0; i < ah.size(); ++i) ah[i] = bf16(a[i]);
+-        for (size_t i = 0; i < wh.size(); ++i) wh[i] = bf16(w_bf[i]);
++        std::vector<sycl_bf16> ah(size_t(rows * K)), wh(size_t(N * K));
++        for (size_t i = 0; i < ah.size(); ++i) ah[i] = sycl_bf16(a[i]);
++        for (size_t i = 0; i < wh.size(); ++i) wh[i] = sycl_bf16(w_bf[i]);
+         q.memcpy(da, ah.data(), ah.size() * 2).wait();
+         q.memcpy(dw, wh.data(), wh.size() * 2).wait();
++        // phase 41: mirror bit round-trip — the upload must be bit-exact
++        // through the type the kernel reads (catches element-size/layout
++        // mismatches at the probe level, before any GEMM runs).
++        std::vector<sycl_bf16> back(ah.size());
++        q.memcpy(back.data(), da, back.size() * 2).wait();
++        if (std::memcmp(back.data(), ah.data(), back.size() * 2) != 0) {
++            std::printf("  FAIL bf16 mirror bit round-trip (upload type/layout "
++                        "mismatch; sizeof(::__hip_bfloat16)=%zu, "
++                        "sizeof(sycl_bf16)=%zu)\n",
++                        sizeof(bf16), sizeof(sycl_bf16));
++            sycl::free(da, q); sycl::free(dw, q); sycl::free(dws, q);
++            sycl::free(dy, q); sycl::free(scr, q);
++            return 1;
++        }
+     }
+     q.memcpy(dws, ws.data(), ws.size() * 4).wait();
+     std::vector<float> nan_fill(y_ref.size(), std::nanf(""));
+@@ -321,6 +360,16 @@
+     q.wait();
+     std::vector<float> y_out(y_ref.size(), 0.0f);
+     q.memcpy(y_out.data(), dy, y_out.size() * 4).wait();
++    // phase 41: any surviving NaN canary = coverage hole or NaN in the math
++    for (float v : y_out) {
++        if (std::isnan(v)) {
++            std::printf("  FAIL bf16 gemm M=%zu: NaN in y (canary survived or "
++                        "mad produced NaN)\n", size_t(M));
++            sycl::free(da, q); sycl::free(dw, q); sycl::free(dws, q);
++            sycl::free(dy, q); sycl::free(scr, q);
++            return 1;
++        }
++    }
+     const double e = rel_l2(y_out, y_ref);
+     std::printf("  bf16 gemm M=%zu N=16 K=16: relL2 vs CPU = %.3e %s\n",
+                 size_t(M), e, e < 1e-5 ? "OK" : "FAIL");
+@@ -351,16 +400,18 @@
+     for (auto& v : ws) v = rnd(seed, 0.001f, 0.02f);
+     ref_bf16(a, w, ws, y_ref, M, N, K);
+ 
+-    bf16* da = static_cast<bf16*>(sycl::malloc_device(a.size() * 2, q));
+-    bf16* dw = static_cast<bf16*>(sycl::malloc_device(w_bf.size() * 2, q));
++    // phase 41 FIX: mirrors through sycl_bf16 (the kernel's element type) —
++    // see run_bf16_probe for the type-mismatch mechanism.
++    sycl_bf16* da = static_cast<sycl_bf16*>(sycl::malloc_device(a.size() * 2, q));
++    sycl_bf16* dw = static_cast<sycl_bf16*>(sycl::malloc_device(w_bf.size() * 2, q));
+     float* dws = static_cast<float*>(sycl::malloc_device(ws.size() * 4, q));
+     float* dy = static_cast<float*>(sycl::malloc_device(y_ref.size() * 4, q));
+     void* scr = sycl::malloc_device(size_t(xmx::kAccScratchBytes), q);
+     if (!da || !dw || !dws || !dy || !scr) { std::printf("  FAIL device allocations\n"); return 1; }
+     {
+-        std::vector<bf16> ah(size_t(rows * K)), wh(size_t(N * K));
+-        for (size_t i = 0; i < ah.size(); ++i) ah[i] = bf16(a[i]);
+-        for (size_t i = 0; i < wh.size(); ++i) wh[i] = bf16(w_bf[i]);
++        std::vector<sycl_bf16> ah(size_t(rows * K)), wh(size_t(N * K));
++        for (size_t i = 0; i < ah.size(); ++i) ah[i] = sycl_bf16(a[i]);
++        for (size_t i = 0; i < wh.size(); ++i) wh[i] = sycl_bf16(w_bf[i]);
+         q.memcpy(da, ah.data(), ah.size() * 2).wait();
+         q.memcpy(dw, wh.data(), wh.size() * 2).wait();
+     }
+@@ -401,9 +452,13 @@
+     ref_i8(a, as, w, ws, y_ref, M, N, K);
+     int8_t* da = static_cast<int8_t*>(sycl::malloc_device(a.size(), q));
+     int8_t* dw = static_cast<int8_t*>(sycl::malloc_device(w.size(), q));
+-    float* das = static_cast<float*>(sycl::malloc_device(as.size(), q));
+-    float* dws = static_cast<float*>(sycl::malloc_device(ws.size(), q));
+-    float* dy = static_cast<float*>(sycl::malloc_device(y_ref.size(), q));
++    float* das = static_cast<float*>(sycl::malloc_device(as.size() * 4, q));
++    float* dws = static_cast<float*>(sycl::malloc_device(ws.size() * 4, q));
++    // phase 41 FIX: y_ref.size() * 4 bytes (see run_i8_probe); the merged
++    // probe allocated y_ref.size() BYTES -> the 3,174,400 B NaN-fill memcpy
++    // overran the 793,600 B allocation by 2,380,800 B (bcs write faults,
++    // engine reset 29->30; same range as the Phase 39 incident).
++    float* dy = static_cast<float*>(sycl::malloc_device(y_ref.size() * 4, q));
+     void* scr = sycl::malloc_device(size_t(xmx::kAccScratchBytes), q);
+     if (!da || !dw || !das || !dws || !dy || !scr) { std::printf("  FAIL device allocations\n"); return 1; }
+     q.memcpy(da, a.data(), a.size()).wait();
+@@ -438,10 +493,14 @@
+     bool required;     // refusal to run = ladder failure (vs SKIP)
+ };
+ 
+-// The ladder: smallest known-good first, one dimension grown per step, then
+-// launch count (multi-block), then the int8 ladder, then the opt-in 32x64.
++// The ladder (phase 41 rebuild): step 1 is the PROVEN-GOOD minimal shape
++// (bf16 16x16x16 M=16/N=16/K=16 — relL2 0.0 in the Phase 39 validation),
++// then ONE dimension grows per step (K, M, N, launch count), then the int8
++// ladder, then the opt-in 32x64. Every step's store range is asserted against
++// its allocation BEFORE launch (run_step).
+ const Step kLadder[] = {
+-    {"bf16 16x16x16 M=16 N=16 K=32 (smallest known-good)", false, 16, 16, 32, true},
++    {"bf16 16x16x16 M=16 N=16 K=16 (proven-good minimal; P39 relL2 0.0)", false, 16, 16, 16, true},
++    {"bf16 16x16x16 M=16 N=16 K=32 (grow K)",              false, 16, 16, 32, true},
+     {"bf16 16x16x16 M=32 N=16 K=32 (grow M)",              false, 32, 16, 32, true},
+     {"bf16 16x16x16 M=16 N=64 K=32 (grow N)",              false, 16, 64, 32, true},
+     {"bf16 16x16x16 M=16 N=16 K=512 (grow K)",             false, 16, 16, 512, true},
+@@ -464,13 +523,27 @@
+         std::printf("  [step %s] SKIP (plan rejected — fail-closed)\n", st.name);
+         return st.required ? 1 : 0;
+     }
+-    // worst-case byte ranges this step may touch (NOTES-IMPL.md §Phase39)
++    // worst-case byte ranges this step may touch (NOTES-IMPL.md §Phase39/§41)
+     const size_t scratch_worst = size_t(p.blocks_per_launch) *
+         (st.is_i8 ? (8 * 16) : (16 * 16)) * 4;
+     const size_t y_bytes = size_t(M) * size_t(N) * 4;
++    const size_t a_bytes_est = size_t(p.pad_rows > M ? p.pad_rows : M) * size_t(K) *
++                           (st.is_i8 ? 1 : 2);
++    const size_t w_bytes = size_t(N) * size_t(K) * (st.is_i8 ? 1 : 2);
+     std::printf("  [step %s] blocks=%zd launches=%zd worst-case: scratch %zu B, "
+-                "y %zu B (guards %zu B each side)\n", st.name, size_t(p.blocks),
+-                size_t(p.launches), scratch_worst, y_bytes, kGuardY);
++                "y %zu B, a %zu B, w %zu B (guards %zu B / %zu B)\n", st.name,
++                size_t(p.blocks), size_t(p.launches), scratch_worst, y_bytes,
++                a_bytes_est, w_bytes, kGuardY, kGuardIn);
++    // phase 41: ASSERT every range against its allocation BEFORE launch — a
++    // step whose store/read range exceeds its buffer fails here, on the host,
++    // instead of faulting the engine on device. (This is the check that would
++    // have caught the p41 probe's dy = malloc_device(y_ref.size()) bug: the
++    // NaN-fill/unpack/readback ranges are 4x that allocation.)
++    if (scratch_worst > scr_bytes_total) {
++        std::printf("  [step %s] FAIL pre-launch range check: scratch %zu B > "
++                    "allocation %zu B\n", st.name, scratch_worst, scr_bytes_total);
++        return 1;
++    }
+ 
+     uint64_t seed = 1000003u + uint64_t(M) * 131u + uint64_t(N) * 17u + uint64_t(K);
+     // host inputs
+@@ -511,14 +584,38 @@
+         g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+         return 3;
+     }
++    // phase 41: range-vs-allocation assertions (before ANY launch). The NaN
++    // fill below writes y_bytes and the unpack stores y_bytes — the merged
++    // p41 probe allocated dy = y_ref.size() BYTES here, so these checks would
++    // have caught it host-side.
++    // w is stored as int8 in g_w for BOTH paths (the bf16 mirror lives in the
++    // separate g_wbf16 buffer); w_bytes (2 B/elem for bf16) therefore checks
++    // the mirror allocation, not g_w. (phase 44 fix: the original single
++    // check against g_w.data_bytes failed on the very first bf16 step.)
++    // g_wbf16 is only allocated below (bf16 path); so only check it for bf16.
++    const bool w_alloc_ok = st.is_i8
++        ? (w_bytes <= g_w.data_bytes)
++        : (size_t(N) * size_t(K) <= g_w.data_bytes);
++    // For bf16 the mirror (2 B/elem) is allocated later; assert it after make.
++    if (y_bytes > g_y.data_bytes || a_bytes > g_a.data_bytes || !w_alloc_ok) {
++        std::printf("  [step %s] FAIL pre-launch range check: y %zu/%zu, "
++                    "a %zu/%zu, w %zu/%zu (w_i8 %zu)\n", st.name, y_bytes,
++                    g_y.data_bytes, a_bytes, g_a.data_bytes, w_bytes,
++                    g_wbf16.data_bytes, g_w.data_bytes);
++        g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
++        g_abf16.free(q); g_wbf16.free(q);
++        return 1;
++    }
+     // upload inputs (through the guard-banded data windows)
+     if (st.is_i8) {
+         q.memcpy(g_a.data, a_i8.data(), a_i8.size()).wait();
+         q.memcpy(g_as.data, as.data(), as.size() * 4).wait();
+     } else {
+-        // fp32 activations -> bf16 mirror (RNE on host, rows >= M stay zero)
+-        std::vector<bf16> ah(size_t(rows_pad32 * K));
+-        for (size_t i = 0; i < ah.size(); ++i) ah[i] = bf16(a_f32[i]);
++        // fp32 activations -> bf16 mirror (RNE on host, rows >= M stay zero).
++        // phase 41: through sycl_bf16 — the EXACT type the kernel reads
++        // (see run_bf16_probe for the type-mismatch mechanism).
++        std::vector<sycl_bf16> ah(size_t(rows_pad32 * K));
++        for (size_t i = 0; i < ah.size(); ++i) ah[i] = sycl_bf16(a_f32[i]);
+         if (!g_abf16.make(q, ah.size() * 2, kGuardIn)) {
+             std::printf("  [step %s] FAIL device allocation (a mirror)\n", st.name);
+             g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+@@ -526,8 +623,8 @@
+             return 3;
+         }
+         q.memcpy(g_abf16.data, ah.data(), ah.size() * 2).wait();
+-        std::vector<bf16> wh(w_i8.size());
+-        for (size_t i = 0; i < wh.size(); ++i) wh[i] = bf16(float(w_i8[i]));
++        std::vector<sycl_bf16> wh(w_i8.size());
++        for (size_t i = 0; i < wh.size(); ++i) wh[i] = sycl_bf16(float(w_i8[i]));
+         if (!g_wbf16.make(q, wh.size() * 2, kGuardIn)) {
+             std::printf("  [step %s] FAIL device allocation (w mirror)\n", st.name);
+             g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);

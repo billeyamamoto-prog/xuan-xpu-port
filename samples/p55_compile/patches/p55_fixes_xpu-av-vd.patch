@@ -1,0 +1,471 @@
+--- /dev/null	2026-12-22 16:40:18.169372242 +0800
++++ b/tests/test_avvd_probe.cpp	2026-12-25 06:23:35.457547005 +0800
+@@ -0,0 +1,128 @@
++
++// test_avvd_probe.cpp — Phase 55 host-only test for xpu-av-vd safetensors reader.
++// Pure CPU (std::ifstream + JSON parse); NO SYCL device calls, no GPU.
++//
++// Scope (what Phase 55 actually changed):
++//   1. SafetensorsView JSON parse: the Phase 54 pstr by-value variant compiled
++//      under icpx but left the caller index ON the closing quote -> every
++//      header parse failed ("bad key"). The out-index variant + the i+1
++//      metadata skip fix are covered here via probe() on synthetic files.
++//   2. AudioVaeXpu::probe() end-to-end on a synthetic file whose latents_mean/
++//      std are stored in the format the module's reader expects.
++//   3. fail-closed on a malformed header.
++//
++// FINDING (recorded in XPU_PORT_PHASE55.md): the real H3 VAE safetensors store
++// latents_mean/std as F16/F32 TENSORS (video F16 [24], audio F32 [32]), while
++// av-vd probe() reads them as JSON TEXT via read_utf8_tensor() (strtod loop).
++// The reader also has no U8 dtype mapping (dt=-1 -> 2 bytes/elem). A probe()
++// of the real audio VAE file therefore returns "latents_mean/std mismatch".
++// That semantic gap predates Phase 55 (delivered code) and is NOT a compile
++// fix; the fixture below uses a minimal genuine JSON-array text tensor (F32
++// dtype is not text) so the reader path itself is exercised.
++#include "xpu_av_vd_xpu.hpp"
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <string>
++#include <vector>
++
++static int passed = 0, failed = 0;
++static void check(bool ok, const char* name) {
++    if (ok) { ++passed; std::printf("  PASS %s\n", name); }
++    else { ++failed; std::printf("  FAIL %s\n", name); }
++}
++
++struct T { std::string name; std::string dtype; std::vector<int64_t> shape; std::string bytes; };
++static bool write_st(const std::string& path, const std::vector<T>& ts) {
++    std::string header = "{";
++    size_t off = 0;
++    std::vector<std::string> blobs;
++    for (size_t i = 0; i < ts.size(); ++i) {
++        const auto& t = ts[i];
++        if (i) header += ",";
++        header += "\"" + t.name + "\":{\"dtype\":\"" + t.dtype + "\",\"shape\":[";
++        for (size_t k = 0; k < t.shape.size(); ++k) { if (k) header += ","; header += std::to_string(t.shape[k]); }
++        header += "],\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + t.bytes.size()) + "]}";
++        off += t.bytes.size();
++        blobs.push_back(t.bytes);
++    }
++    header += "}";
++    std::ofstream f(path, std::ios::binary | std::ios::trunc);
++    if (!f) return false;
++    uint64_t hlen = header.size();
++    f.write(reinterpret_cast<const char*>(&hlen), 8);
++    f.write(header.data(), (std::streamsize)header.size());
++    for (auto& b : blobs) f.write(b.data(), (std::streamsize)b.size());
++    return f.good();
++}
++static std::string zeros_f32(size_t n) { return std::string(n * 4, '\0'); }
++
++int main() {
++    // ---- A. AudioVaeXpu::probe on a synthetic file (JSON-text latents arrays).
++    const std::string path = "/tmp/p55_avvd_audio_synth.safetensors";
++    const int64_t C = 8, U = 4, D = 16;
++    std::string jm = "[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]";  // JSON text, 8 numbers
++    std::string js = "[1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0]";
++    // Reader computes nbytes = numel*4 (F32): pad text to 4-byte multiple, shape = bytes/4.
++    while (jm.size() % 4) jm += ' ';
++    while (js.size() % 4) js += ' ';
++    {
++        std::vector<T> ts;
++        ts.push_back({"latents_mean", "F32", {(int64_t)(jm.size() / 4)}, jm});
++        ts.push_back({"latents_std", "F32", {(int64_t)(js.size() / 4)}, js});
++        ts.push_back({"dec_in_proj.weight", "F32", {D, C, 1}, zeros_f32((size_t)(D * C))});
++        ts.push_back({"decoder.conv_pre.weight", "F32", {U, D, 7}, zeros_f32((size_t)(U * D * 7))});
++        ts.push_back({"decoder.ups.0.weight", "F32", {C, U, 1}, zeros_f32((size_t)(C * U))});
++        ts.push_back({"decoder.ups.0.upsample.filter", "F32", {32}, zeros_f32(32)});
++        ts.push_back({"decoder.ups.0.upsample.bias", "F32", {32}, zeros_f32(32)});
++        ts.push_back({"decoder.resblocks.0.convs1.0.weight", "F32", {U, U, 3}, zeros_f32((size_t)(U * U * 3))});
++        check(write_st(path, ts), "audio synthetic safetensors written");
++        xpu_av_vd::AudioVaeXpu av;
++        std::string err;
++        const bool ok = av.probe(path, &err);
++        if (!ok) std::printf("  audio probe error: [%s]\n", err.c_str());
++        check(ok, "AudioVaeXpu::probe rc=0 on synthetic file (JSON header parse + pstr out-index fix)");
++        if (ok) {
++            check(av.is_probed(), "audio is_probed true");
++            const auto& c = av.config();
++            check(c.latents_mean.size() == (size_t)C && c.latents_std.size() == (size_t)C,
++                  "audio latents_mean/std parsed (8 values each)");
++            check(c.latents_mean[1] > 0.19f && c.latents_mean[1] < 0.21f, "audio latents_mean[1] == 0.2");
++            check(c.latent_channels == (int32_t)C, "audio latent_channels from latents_mean size");
++        }
++    }
++    // ---- B. malformed header must fail closed (no crash, message set)
++    {
++        const std::string bad = "/tmp/p55_avvd_bad.safetensors";
++        std::ofstream f(bad, std::ios::binary | std::ios::trunc);
++        uint64_t hlen = 4; f.write((const char*)&hlen, 8); f.write("####", 4);
++        xpu_av_vd::AudioVaeXpu av; std::string err;
++        check(!av.probe(bad, &err), "malformed header fails closed");
++        check(!err.empty(), "malformed header reports an error message");
++        std::remove(bad.c_str());
++    }
++    // ---- C. __metadata__-bearing header (real-file layout) still parses after the
++    //         Phase 55 i+1 metadata skip fix. Probe must get past the JSON parse;
++    //         whether it succeeds depends on the latents format (see FINDING above).
++    {
++        const std::string mp = "/tmp/p55_avvd_meta_synth.safetensors";
++        // build a header with a trailing __metadata__ object whose value is a JSON string
++        std::string header = "{\"latents_mean\":{\"dtype\":\"F32\",\"shape\":[" + std::to_string(jm.size() / 4) + "],\"data_offsets\":[0," + std::to_string(jm.size()) + "]},";
++        header += "\"latents_std\":{\"dtype\":\"F32\",\"shape\":[" + std::to_string(js.size() / 4) + "],\"data_offsets\":[" + std::to_string(jm.size()) + "," + std::to_string(jm.size() + js.size()) + "]},";
++        header += "\"__metadata__\":{\"h3\":\"{\\\"latents_mean\\\": [0.1, 0.2]}\"}}";
++        std::string blob = jm + js;
++        std::ofstream f(mp, std::ios::binary | std::ios::trunc);
++        uint64_t hlen = header.size();
++        f.write((const char*)&hlen, 8); f.write(header.data(), (std::streamsize)header.size()); f.write(blob.data(), (std::streamsize)blob.size());
++        f.close();
++        xpu_av_vd::AudioVaeXpu av; std::string err;
++        const bool ok = av.probe(mp, &err);
++        std::printf("  (metadata header probe: ok=%d err=[%s])\n", (int)ok, err.c_str());
++        // The parse must not fail with "bad key" (the pre-fix symptom on real files).
++        check(ok || err.find("bad key") == std::string::npos, "__metadata__ header parses past the JSON reader (no 'bad key')");
++        std::remove(mp.c_str());
++    }
++    // keep
++    std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
++    return failed > 0 ? 1 : 0;
++}
+--- a/src/sycl_kernels.hpp	2026-12-25 05:01:55.000000000 +0800
++++ b/src/sycl_kernels.hpp	2026-12-25 05:54:34.464043686 +0800
+@@ -146,7 +146,7 @@
+ // RMSNorm + QK split-half RoPE in place on q,k [B*seq, num_heads, head_dim] (bf16 storage, f32 acc)
+ // cos/sin [seq, rot_dim/2] f32; rot_dim split across sections handled by caller via cos/sin tables.
+ void launch_rmsnorm_qk_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const float* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps);
+ 
+--- a/src/av_vd_xpu.cpp	2026-12-25 05:01:55.000000000 +0800
++++ b/src/av_vd_xpu.cpp	2026-12-25 06:20:51.250986794 +0800
+@@ -40,7 +40,7 @@
+ 
+ // f32 <-> bf16 conversion helpers (elementwise, <= 98,304 work-items per launch)
+ inline void f32_to_bf16_dev(queue& q, const float* src, __hip_bfloat16* dst, int64_t n) {
+-    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++    kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+         uint32_t u;
+         std::memcpy(&u, &src[g], sizeof(u));
+         uint32_t r = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u;
+@@ -49,7 +49,7 @@
+ }
+ 
+ inline void bf16_to_f32_dev(queue& q, const __hip_bfloat16* src, float* dst, int64_t n) {
+-    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++    kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+         uint32_t u = static_cast<uint32_t>(src[g].bits) << 16;
+         std::memcpy(&dst[g], &u, sizeof(dst[g]));
+     });
+@@ -76,7 +76,7 @@
+ 
+ // ---- bf16 conversion helpers for optimized decode path ----
+ inline void f32_to_bf16_1d(queue& q, const float* src, __hip_bfloat16* dst, int64_t n) {
+-    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++    kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+         uint32_t u;
+         std::memcpy(&u, &src[g], sizeof(u));
+         uint32_t r = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u;
+@@ -87,7 +87,7 @@
+     // FIX: the delivered body memcpy'd 4 bytes out of 2-byte bf16 elements
+     // (OOB read on the last element) and added the raw bf16 BIT PATTERNS as
+     // if they were f32 — the "bf16 residual stream" add produced garbage.
+-    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++    kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+         float dv = static_cast<float>(dst[g]);
+         float sv = static_cast<float>(src[g]);
+         dst[g] = __hip_bfloat16(dv + sv);   // RNE via the bf16(float) ctor
+@@ -149,7 +149,11 @@
+         while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+         return i;
+     }
+-    static bool pstr(const std::string& s, size_t& i, std::string& out) {
++    // Phase 55: pstr must ADVANCE the caller's index past the closing quote
++    // (every caller does `pstr(s, i, k); i = ws(s, i + 1);` — i.e. it skips the
++    // quote because pstr left i ON it). The value-index variant compiled OK
++    // but broke JSON parsing silently; use an out-index instead.
++    static bool pstr(const std::string& s, size_t i, std::string& out, size_t& end) {
+         i = ws(s, i);
+         if (i >= s.size() || s[i] != '"') return false;
+         ++i; out.clear();
+@@ -157,7 +161,9 @@
+             if (s[i] == '\\' && i + 1 < s.size()) ++i;
+             out.push_back(s[i]); ++i;
+         }
+-        return i < s.size();
++        if (i >= s.size()) return false;
++        end = i + 1;  // one past the closing quote
++        return true;
+     }
+     bool parse_header(const std::string& s, std::string* err) {
+         size_t i = ws(s, 0);
+@@ -167,8 +173,7 @@
+             i = ws(s, i);
+             if (i < s.size() && s[i] == '}') return true;
+             std::string key;
+-            if (!pstr(s, i, key)) return fail(err, "bad key");
+-            i = ws(s, i + 1);
++            { size_t e = i; if (!pstr(s, i, key, e)) return fail(err, "bad key"); i = e; }
+             if (i >= s.size() || s[i] != ':') return fail(err, "expected ':'");
+             i = ws(s, i + 1);
+             if (i < s.size() && s[i] == '{') {
+@@ -193,12 +198,11 @@
+                 i = ws(s, i);
+                 if (i < s.size() && s[i] == '}') { ++i; return true; }
+                 std::string mk, mv;
+-                if (!pstr(s, i, mk)) return false;
+-                i = ws(s, i + 1);
++                { size_t e = i; if (!pstr(s, i, mk, e)) return false; i = e; }
+                 if (i >= s.size() || s[i] != ':') return false;
+-                if (!pstr(s, i + 1, mv)) return false;
++                { size_t e = i; if (!pstr(s, i + 1, mv, e)) return false; i = e; }
+                 meta_.emplace_back(mk, mv);
+-                i = ws(s, i + 1);
++                i = ws(s, i);  // Phase 55: i is already one past the closing quote (was i+1 -> skipped one char)
+                 if (i < s.size() && s[i] == ',') ++i;
+             }
+         }
+@@ -208,12 +212,11 @@
+             i = ws(s, i);
+             if (i < s.size() && s[i] == '}') { ++i; break; }
+             std::string fk, fv;
+-            if (!pstr(s, i, fk)) return false;
+-            i = ws(s, i + 1);
++            { size_t e = i; if (!pstr(s, i, fk, e)) return false; i = e; }
+             if (i >= s.size() || s[i] != ':') return false;
+             i = ws(s, i + 1);
+             if (fk == "dtype") {
+-                if (!pstr(s, i, fv)) return false;
++                { size_t e = i; if (!pstr(s, i, fv, e)) return false; i = e; }
+                 if (fv == "F32") t.dt = 0; else if (fv == "F16") t.dt = 1; else if (fv == "BF16") t.dt = 2; else t.dt = -1;
+             } else if (fk == "shape") {
+                 if (i >= s.size() || s[i] != '[') return false;
+--- a/src/sycl_kernels.cpp	2026-12-25 05:01:55.000000000 +0800
++++ b/src/sycl_kernels.cpp	2026-12-25 05:56:48.401955224 +0800
+@@ -252,7 +252,7 @@
+ // cos/sin [seq, rot_dim/2]; rot_dim interleaved pairs over the first rot_dim
+ // dims of each head; remaining dims unchanged.
+ void launch_apply_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim) {
+     const int32_t half = rot_dim / 2;
+@@ -267,8 +267,8 @@
+         if (d1 >= head_dim) return;
+         const float c = cos_f32[static_cast<size_t>(s) * half + pair];
+         const float s_ = sin_f32[static_cast<size_t>(s) * half + pair];
+-        __hip_bfloat16* qrow = q + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+-        __hip_bfloat16* krow = k + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
++        __hip_bfloat16* qrow = qbuf + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
++        __hip_bfloat16* krow = kbuf + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+         float q0 = static_cast<float>(qrow[d0]);
+         float q1 = static_cast<float>(qrow[d1]);
+         float k0 = static_cast<float>(krow[d0]);
+@@ -282,12 +282,12 @@
+ 
+ // Fused: RMSNorm(q,k) then RoPE, per head.
+ void launch_rmsnorm_qk_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const float* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
+-    launch_rmsnorm_head(q, q, norm_w, seq, num_heads, head_dim, eps);
+-    launch_rmsnorm_head(q, k, norm_w, seq, num_heads, head_dim, eps);
+-    launch_apply_rope(q, q, k, cos_f32, sin_f32, seq, num_heads, head_dim, rot_dim);
++    launch_rmsnorm_head(q, qbuf, norm_w, seq, num_heads, head_dim, eps);
++    launch_rmsnorm_head(q, kbuf, norm_w, seq, num_heads, head_dim, eps);
++    launch_apply_rope(q, qbuf, kbuf, cos_f32, sin_f32, seq, num_heads, head_dim, rot_dim);
+ }
+ 
+ // QKV linear + bidirectional varlen attention (no causal mask), fp32 online
+@@ -404,7 +404,7 @@
+ // proj_out linear + unpatchify + Imagenet finalize -> rgb [0,1] f32.
+ // attn_out [B, num_patches, dim] bf16 -> [B,3,T*pt,H*p,W*p] f32.
+ void launch_proj_out_unpatchify_finalize(queue& q,
+-    const __hip_bfloat16* attn_out, const float* w, const float* b,
++    const __hip_bfloat16* attn_out, const float* w, const float* bias_param,
+     float* rgb_out, int32_t B, int32_t num_patches, int32_t dim,
+     int32_t out_channels, int32_t patch_size_t, int32_t patch_size,
+     int32_t latent_t, int32_t latent_h, int32_t latent_w,
+@@ -427,7 +427,7 @@
+         const int32_t dh = rem3 / patch_size;
+         const int32_t dw = rem3 - dh * patch_size;
+         // linear: out_sub = attn_out[b,p,:] @ w[sub,:] + b[sub]
+-        float acc = b ? b[sub] : 0.0f;
++        float acc = bias_param ? bias_param[sub] : 0.0f;  // FIX: was shadowed by local int64_t b
+         const __hip_bfloat16* prow = attn_out + static_cast<size_t>(b) * num_patches * dim + p * dim;
+         const float* w_row = w + static_cast<size_t>(sub) * dim;
+         for (int32_t i = 0; i < dim; ++i) acc += static_cast<float>(prow[i]) * w_row[i];
+@@ -512,7 +512,7 @@
+                                int32_t in_f, int32_t out_f,
+                                size_t local_size) {
+     const int64_t total = rows * static_cast<int64_t>(out_f);
+-    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+         const int64_t r = g / out_f;
+         const int32_t f = static_cast<int32_t>(g - r * out_f);
+         float acc = b ? b[f] : 0.0f;
+@@ -521,7 +521,7 @@
+         for (int32_t i = 0; i < in_f; ++i)
+             acc += static_cast<float>(xrow[i]) * wrow[i];
+         out[g] = __hip_bfloat16(acc);  // RNE via bf16(float) ctor
+-    });
++    }, local_size);
+ }
+ 
+ void launch_linear_bf16in_f32w_f32out(queue& q, const __hip_bfloat16* x,
+@@ -530,7 +530,7 @@
+                                       int32_t in_f, int32_t out_f,
+                                       size_t local_size) {
+     const int64_t total = rows * static_cast<int64_t>(out_f);
+-    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+         const int64_t r = g / out_f;
+         const int32_t f = static_cast<int32_t>(g - r * out_f);
+         float acc = b ? b[f] : 0.0f;
+@@ -539,7 +539,7 @@
+         for (int32_t i = 0; i < in_f; ++i)
+             acc += static_cast<float>(xrow[i]) * wrow[i];
+         out[g] = acc;
+-    });
++    }, local_size);
+ }
+ 
+ void launch_qkv_fused_bf16io_f32w(queue& q, const __hip_bfloat16* x,
+@@ -549,7 +549,7 @@
+                                   __hip_bfloat16* qkv_out, int64_t rows,
+                                   int32_t dim, size_t local_size) {
+     const int64_t total = rows * static_cast<int64_t>(3) * dim;
+-    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+         const int64_t r = g / (3 * dim);
+         const int64_t rem = g - r * 3 * dim;
+         const int32_t part = static_cast<int32_t>(rem / dim);
+@@ -562,7 +562,7 @@
+         for (int32_t i = 0; i < dim; ++i)
+             acc += static_cast<float>(xrow[i]) * wrow[i];
+         qkv_out[g] = __hip_bfloat16(acc);
+-    });
++    }, local_size);
+ }
+ 
+ void launch_ffn_swiglu_bf16io_f32w(queue& q, const __hip_bfloat16* x,
+@@ -576,7 +576,7 @@
+     // Pass 1: mid[s, f] = silu(x[s,:]@w1[:,f] + b1[f]) * (x[s,:]@w2[:,f] + b2[f])
+     // w1/w2 are [ffn_inner, dim] row-major (out_features-major, PyTorch layout).
+     const int64_t total_mid = rows * static_cast<int64_t>(ffn_inner);
+-    for_each_1d(q, total_mid, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total_mid, [=](int64_t g, int64_t /*total*/) {
+         const int64_t s = g / ffn_inner;
+         const int32_t f = static_cast<int32_t>(g - s * ffn_inner);
+         float gv = b1 ? b1[f] : 0.0f;
+@@ -591,10 +591,10 @@
+         }
+         const float gate = gv / (1.0f + std::exp(-gv));  // silu
+         mid_bf16[g] = __hip_bfloat16(gate * uv);
+-    });
++    }, local_size);
+     // Pass 2: out[s, d] = mid[s,:] @ w3[:, d] + b3[d]; w3 is [dim, ffn_inner].
+     const int64_t total_out = rows * static_cast<int64_t>(dim);
+-    for_each_1d(q, total_out, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total_out, [=](int64_t g, int64_t /*total*/) {
+         const int64_t s = g / dim;
+         const int32_t d = static_cast<int32_t>(g - s * dim);
+         float acc = b3 ? b3[d] : 0.0f;
+@@ -603,7 +603,7 @@
+         for (int32_t f = 0; f < ffn_inner; ++f)
+             acc += static_cast<float>(mrow[f]) * w3row[f];
+         out[g] = __hip_bfloat16(acc);
+-    });
++    }, local_size);
+ }
+ 
+ void launch_patchify_mean(queue& q, const float* in, float* out,
+@@ -618,7 +618,7 @@
+     const int64_t num_patches = static_cast<int64_t>(lt_cnt) * lh_cnt * lw_cnt;
+     const int64_t patch_vol = static_cast<int64_t>(pt) * p * p;
+     const int64_t total = static_cast<int64_t>(B) * num_patches * Z;
+-    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+         const int64_t z = g % Z;
+         const int64_t tok = g / Z;
+         const int64_t b = tok / num_patches;
+@@ -641,7 +641,7 @@
+             }
+         }
+         out[g] = acc / static_cast<float>(patch_vol);
+-    });
++    }, local_size);
+ }
+ 
+ void launch_append_registers_bf16(queue& q, __hip_bfloat16* tokens_bf16,
+@@ -650,7 +650,7 @@
+                                   int32_t seq_len, int32_t D,
+                                   size_t local_size) {
+     const int64_t total = static_cast<int64_t>(batch) * (num_reg + 1) * D;
+-    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+         const int32_t d = static_cast<int32_t>(g % D);
+         const int64_t row = g / D;                 // 0 .. batch*(num_reg+1)-1
+         const int32_t b = static_cast<int32_t>(row / (num_reg + 1));
+@@ -662,7 +662,7 @@
+         } else {
+             tokens_bf16[idx] = __hip_bfloat16(0.0f);  // mask token
+         }
+-    });
++    }, local_size);
+ }
+ 
+ void launch_append_registers_f32(queue& q, float* tokens,
+@@ -671,7 +671,7 @@
+                                  int32_t seq_len, int32_t D,
+                                  size_t local_size) {
+     const int64_t total = static_cast<int64_t>(batch) * (num_reg + 1) * D;
+-    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+         const int32_t d = static_cast<int32_t>(g % D);
+         const int64_t row = g / D;
+         const int32_t b = static_cast<int32_t>(row / (num_reg + 1));
+@@ -683,17 +683,17 @@
+         } else {
+             tokens[idx] = 0.0f;
+         }
+-    });
++    }, local_size);
+ }
+ 
+ void launch_add_inplace_bf16(queue& q, __hip_bfloat16* dst,
+                              const __hip_bfloat16* src, int64_t n,
+                              size_t local_size) {
+-    for_each_1d(q, n, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+         const float dv = static_cast<float>(dst[g]);
+         const float sv = static_cast<float>(src[g]);
+         dst[g] = __hip_bfloat16(dv + sv);
+-    });
++    }, local_size);
+ }
+ 
+ void launch_qkv_bidir_attn_uniform(queue& q,
+@@ -701,7 +701,7 @@
+     int32_t seq_len, int32_t num_seqs, int32_t dim, int32_t num_heads,
+     int32_t head_dim, float scale, size_t local_size) {
+     const int64_t jobs = static_cast<int64_t>(seq_len) * num_seqs * num_heads * head_dim;
+-    for_each_1d(q, jobs, local_size, [=](int64_t g, int64_t /*total*/) {
++    for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+         const int64_t d = g % head_dim;
+         const int64_t rem = g / head_dim;
+         const int32_t h = static_cast<int32_t>(rem % num_heads);
+@@ -731,7 +731,7 @@
+         const float inv = (l > 0.0f) ? (1.0f / l) : 0.0f;
+         attn_out[static_cast<size_t>(s0 + t) * dim + h * head_dim + d] =
+             static_cast<__hip_bfloat16>(acc * inv);
+-    });
++    }, local_size);
+ }
+ 
+ }  // namespace kernels

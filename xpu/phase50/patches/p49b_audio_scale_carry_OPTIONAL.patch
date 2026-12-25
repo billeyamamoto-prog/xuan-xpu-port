@@ -1,0 +1,99 @@
+--- a/xpu-pipeline/src/xpu_pipeline.cpp
++++ b/xpu-pipeline/src/xpu_pipeline.cpp
+@@ -78,6 +78,35 @@
+ 
+ // phase 47: optional progress trace (stderr, unbuffered) when XPU_P47_TRACE is
+ // set: stage boundaries for the gated standalone smoke diagnostics.
++// MiniMaxH3Model audio_scale path (vendor comfy/ldm/minimax model wrapper,
++// mirrored by the tela_rocm dit.py oracle): the DiT consumes
++// audio_x = audio_src * carry with
++//   carry = time_shift_sigma(max(sigma,1e-6), shift_v, shift_a) / max(sigma,1e-6)
++// and returns the audio velocity
++//   v_a = (1 - scale) * (audio_src * carry)
++//       + (1 + (scale - 1) * sigma_a) * (-raw_audio_velocity)
++// where sigma_a is the time-shifted audio sigma.  Phase 49b (optional
++// parity fix): without it the CLI audio-steps with -raw_audio_velocity only,
++// which is the phase 49 "audio relL2 1.0-2.6" gap after the prologue fix.
++// 4.0 is the vendor MiniMaxH3Model.audio_scale() for this checkpoint family
++// (owner gold_meta.json audio_scale=4.0).
++inline constexpr float kH3ModelAudioScale = 4.0f;
++inline double p49_audio_time_shift(double sigma, double from_shift, double to_shift) {
++    const double denom_from = from_shift + sigma * (1.0 - from_shift);
++    if (denom_from == 0.0) return 0.0;
++    const double base = sigma / denom_from;
++    const double denom_to = 1.0 + (to_shift - 1.0) * base;
++    if (denom_to == 0.0) return 0.0;
++    return (to_shift * base) / denom_to;
++}
++inline float p49_audio_scale_carry(float sigma_v, float shift_v, float shift_a) {
++    const float sv = std::max(sigma_v, 1e-6f);
++    const float sa = static_cast<float>(
++        p49_audio_time_shift(static_cast<double>(sv),
++                             static_cast<double>(shift_v),
++                             static_cast<double>(shift_a)));
++    return sa / sv;
++}
+ inline void p47_trace(const char* msg) {
+     static const bool on = std::getenv("XPU_P47_TRACE") != nullptr;
+     if (!on) return;
+@@ -1076,7 +1105,6 @@
+         float t_acond = std::max(t_a, 1.0f);
+ 
+         bool use_spark = (s >= im.cfg.dense_steps);
+-        bool dit_ok;
+         // phase 45 (item 129): audio velocity out pointer wiring.  The
+         // phase-43 DiT interface carries ONE velocity out (video).  The
+         // additive forward_step_cfg_audio hook adds the audio velocity out
+@@ -1086,8 +1114,22 @@
+         // Backends without audio support (audio_velocity_supported()==false,
+         // e.g. DiTPlaceholder / HostDiT stubs) keep the phase-43 path and
+         // leave v_pred_audio untouched (zeros => audio stream stays put).
++        // (phase 49b: hoisted above the audio_scale carry block.)
+         const bool audio_on = im.dit->audio_velocity_supported() &&
+                               v_pred_audio_device != nullptr;
++        // phase 49b: vendor audio_scale input carry — feed audio_src*carry to
++        // the DiT (the audio tail of the hidden buffer is scaled in place and
++        // restored right after the DiT call, so the sampler state is untouched;
++        // at sigma=1 carry == 1 and this is a no-op).
++        const float audio_carry =
++            p49_audio_scale_carry(sigma_v, im.cfg.shift_v, im.cfg.shift_a);
++        float* const audio_tail = audio_on ? (video_x_device + video_numel) : nullptr;
++        std::vector<float> audio_tail_backup;
++        if (audio_tail != nullptr && audio_carry != 1.0f) {
++            audio_tail_backup.assign(audio_tail, audio_tail + audio_numel);
++            for (size_t i = 0; i < audio_numel; ++i) audio_tail[i] *= audio_carry;
++        }
++        bool dit_ok;
+         if (audio_on) {
+             dit_ok = im.dit->forward_step_cfg_audio(
+                 video_x_device, text_embed_device, text_len,
+@@ -1113,6 +1155,29 @@
+                                           v_pred_video_device, err);
+         }
+         p47_trace("stage B1: DiT forward step done");
++        // phase 49b: restore the audio state tail, then apply the vendor
++        // audio_scale velocity recombination to the (negated) audio velocity:
++        //   v_a = (1-scale)*audio_src*carry + (1+(scale-1)*sigma_a)*v_a
++        // (linear in v_a, so it is equivalent to the vendor's per-branch
++        // recombination under CFG blending).  At scale == 1 / carry == 1 this
++        // reduces to v_a unchanged.
++        if (audio_tail != nullptr) {
++            if (!audio_tail_backup.empty())
++                std::memcpy(audio_tail, audio_tail_backup.data(),
++                            audio_numel * sizeof(float));
++            const float sa =
++                static_cast<float>(p49_audio_time_shift(
++                    static_cast<double>(std::max(sigma_v, 1e-6f)),
++                    static_cast<double>(im.cfg.shift_v),
++                    static_cast<double>(im.cfg.shift_a)));
++            const float wa = (1.0f - kH3ModelAudioScale) * audio_carry;
++            const float wb = 1.0f + (kH3ModelAudioScale - 1.0f) * sa;
++            if (wa != 0.0f || wb != 1.0f) {
++                for (size_t i = 0; i < audio_numel; ++i)
++                    v_pred_audio_device[i] =
++                        wa * audio_x_device[i] + wb * v_pred_audio_device[i];
++            }
++        }
+         if (!dit_ok) {
+             if (im.cfg.allow_fallback) {
+                 return fail(err, "DiT step " + std::to_string(s) +

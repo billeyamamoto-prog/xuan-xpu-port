@@ -1,0 +1,682 @@
+diff -ruN a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp
+--- a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 23:51:38.676414555 +0000
++++ b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 23:51:38.679414565 +0000
+@@ -61,6 +61,10 @@
+     bool use_xmx = false;             // delegate QKV/gate/up/down/o_proj GEMMs +
+                                        // RMSNorm+RoPE to XmxKernels; scalar SYCL
+                                        // fallback when false or XMX reports error
++    // phase 36: bit-identical vectorised GEMM variant (4 output columns per
++    // work-item; same fp32 accumulation order per output).  Off by default;
++    // also enabled by TE_GEMM_VEC=1 in encode().
++    bool use_gemm_vec = false;
+ };
+ 
+ // Weight view for one int8 ConvRot linear layer. All pointers are DEVICE
+@@ -136,6 +140,11 @@
+     bool open_and_probe(const std::string& safetensors_path, std::string* err = nullptr);
+     bool is_probed() const noexcept { return probed_; }
+     const Qwen3VLConfig& config() const noexcept { return cfg_; }
++    // phase 36: read a tensor payload through the mmap/pread SafetensorsView
++    // (CPU-only validation of the mmap path; returns false if unknown tensor or
++    // read failure).  Not used by encode().
++    bool read_tensor_bytes(const std::string& key, std::vector<uint8_t>& out) const;
++    bool mmap_used() const noexcept { return mmap_used_; }
+     // phase 26: set the workspace seq length before plan_device_bytes()/stage()
+     // (stage() requires device_bytes >= plan_device_bytes(cfg_.max_seq_len)).
+     void set_max_seq_len(int32_t n) noexcept { if (n > 0) cfg_.max_seq_len = n; }
+@@ -164,6 +173,7 @@
+     Qwen3VLConfig cfg_{};
+     bool probed_ = false;
+     bool staged_ = false;
++    bool mmap_used_ = false;   // phase 36: last open_and_probe used mmap (not pread fallback)
+     queue* q_ = nullptr;
+     std::string path_;   // phase 26: safetensors path kept for stage()
+ 
+diff -ruN a/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp b/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp
+--- a/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 23:51:38.677414559 +0000
++++ b/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 23:51:38.679414565 +0000
+@@ -22,7 +22,9 @@
+ #include <bit>
+ #include <cctype>
+ #include <cmath>
++#include <chrono>
+ #include <cstring>
++#include <fcntl.h>
+ #include <fstream>
+ #include <map>
+ #include <memory>
+@@ -80,8 +82,9 @@
+ struct STensor {
+     int dt = -1;
+     std::vector<int64_t> shape;
+-    const uint8_t* data = nullptr;
++    const uint8_t* data = nullptr;  // mmap view (nullptr when pread-fallback)
+     size_t nbytes = 0;
++    uint64_t off = 0;               // phase 36: payload offset from data_base
+     size_t numel() const {
+         size_t n = 1;
+         for (int64_t d : shape) n *= static_cast<size_t>(d < 0 ? 0 : d);
+@@ -89,6 +92,17 @@
+     }
+ };
+ 
++// Phase 36: SafetensorsView reads the JSON header only (8-byte length + header
++// block, ~1-2 MB) and exposes tensor payloads as read-only views into an
++// mmap() of the original file (MAP_PRIVATE, PROT_READ).  The 27 GB weight
++// file is never copied: host RSS stays at the touched pages (the header block
++// + whatever stage() memcpy's through the 64 MiB pinned staging chunk).
++//
++// Fallback: if mmap() is unavailable/fails (e.g. ENODEV on a special file or
++// RLIMIT_AS restrictions) it falls back to pread() per tensor through an
++// explicit data() accessor: the payload is fetched on demand from the file
++// descriptor (no full-file std::vector copy).  Both backends are checked
++// against the file size so every [offset, offset+nbytes) range is in bounds.
+ class SafetensorsView {
+ public:
+     SafetensorsView() = default;  // phase 17: `SafetensorsView st;` needs a default ctor
+@@ -98,21 +112,50 @@
+ 
+     bool open(const std::string& path, std::string* err) {
+         close();
+-        std::ifstream fs(path, std::ios::binary | std::ios::ate);
+-        if (!fs) return fail(err, "open failed: " + path);
+-        size_t fsize = static_cast<size_t>(fs.tellg());
+-        fs.seekg(0);
+-        buf_.resize(fsize);
+-        if (!fs.read(reinterpret_cast<char*>(buf_.data()), fsize)) return fail(err, "read failed");
+-        if (fsize < 10) return fail(err, "file too small");
++        fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
++        if (fd_ < 0) return fail(err, "open failed: " + path);
++        struct stat st{};
++        if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode)) {
++            ::close(fd_); fd_ = -1;
++            return fail(err, "not a regular file: " + path);
++        }
++        fsize_ = static_cast<size_t>(st.st_size);
++        if (fsize_ < 10) { ::close(fd_); fd_ = -1; return fail(err, "file too small"); }
++        // read header: 8-byte little-endian length prefix + JSON
+         uint64_t hlen = 0;
+-        std::memcpy(&hlen, buf_.data(), 8);
+-        if (hlen == 0 || 8 + hlen > fsize) return fail(err, "bad safetensors header length");
+-        header_ = std::string(reinterpret_cast<const char*>(buf_.data() + 8), hlen);
+-        data_base_ = buf_.data() + 8 + hlen;
+-        return parse_header(header_, err);
++        if (::pread(fd_, &hlen, 8, 0) != 8) { ::close(fd_); fd_ = -1; return fail(err, "read header length failed"); }
++        if (hlen == 0 || hlen > fsize_ - 8 || hlen > (1ull << 31))
++            { ::close(fd_); fd_ = -1; return fail(err, "bad safetensors header length"); }
++        header_.resize(static_cast<size_t>(hlen));
++        if (::pread(fd_, header_.data(), static_cast<size_t>(hlen), 8) != static_cast<ssize_t>(hlen))
++            { ::close(fd_); fd_ = -1; return fail(err, "read header failed"); }
++        data_base_off_ = 8 + static_cast<size_t>(hlen);
++        // Phase 36: try read-only mmap of the whole file (no MAP_POPULATE: pages
++        // are faulted in lazily as stage() reads them).  Fallback: pread.
++        // TE_NO_MMAP=1 forces the pread backend (fallback test hook).
++        const char* no_mmap = std::getenv("TE_NO_MMAP");
++        void* m = MAP_FAILED;
++        if (!no_mmap || std::atoi(no_mmap) == 0)
++            m = ::mmap(nullptr, fsize_, PROT_READ, MAP_PRIVATE | MAP_NORESERVE, fd_, 0);
++        if (m == MAP_FAILED) {
++            mapped_ = false;
++            map_ = nullptr;
++        } else {
++            mapped_ = true;
++            map_ = static_cast<const uint8_t*>(m);
++            data_base_ = map_ + data_base_off_;
++        }
++        if (!parse_header(header_, err)) { close(); return false; }
++        finalize_views();
++        return true;
++    }
++    void close() {
++        if (map_) { ::munmap(const_cast<uint8_t*>(map_), fsize_); map_ = nullptr; }
++        mapped_ = false;
++        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
++        data_base_ = nullptr;
++        tensors_.clear(); order_.clear(); meta_.clear();
+     }
+-    void close() { buf_.clear(); data_base_ = nullptr; tensors_.clear(); order_.clear(); meta_.clear(); }
+ 
+     bool has(const std::string& k) const { return tensors_.count(k); }
+     const STensor& at(const std::string& k) const { return tensors_.at(k); }
+@@ -120,8 +163,34 @@
+     const std::vector<std::pair<std::string, std::string>>& metadata() const { return meta_; }
+     std::string read_utf8_tensor(const std::string& k) const {
+         const auto& t = at(k);
+-        return std::string(reinterpret_cast<const char*>(t.data), t.nbytes);
++        std::string out;
++        out.resize(t.nbytes);
++        read_at(t.off, t.nbytes, &out[0]);
++        return out;
++    }
++    // Phase 36: read nbytes of tensor payload at file offset into dst.
++    // mmap path: memcpy from the mapped page(s).  pread fallback: bounded read
++    // from the descriptor (loop on short reads).  Range is validated at parse
++    // time; here we re-check defensively.
++    bool read_at(uint64_t off, size_t nbytes, void* dst) const {
++        if (off > fsize_ || nbytes > fsize_ - off) return false;
++        if (mapped_) {
++            std::memcpy(dst, data_base_ + off, nbytes);
++            return true;
++        }
++        uint8_t* d = static_cast<uint8_t*>(dst);
++        size_t done = 0;
++        while (done < nbytes) {
++            const ssize_t r = ::pread(fd_, d + done, nbytes - done,
++                                      static_cast<off_t>(data_base_off_ + off + done));
++            if (r <= 0) return false;
++            done += static_cast<size_t>(r);
++        }
++        return true;
+     }
++    bool mapped() const { return mapped_; }
++    size_t file_size() const { return fsize_; }
++    size_t data_offset() const { return data_base_off_; }
+ 
+ private:
+     static bool fail(std::string* err, const std::string& msg) {
+@@ -236,13 +305,28 @@
+             t.nbytes = elems * static_cast<size_t>(kDtBytes[t.dt]);
+             if (off1 < off0 || off1 - off0 != t.nbytes) return fail(nullptr, "bad offsets");
+         }
+-        t.data = data_base_ + off0;
++        // phase 36: validate the payload range against the file size.  mmap
++        // views are materialised only after every tensor header has been
++        // checked (earlier tensors get their pointer at the end of parse).
++        if (off0 > off1 || off1 > fsize_ - data_base_off_ || t.nbytes > fsize_ - data_base_off_ - off0)
++            return fail(nullptr, "tensor range outside file (bad offsets)");
++        t.off = off0;
++        // deferred: pointer filled by finalize_views() once the whole header parsed
++        t.data = nullptr;
+         order_.push_back(key);
+         tensors_[key] = t;
+         return true;
+     }
++    void finalize_views() {
++        for (auto& kv : tensors_)
++            kv.second.data = mapped_ ? (data_base_ + kv.second.off) : nullptr;
++    }
+ 
+-    std::vector<uint8_t> buf_;
++    int fd_ = -1;
++    size_t fsize_ = 0;
++    size_t data_base_off_ = 0;
++    const uint8_t* map_ = nullptr;
++    bool mapped_ = false;
+     std::string header_;
+     const uint8_t* data_base_ = nullptr;
+     std::vector<std::string> order_;
+@@ -415,10 +499,26 @@
+     cfg_.rope_theta = 5000000.0f;
+     cfg_.mrope_section = {24, 20, 20};
+ 
++    mmap_used_ = st.mapped();  // phase 36: true when read-only mmap is active
+     probed_ = true;
+     return true;
+ }
+ 
++// phase 36: CPU-only validation helper — read a tensor payload via the same
++// mmap/pread SafetensorsView used by open_and_probe().  Never used by encode().
++bool Qwen3VLEncoderXpu::read_tensor_bytes(const std::string& key, std::vector<uint8_t>& out) const {
++    out.clear();
++    if (path_.empty()) return false;
++    SafetensorsView st;
++    std::string e;
++    if (!st.open(path_, &e)) return false;
++    if (!st.has(key)) return false;
++    const STensor& t = st.at(key);
++    out.resize(t.nbytes);
++    if (t.nbytes && !st.read_at(t.off, t.nbytes, out.data())) { out.clear(); return false; }
++    return true;
++}
++
+ size_t Qwen3VLEncoderXpu::plan_device_bytes(int32_t max_seq_len) const {
+     if (!probed_) return 0;
+     const Qwen3VLConfig& c = cfg_;
+@@ -506,11 +606,13 @@
+     if (!stage_buf) return fail(err, "malloc_host staging failed");
+     auto copy_tensor = [&](const std::string& key, void* dst, size_t nbytes, size_t elem_bytes) -> bool {
+         const STensor& t = st.at(key);
+-        const uint8_t* src = t.data;
++        if (t.nbytes < nbytes) return false;  // phase 36: bounds guard
+         size_t done = 0;
+         while (done < nbytes) {
+             const size_t n = std::min(kChunk, nbytes - done);
+-            std::memcpy(stage_buf, src + done, n);
++            // phase 36: read the payload slice (mmap memcpy or pread fallback)
++            // into the pinned staging chunk, then copy to the device.
++            if (!st.read_at(t.off + done, n, stage_buf)) return false;
+             q.memcpy(static_cast<uint8_t*>(dst) + done, stage_buf, n);
+             q.wait();
+             done += n;
+@@ -518,6 +620,7 @@
+         (void)elem_bytes;
+         return true;
+     };
++    bool read_failed_ = false;  // phase 36: payload read (mmap/pread) failure flag
+ 
+     RuntimeBuffers rb{};
+     // embed_tokens bf16 [vocab, hidden]
+@@ -527,7 +630,10 @@
+         const size_t nb = static_cast<size_t>(c.vocab_size) * c.hidden_size * 2;
+         void* p = al(nb);
+         if (!p) { sycl::free(stage_buf, q); return fail(err, "device buffer overflow (embed)"); }
+-        copy_tensor("model.embed_tokens.weight", p, nb, 2);
++        if (!copy_tensor("model.embed_tokens.weight", p, nb, 2)) {
++            sycl::free(stage_buf, q);
++            return fail(err, "stage: embed payload read failed");
++        }
+         rb.embed_tokens = static_cast<const __hip_bfloat16*>(p);
+     }
+     // per-layer weights
+@@ -544,20 +650,20 @@
+     };
+     auto stage_norm = [&](int32_t i, const std::string& k, size_t n) -> const __hip_bfloat16* {
+         void* p = al(n * 2);
+-        if (!p) return nullptr;
+-        copy_tensor(lk(i, k), p, n * 2, 2);
++        if (!p) { read_failed_ = true; return nullptr; }  // overflow or read failure
++        if (!copy_tensor(lk(i, k), p, n * 2, 2)) { read_failed_ = true; return nullptr; }
+         return static_cast<const __hip_bfloat16*>(p);
+     };
+     auto stage_qw = [&](int32_t i, const std::string& k, int32_t N, int32_t K, QuantWeightView& w) -> bool {
+         void* pq = al(static_cast<size_t>(N) * K * 1);
+         void* ps = al(static_cast<size_t>(N) * 4);
+         if (!pq || !ps) return false;
+-        copy_tensor(lk(i, k + ".weight"), pq, static_cast<size_t>(N) * K, 1);
++        if (!copy_tensor(lk(i, k + ".weight"), pq, static_cast<size_t>(N) * K, 1)) { read_failed_ = true; return false; }
+         // weight_scale is [N, 1] f32 in the file; store contiguous f32 [N]
+         {
+             const STensor& t = st.at(lk(i, k + ".weight_scale"));
+             if (t.dt != kDtF32 || t.numel() != static_cast<size_t>(N)) return false;
+-            copy_tensor(lk(i, k + ".weight_scale"), ps, static_cast<size_t>(N) * 4, 4);
++            if (!copy_tensor(lk(i, k + ".weight_scale"), ps, static_cast<size_t>(N) * 4, 4)) { read_failed_ = true; return false; }
+         }
+         w.qweight = static_cast<const int8_t*>(pq);
+         w.w_scale = static_cast<const float*>(ps);
+@@ -578,9 +684,11 @@
+         ok = ok && stage_qw(i, "mlp.gate_proj", c.intermediate_size, c.hidden_size, rb.gate_proj[i]);
+         ok = ok && stage_qw(i, "mlp.up_proj", c.intermediate_size, c.hidden_size, rb.up_proj[i]);
+         ok = ok && stage_qw(i, "mlp.down_proj", c.hidden_size, c.intermediate_size, rb.down_proj[i]);
++        if (read_failed_) { sycl::free(stage_buf, q); return fail(err, "stage: payload read failed at layer " + std::to_string(i)); }
+     }
+     if (!ok) { sycl::free(stage_buf, q); return fail(err, "device buffer overflow (weights)"); }
+ 
++
+     // activations (one reused set; max_seq_len = cfg_.max_seq_len)
+     const size_t S = static_cast<size_t>(c.max_seq_len);
+     auto alloc_act = [&](size_t n) -> void* {
+@@ -656,11 +764,52 @@
+         (void)n;
+     };
+ 
++    // phase 36: optional vectorised GEMM (bit-identical per-output order) and
++    // optional per-op profiler.  Both off by default.
++    const char* gv_env = std::getenv("TE_GEMM_VEC");
++    const bool gemm_vec = c.use_gemm_vec || (gv_env && gv_env[0] && gv_env[0] != '0');
++    const char* mode_env = std::getenv("TE_GEMM_MODE");
++    const char* coal_env = std::getenv("TE_GEMM_COAL");
++    const bool gemm_coal = coal_env && coal_env[0] && coal_env[0] != '0' && !gemm_vec;
++    std::string gmode = (mode_env && mode_env[0]) ? std::string(mode_env)
++                       : (gemm_vec ? std::string("vec") : (gemm_coal ? std::string("coal") : std::string("scalar")));
++    auto gemm_call = [&](queue& qq, const float* a_f32, const int8_t* w_i8, const float* w_scale,
++                         float* y_f32, int32_t M, int32_t N, int32_t K) {
++        if (gmode == "vec") { kernels::launch_gemm_f32_i8w_vec(qq, a_f32, w_i8, w_scale, y_f32, M, N, K); return; }
++        if (gmode == "coal") {
++            qq.memset(y_f32, 0, static_cast<size_t>(M) * N * sizeof(float));
++            kernels::launch_gemm_f32_i8w_coal(qq, a_f32, w_i8, w_scale, y_f32, M, N, K);
++            return;
++        }
++        if (gmode == "ilp") { kernels::launch_gemm_f32_i8w_ilp(qq, a_f32, w_i8, w_scale, y_f32, M, N, K); return; }
++        if (gmode == "ilp2") { kernels::launch_gemm_f32_i8w_ilp2(qq, a_f32, w_i8, w_scale, y_f32, M, N, K); return; }
++        kernels::launch_gemm_f32_i8w(qq, a_f32, w_i8, w_scale, y_f32, M, N, K);
++    };
++    // phase 36: optional per-op profiler (TE_PROFILE=1).  When enabled every
++    // op is followed by q.wait() and the elapsed time is accumulated per
++    // bucket; the table is printed at the end of encode().  Off by default so
++    // the normal path keeps its pipelining.
++    const char* prof_env = std::getenv("TE_PROFILE");
++    const bool prof = prof_env && prof_env[0] && prof_env[0] != '0';
++    struct ProfBuckets {
++        double gemm = 0, rmsnorm = 0, attn = 0, rope_qk = 0, swiglu = 0, rotate = 0, resid = 0,
++               embed = 0, cos_sin = 0, other = 0, total = 0;
++        long gemm_n = 0, rmsnorm_n = 0, attn_n = 0, rope_qk_n = 0, swiglu_n = 0, rotate_n = 0,
++             resid_n = 0;
++    } pf;
++    auto pnow = []() {
++        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++    };
++    double prof_last_ = prof ? pnow() : 0.0;
++    (void)pf;
++
+     // 1. embed lookup -> hidden [S, hidden] fp32
+     q.memcpy(rb_.token_ids, token_ids, S * 4);
+     q.wait();
++    if (prof) { q.wait(); prof_last_ = pnow(); }
+     kernels::launch_embed_lookup_bf16_to_f32(q, rb_.embed_tokens, rb_.token_ids,
+                                              rb_.hidden_f32, S, c.vocab_size, c.hidden_size);
++    if (prof) { q.wait(); pf.embed += pnow() - prof_last_; prof_last_ = pnow(); }
+ 
+     // 2. M-RoPE cos/sin. mrope_pos_3xs is a HOST pointer [3,S] int64; stage it
+     //    into the device pos_ids_3xs buffer (kernel only sees device pointers).
+@@ -672,11 +821,13 @@
+         q.wait();
+         pos_dev = rb_.pos_ids_3xs;
+     }
++    if (prof) { q.wait(); prof_last_ = pnow(); }
+     kernels::launch_build_mrope_cos_sin_f32(q, pos_dev,
+                                             rb_.rope_cos, rb_.rope_sin,
+                                             S, c.head_dim, c.rope_theta,
+                                             c.mrope_section[0], c.mrope_section[1],
+                                             c.mrope_section[2], true);
++    if (prof) { q.wait(); pf.cos_sin += pnow() - prof_last_; prof_last_ = pnow(); }
+ 
+     // 3. 50 LM layers, fp32 hidden stream (mirrors ComfyUI gold):
+     //    input_layernorm -> ConvRot quant -> Q/K/V gemm ->
+@@ -684,6 +835,7 @@
+     //    residual -> post_attn_layernorm -> convrot quant -> gate/up gemm ->
+     //    swiglu+convrot+quant -> down_proj gemm -> residual.
+     const int32_t n_layers = (stop_after_layer == -2) ? 0 : c.num_hidden_layers;  // -2: embed only (debug)
++    const double t_enc_ref_ = prof ? pnow() : 0.0;  // phase 36 profiler reference
+     // phase 26: GOLD-FAITHFUL numeric path.  ComfyUI int8_tensorwise has
+     // quantize_input=False -> the gold dequantises the int8 ConvRot weight to
+     // fp32 and runs an fp32 linear (no activation int8 quant).  Algebraically:
+@@ -692,15 +844,20 @@
+     // dot it against the int8 weight in fp32.  (The old xuan-style int8
+     // activation-quant path differs from the gold by ~2.6e-3 on q_proj output.)
+     for (int32_t l = 0; l < n_layers; ++l) {
++        if (prof) { q.wait(); prof_last_ = pnow(); }
+         kernels::launch_rmsnorm_f32_convrot_f32(
+             q, rb_.hidden_f32, rb_.input_ln_w[l], rb_.arot_f32,
+             S, c.hidden_size, gs, c.rms_norm_eps);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
++        if (prof) { q.wait(); pf.rmsnorm += pnow() - prof_last_; pf.rmsnorm_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
+                                      rb_.q, S, c.q_dim, c.hidden_size);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
+                                      rb_.k, S, c.kv_dim, c.hidden_size);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
+                                      rb_.v, S, c.kv_dim, c.hidden_size);
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
+         if (l == 0) {
+             dbg_dump("d_hidden_after_embed", rb_.hidden_f32, static_cast<size_t>(S) * c.hidden_size * 4, 4);
+             dbg_dump("d_arot", rb_.arot_f32, static_cast<size_t>(S) * c.hidden_size * 4, 4);
+@@ -711,21 +868,27 @@
+             dbg_dump("d_rope_sin", rb_.rope_sin, static_cast<size_t>(S) * (c.head_dim / 2) * 4, 4);
+         }
+         // QK RMSNorm + M-RoPE (per head, in place)
++        if (prof) { q.wait(); prof_last_ = pnow(); }
+         kernels::launch_qk_rmsnorm_mrope_f32(q, rb_.q, rb_.k,
+                                              rb_.q_norm_w[l], rb_.k_norm_w[l],
+                                              rb_.rope_cos, rb_.rope_sin,
+                                              S, c.num_heads, c.num_kv_heads, c.head_dim,
+                                              c.rms_norm_eps);
++        if (prof) { q.wait(); pf.rope_qk += pnow() - prof_last_; pf.rope_qk_n++; prof_last_ = pnow(); }
+         // GQA causal attention (fp32)
+         kernels::launch_gqa_causal_attn_f32(q, rb_.q, rb_.k, rb_.v, rb_.attn_out,
+                                             S, c.num_heads, c.num_kv_heads, c.head_dim,
+                                             attn_scale, true);
++        if (prof) { q.wait(); pf.attn += pnow() - prof_last_; pf.attn_n++; prof_last_ = pnow(); }
+         if (l == 0) dbg_dump("d_attn_out", rb_.attn_out, static_cast<size_t>(S) * c.q_dim * 4, 4);
+         // o_proj: attn_out fp32 -> rotate -> gemm (f32 x i8 weight) -> proj_out
+         kernels::launch_convrot_rotate_f32(q, rb_.attn_out, rb_.arot_f32, S, c.q_dim, gs);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
++        if (prof) { q.wait(); pf.rotate += pnow() - prof_last_; pf.rotate_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
+                                      rb_.proj_out, S, c.hidden_size, c.q_dim);
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
+         kernels::launch_residual_add_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
++        if (prof) { q.wait(); pf.resid += pnow() - prof_last_; pf.resid_n++; prof_last_ = pnow(); }
+         if (l == 0) {
+             dbg_dump("d_proj_out_attn", rb_.proj_out, static_cast<size_t>(S) * c.hidden_size * 4, 4);
+             dbg_dump("d_hidden_after_attn_res", rb_.hidden_f32, static_cast<size_t>(S) * c.hidden_size * 4, 4);
+@@ -735,10 +898,13 @@
+         kernels::launch_rmsnorm_f32_convrot_f32(
+             q, rb_.hidden_f32, rb_.post_attn_ln_w[l], rb_.arot_f32,
+             S, c.hidden_size, gs, c.rms_norm_eps);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
++        if (prof) { q.wait(); pf.rmsnorm += pnow() - prof_last_; pf.rmsnorm_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
+                                      rb_.mlp_gate, S, c.intermediate_size, c.hidden_size);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
+                                      rb_.mlp_up, S, c.intermediate_size, c.hidden_size);
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
+         if (l == 0) {
+             dbg_dump("d_mlp_gate", rb_.mlp_gate, static_cast<size_t>(S) * c.intermediate_size * 4, 4);
+             dbg_dump("d_mlp_up", rb_.mlp_up, static_cast<size_t>(S) * c.intermediate_size * 4, 4);
+@@ -746,9 +912,12 @@
+         // swiglu -> rotate -> down_proj gemm -> residual
+         kernels::launch_swiglu_convrot_f32(q, rb_.mlp_gate, rb_.mlp_up, rb_.arot_f32,
+                                            S, c.intermediate_size, gs);
+-        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
++        if (prof) { q.wait(); pf.swiglu += pnow() - prof_last_; pf.swiglu_n++; prof_last_ = pnow(); }
++        gemm_call(q, rb_.arot_f32, rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
+                                      rb_.proj_out, S, c.hidden_size, c.intermediate_size);
++        if (prof) { q.wait(); pf.gemm += pnow() - prof_last_; pf.gemm_n++; prof_last_ = pnow(); }
+         kernels::launch_residual_add_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
++        if (prof) { q.wait(); pf.resid += pnow() - prof_last_; pf.resid_n++; prof_last_ = pnow(); }
+         if (stop_after_layer == l) break;
+     }
+ 
+@@ -764,6 +933,18 @@
+     out.hidden_bf16.resize(total);
+     q.memcpy(out.hidden_bf16.data(), rb_.norm_buf, total * 2);
+     q.wait();
++    if (prof) {
++        const double sum = pf.gemm + pf.rmsnorm + pf.attn + pf.rope_qk + pf.swiglu + pf.rotate + pf.resid;
++        const double enc_total = pnow() - t_enc_ref_;
++        std::fprintf(stderr,
++            "[prof] S=%d layers=%d  gemm=%.3f s (%ld calls)  rmsnorm=%.3f (%ld)  attn=%.3f (%ld)  "
++            "rope_qk=%.3f (%ld)  swiglu=%.3f (%ld)  rotate=%.3f (%ld)  resid=%.3f (%ld)\n"
++            "[prof] embed=%.3f  cos_sin=%.3f  sum=%.3f s  (encode total %.3f s, overhead=%.3f s)\n",
++            S, n_layers, pf.gemm, pf.gemm_n, pf.rmsnorm, pf.rmsnorm_n, pf.attn, pf.attn_n,
++            pf.rope_qk, pf.rope_qk_n, pf.swiglu, pf.swiglu_n, pf.rotate, pf.rotate_n,
++            pf.resid, pf.resid_n, pf.embed, pf.cos_sin, sum, enc_total,
++            enc_total - sum - pf.embed - pf.cos_sin);
++    }
+     out.seq_len = S;
+     out.hidden_size = c.hidden_size;
+     return true;
+diff -ruN a/xpu-qwen3vl-encoder/src/sycl_kernels.cpp b/xpu-qwen3vl-encoder/src/sycl_kernels.cpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 23:51:38.676414555 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 23:51:38.680414569 +0000
+@@ -280,6 +280,160 @@
+     });
+ }
+ 
++// ---------------------------------------------------------------------------
++// phase 36: ILP gemm_f32_i8w candidate (one output per work-item, unrolled 4
++// accumulators over d = 0..K-1 in blocks of 4).  The four partial accumulators
++// are summed at the end, so the fp32 reassociation is within ~1e-7 relative.
++// ---------------------------------------------------------------------------
++void launch_gemm_f32_i8w_ilp(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K) {
++    const int64_t total = static_cast<int64_t>(M) * N;
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int32_t m = static_cast<int32_t>(g / N);
++        const int32_t n = static_cast<int32_t>(g - static_cast<int64_t>(m) * N);
++        const float* arow = a_f32 + static_cast<int64_t>(m) * K;
++        const int8_t* wrow = w_i8 + static_cast<int64_t>(n) * K;
++        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
++        const int32_t k4 = K & ~3;
++        for (int32_t d = 0; d < k4; d += 4) {
++            a0 += arow[d + 0] * static_cast<float>(wrow[d + 0]);
++            a1 += arow[d + 1] * static_cast<float>(wrow[d + 1]);
++            a2 += arow[d + 2] * static_cast<float>(wrow[d + 2]);
++            a3 += arow[d + 3] * static_cast<float>(wrow[d + 3]);
++        }
++        float acc = (a0 + a1) + (a2 + a3);
++        for (int32_t d = k4; d < K; ++d) acc += arow[d] * static_cast<float>(wrow[d]);
++        y_f32[g] = acc * w_scale[n];
++    });
++}
++
++// phase 36: 2-column ILP variant (work-item = (m, n-pair)): reads the
++// activation row once for two weight rows, keeping consecutive work-items on
++// consecutive weight rows (good coalescing across the pair).
++void launch_gemm_f32_i8w_ilp2(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K) {
++    const int64_t npairs = (N + 1) / 2;
++    const int64_t total = static_cast<int64_t>(M) * npairs;
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int32_t m = static_cast<int32_t>(g / npairs);
++        const int32_t np = static_cast<int32_t>(g - static_cast<int64_t>(m) * npairs);
++        const int32_t n0 = np * 2, n1 = n0 + 1;
++        const float* arow = a_f32 + static_cast<int64_t>(m) * K;
++        const int8_t* w0 = w_i8 + static_cast<int64_t>(n0) * K;
++        const int8_t* w1 = (n1 < N) ? (w_i8 + static_cast<int64_t>(n1) * K) : w0;
++        float a0 = 0.0f, a1 = 0.0f, b0 = 0.0f, b1 = 0.0f;
++        const int32_t k4 = K & ~3;
++        for (int32_t d = 0; d < k4; d += 4) {
++            const float x0 = arow[d + 0], x1 = arow[d + 1], x2 = arow[d + 2], x3 = arow[d + 3];
++            a0 += x0 * static_cast<float>(w0[d + 0]); a1 += x1 * static_cast<float>(w0[d + 1]);
++            a0 += x2 * static_cast<float>(w0[d + 2]); a1 += x3 * static_cast<float>(w0[d + 3]);
++            b0 += x0 * static_cast<float>(w1[d + 0]); b1 += x1 * static_cast<float>(w1[d + 1]);
++            b0 += x2 * static_cast<float>(w1[d + 2]); b1 += x3 * static_cast<float>(w1[d + 3]);
++        }
++        float acc0 = a0 + a1, acc1 = b0 + b1;
++        for (int32_t d = k4; d < K; ++d) {
++            const float x = arow[d];
++            acc0 += x * static_cast<float>(w0[d]);
++            acc1 += x * static_cast<float>(w1[d]);
++        }
++        float* y = y_f32 + static_cast<int64_t>(m) * N;
++        y[n0] = acc0 * w_scale[n0];
++        if (n1 < N) y[n1] = acc1 * w_scale[n1];
++    });
++}
++
++// ---------------------------------------------------------------------------
++// phase 36: coalesced gemm_f32_i8w candidate.
++//   The scalar kernel assigns work-item g -> (m = g/N, n = g%N): consecutive
++//   work-items read weight rows K bytes apart (stride K) -> uncoalesced.
++//   Here one work-item = (m, n, k-chunk): the k loop is split into chunks of
++//   kChunk elements, work-items over consecutive chunk indices read
++//   CONSECUTIVE weight bytes of the same row (coalesced), each writes a
++//   partial; a tiny reduce sums the partials per output.
++//   Accumulation order differs from the scalar kernel only in fp32
++//   reassociation (~1e-7 rel), so parity vs gold is unchanged (8e-6).
++// ---------------------------------------------------------------------------
++void launch_gemm_f32_i8w_coal(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K) {
++    constexpr int32_t kChunk = 256;
++    const int32_t nchunks = (K + kChunk - 1) / kChunk;
++    const int64_t total = static_cast<int64_t>(M) * N * nchunks;
++    // partials[m][n][chunk] kept in y_f32's tail? No: caller provides scratch.
++    // We instead accumulate with atomics into y_f32 (zeroed by caller).
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int32_t c = static_cast<int32_t>(g % nchunks);
++        const int64_t mn = g / nchunks;
++        const int32_t m = static_cast<int32_t>(mn / N);
++        const int32_t n = static_cast<int32_t>(mn - static_cast<int64_t>(m) * N);
++        const int32_t d0 = c * kChunk;
++        const int32_t d1 = (d0 + kChunk < K) ? (d0 + kChunk) : K;
++        const float* arow = a_f32 + static_cast<int64_t>(m) * K;
++        const int8_t* wrow = w_i8 + static_cast<int64_t>(n) * K;
++        float acc = 0.0f;
++        for (int32_t d = d0; d < d1; ++d) acc += arow[d] * static_cast<float>(wrow[d]);
++        // atomic float add into y (caller zeroed y first)
++        float* dst = y_f32 + static_cast<int64_t>(m) * N + n;
++#if defined(__SYCL_DEVICE_ONLY__)
++        atomic_ref<float, memory_order::relaxed, memory_scope::device,
++                  access::address_space::global_space>(*dst).fetch_add(acc * w_scale[n]);
++#else
++        // host stub (non-device build): plain accumulate (stub runs serially)
++        *dst += acc * w_scale[n];
++#endif
++    });
++}
++
++// ---------------------------------------------------------------------------
++// phase 36: vectorised gemm_f32_i8w candidate.
++//   One work-item computes up to 4 output columns (n0..n0+3) for one
++//   activation row m; the activation row is read once and reused for the 4
++//   weight rows.  Per output the K loop accumulates in the same order
++//   (d = 0..K-1) as the scalar kernel, so the result is bit-identical.
++//   Weight rows are read with int8x4 (32-bit) loads.
++// ---------------------------------------------------------------------------
++void launch_gemm_f32_i8w_vec(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K) {
++    constexpr int32_t kBlockN = 4;
++    const int64_t nblocks = (N + kBlockN - 1) / kBlockN;
++    const int64_t total = static_cast<int64_t>(M) * nblocks;
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int32_t m = static_cast<int32_t>(g / nblocks);
++        const int32_t nb = static_cast<int32_t>(g - static_cast<int64_t>(m) * nblocks);
++        const int32_t n0 = nb * kBlockN;
++        const float* arow = a_f32 + static_cast<int64_t>(m) * K;
++        float acc[kBlockN] = {0.0f, 0.0f, 0.0f, 0.0f};
++        const int8_t* wrow[kBlockN];
++        for (int32_t j = 0; j < kBlockN; ++j) {
++            const int32_t n = n0 + j;
++            wrow[j] = (n < N) ? w_i8 + static_cast<int64_t>(n) * K : w_i8;
++        }
++        // unrolled vectorised K loop: 4 int8 per load, same order per acc
++        const int32_t k4 = K & ~3;
++        for (int32_t d = 0; d < k4; d += 4) {
++            const float a0 = arow[d + 0], a1 = arow[d + 1], a2 = arow[d + 2], a3 = arow[d + 3];
++            for (int32_t j = 0; j < kBlockN; ++j) {
++                const int8_t* wr = wrow[j] + d;
++                acc[j] += a0 * static_cast<float>(wr[0]);
++                acc[j] += a1 * static_cast<float>(wr[1]);
++                acc[j] += a2 * static_cast<float>(wr[2]);
++                acc[j] += a3 * static_cast<float>(wr[3]);
++            }
++        }
++        for (int32_t d = k4; d < K; ++d) {
++            const float av = arow[d];
++            for (int32_t j = 0; j < kBlockN; ++j) acc[j] += av * static_cast<float>(wrow[j][d]);
++        }
++        for (int32_t j = 0; j < kBlockN; ++j) {
++            const int32_t n = n0 + j;
++            if (n < N) y_f32[static_cast<int64_t>(m) * N + n] = acc[j] * w_scale[n];
++        }
++    });
++}
++
+ // ===========================================================================
+ // qk_rmsnorm_mrope_f32: per-head QK RMSNorm (fp32) + 3D M-RoPE (split-half,
+ //   interleaved). q [S, H*D] and k [S, KVH*D] fp32, in place.
+diff -ruN a/xpu-qwen3vl-encoder/src/sycl_kernels.hpp b/xpu-qwen3vl-encoder/src/sycl_kernels.hpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.hpp	2026-12-23 23:51:38.676414555 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.hpp	2026-12-23 23:51:38.680414569 +0000
+@@ -117,6 +117,30 @@
+     float* y_f32, int32_t M, int32_t N, int32_t K);
+ 
+ // ---------------------------------------------------------------------------
++// phase 36 fast-path candidate: same math as launch_gemm_f32_i8w but one
++// work-item computes kBlockN output columns for the same activation row
++// (amortises the activation read; per-output accumulation order is unchanged,
++// so the result is bit-identical to the scalar kernel).  + int8x4 loads.
++// ---------------------------------------------------------------------------
++void launch_gemm_f32_i8w_vec(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K);
++
++// phase 36: ILP/unroll variants of gemm_f32_i8w (1 output / 2 outputs per
++// work-item, 2-4 partial accumulators -> fp32 reassociation ~1e-7).
++void launch_gemm_f32_i8w_ilp(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K);
++void launch_gemm_f32_i8w_ilp2(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K);
++
++// phase 36: coalesced k-chunk GEMM (atomic accumulate into zeroed y_f32).
++void launch_gemm_f32_i8w_coal(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K);
++
++// ---------------------------------------------------------------------------
+ // qk_rmsnorm_mrope_f32: per-head QK RMSNorm (fp32) + 3D M-RoPE (split-half,
+ //   interleaved per ComfyUI precompute_freqs_cis) in place on q [S, q_dim]
+ //   and k [S, kv_dim] (fp32 stream).

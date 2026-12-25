@@ -1,0 +1,56 @@
+--- a/xpu/phase68/scripts/p68_run_minharness.sh
++++ b/xpu/phase68/scripts/p68b_run_minharness.sh
+@@ -1,8 +1,8 @@
+ #!/usr/bin/env bash
+ # Phase-67: THE single safe formal (monitor + gate + timeout) B70 test —
+-# native fused KV (+MLP) harness on /tmp/xuan-xpu-p68.
++# native fused KV (+MLP) harness on /tmp/xuan-xpu-p68b.
+ #
+-#   usage: bash ./p68_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
++#   usage: bash ./p68b_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
+ #
+ # Fixes vs p64_run_minharness.sh: --S AND --Sp are now both forwarded to the
+ # native harness (the p64 script forwarded --S but never --Sp -> the harness
+@@ -26,15 +26,18 @@
+ export P66_PROFILE=${P66_PROFILE:-1}
+ export P66_PROFILE_VERBOSE=${P66_PROFILE_VERBOSE:-1}
+ export P66_PROFILE_MAIN=${P66_PROFILE_MAIN:-1}
+-R=/tmp/xuan-xpu-p68
+-TAG="${1:-minharness_mlp_R64_p68_profile}"
++# PHASE68 static optimizations: default OFF (p67 parity path). P68_OPT_TILE=1 flips the compact
++# prologue / in-place epilogue (compile-only validated in Phase 68; NOT run on GPU).
++export P68_OPT_TILE=${P68_OPT_TILE:-0}
++R=/tmp/xuan-xpu-p68b
++TAG="${1:-minharness_mlp_R64_p68b_profile}"
+ TO="${2:-180}"
+ RROWS="${3:-64}"
+ MLP_BLOCKS="${4:-0}"
+ SEQ="${5:-128}"
+ SP="${6:-128}"
+ ROW_OFF="${7:-0}"
+-BIN_NATIVE="$R/bin/xpu_p68_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p68b_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -53,7 +56,7 @@
+     echo "-- uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Util|Compute Engines Util" | head -8
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover p68 procs=$(pgrep -c -f "xpu_p68_minharness" || true)"
++    echo "-- leftover p68 procs=$(pgrep -c -f "xpu_p68b_minharness" || true)"
+   }
+ }
+ # --- baseline gate: must be a clean boot (resets=0 / Oops=0 / OOM=0 / zombies=0) ---
+@@ -80,9 +83,9 @@
+   echo "module md5=$(md5sum $R/src/dit_perf_opt.cpp)"
+   echo "hpp md5=$(md5sum $R/include/xpu_dit_perf_opt/dit_perf_opt.hpp)"
+   echo "ASAN_OPTIONS=${ASAN_OPTIONS:-<unset>}"
+-  echo "P66_PROFILE=${P66_PROFILE:-<unset>} P66_PROFILE_VERBOSE=${P66_PROFILE_VERBOSE:-<unset>} P66_PROFILE_MAIN=${P66_PROFILE_MAIN:-<unset>} P66_SCALAR_GEMM=${P66_SCALAR_GEMM:-<unset>} P67_F32_FC1_OUT=${P67_F32_FC1_OUT:-<unset>}"
++  echo "P66_PROFILE=${P66_PROFILE:-<unset>} P66_PROFILE_VERBOSE=${P66_PROFILE_VERBOSE:-<unset>} P66_PROFILE_MAIN=${P66_PROFILE_MAIN:-<unset>} P68_OPT_TILE=${P68_OPT_TILE:-<unset>} P66_SCALAR_GEMM=${P66_SCALAR_GEMM:-<unset>} P67_F32_FC1_OUT=${P67_F32_FC1_OUT:-<unset>}"
+   echo "argv: --mlp --R ${RROWS} --mlp-blocks ${MLP_BLOCKS} --S ${SEQ} --Sp ${SP} --row-offset ${ROW_OFF} --dump-rows"
+-  echo "ph68: profiling only (P66_PROFILE[_VERBOSE|_MAIN]=1) ; fc1 f32 output + ref V index unchanged vs p67 (validated p67)"
++  echo "ph68b: same as p68 profiling + P68_OPT_TILE switch (default 0 = p67 path) ; NOT GPU-validated"
+   "$(command -v g++)" --version | head -1
+   set +u; source /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
+   icpx --version 2>/dev/null | head -2

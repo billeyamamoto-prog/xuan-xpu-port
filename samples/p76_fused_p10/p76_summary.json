@@ -1,0 +1,110 @@
+{
+ "phase": 76,
+ "task": "item 262: fused KV/MLP into p10 (default off) + short gated A/B",
+ "tree": "/tmp/xuan-xpu-p76 (cp -a of p75; p75/p74 untouched)",
+ "build": {
+  "script": "p76_build_p10.sh",
+  "rc": 0,
+  "errors": 0,
+  "warnings": 4,
+  "lib_md5": "dfe4d06527d7c4dd7c7fe2945756b742",
+  "lib_bytes": 2071312,
+  "p75_lib_md5": "150c75a4328a8e4c0dbdde18f93ca816",
+  "src_md5": {
+   "p10_long_dit.cpp": "34ba5c93320f36aca67273326d1479c4",
+   "dit_perf_opt.cpp": "ee7b38f19b270a723b9b7418ec062bf2",
+   "dit_perf_opt.hpp": "e50d9d3d9b5d97cb3b5848506920c46f",
+   "p11_attn_micro.cpp": "f75886aa53f09892fa452e851b2110f0",
+   "p11_attn_micro.hpp": "a3bd3f3cb787360d262cdd0ae1c5abc1",
+   "xpu_i8_gemm.cpp": "6bbea47fa37c8d86cf7b27d06ea023ab"
+  },
+  "p73_module_md5": {
+   "dit_perf_opt.cpp": "fe32db169cfb27d5542a76a73d1e52f1",
+   "dit_perf_opt.hpp": "3677dad657e1721e0115bb63016473aa"
+  }
+ },
+ "smoke": {
+  "default_off": {
+   "rc": 0,
+   "bit_identical_vs_p75_anchor": true
+  },
+  "fused_on": {
+   "rc": 0,
+   "parity_gate": "FAIL",
+   "kv": {
+    "k_relL2": 1.396299,
+    "k_maxabs": 10.71875,
+    "v_relL2": 1.307753,
+    "v_maxabs": 2.144531,
+    "n": 917504,
+    "nonfinite": 0
+   },
+   "mlp": {
+    "delta_relL2": 1.562035,
+    "delta_maxabs": 853.0,
+    "n": 688128,
+    "nonfinite": 0
+   },
+   "fail_closed_output_bit_identical_to_default_off": true
+  },
+  "root_cause": "ConvRot Hadamard ordering: dense p10 validated ESIMD prologue radix-4 Kronecker H4^d vs p73 fused module radix-2 in-place butterfly (CPU relL2 1.74, cos 0.049; not permutation-equivalent)"
+ },
+ "gated_runs": [
+  {
+   "tag": "p76_off_step1",
+   "env": {
+    "P11_ATTN_MICRO": 0,
+    "chunk": 8192,
+    "steps": 1,
+    "sampler": "res_multistep",
+    "seed": 4242
+   },
+   "rc": 0,
+   "wall_s": 37.023,
+   "gate": "PASS",
+   "forward_ms": 26083.6765,
+   "attn_ms": 16723.155,
+   "kv_ms": 3607.207,
+   "mlp_ms": 3432.509,
+   "final_ms": 81.292,
+   "embed_ms": 180.627,
+   "upload_ms": 91.339,
+   "p10_mem_mib": [
+    18470.8,
+    2808.2,
+    21279.1
+   ],
+   "latents_sha256": "be08db94942040137fb86aeeb01bd6d8e5de4058434f4b65b0dd85376d3d4a6f",
+   "latents_bit_identical_to_p74_old_step1": true,
+   "vram_peak_mib": 23795,
+   "host_avail_min_mib": 27445,
+   "power_peak_w": 392,
+   "temp_core_peak_c": 63,
+   "temp_mem_peak_c": 64,
+   "resets": "0->0",
+   "oops": "0->0",
+   "oom": "0->0",
+   "zombies": "0->0",
+   "healthy": "3->3"
+  }
+ ],
+ "gated_runs_count": 1,
+ "fused_on_full_cell_run": "not done (parity gate FAIL; stopped per safety rules, no retry)",
+ "health_after": {
+  "resets": 0,
+  "oops": 0,
+  "oom": 0,
+  "zombies": 0,
+  "healthy": 3,
+  "gpu_idle_mib": 228,
+  "host_avail_mib": 29090,
+  "uptime": "7:44"
+ },
+ "next": [
+  "fix fused module ConvRot to radix-4 H4^d (or fuse only GEMM/RoPE/epilogue on dense ESIMD prologue output)",
+  "then fused-on 1-step/8-step full-cell A/B (Phase 77)",
+  "R=8192 end-to-end",
+  "closed sidecar residual",
+  "p50c/d/e, av-vd/vae, B18/B19, phase51 patch"
+ ]
+}

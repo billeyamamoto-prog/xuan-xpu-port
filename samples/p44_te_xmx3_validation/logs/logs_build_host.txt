@@ -1,0 +1,202 @@
+[  4%] Built target xpu_video_vae_encode
+[  4%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/tests/test_kernels_oracle.cpp.o
+[  5%] Built target xpu_vmm_staging_allocator_host
+[  6%] Built target test_xmx_tiling
+[  8%] Built target xpu_av_vd
+[  8%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/sycl_kernels.cpp.o
+[  8%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/qwen3vl_encoder_xpu.cpp.o
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/qwen3vl_encoder_xpu.cpp.o
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/xmx_fastpath.cpp.o
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/tests/test_xmx_emulation.cpp.o
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp: In function ‘void {anonymous}::test_gemm_family()’:
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                         ~       
+      |                         |
+      |                         long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:67: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                  ~^
+      |                                                                   |
+      |                                                                   int
+      |                                                                  %ld
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                            ~    
+      |                            |
+      |                            long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:72: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                       ~^
+      |                                                                        |
+      |                                                                        int
+      |                                                                       %ld
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 5 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                               ~ 
+      |                               |
+      |                               long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:77: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                            ~^
+      |                                                                             |
+      |                                                                             int
+      |                                                                            %ld
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~  ~
+      |                                                                       |
+      |                                                                       long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:56: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                       ~^
+      |                                                        |
+      |                                                        int
+      |                                                       %ld
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     ~
+      |                                                                          |
+      |                                                                          long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:61: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                            ~^
+      |                                                             |
+      |                                                             int
+      |                                                            %ld
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~        ~
+      |                                                                             |
+      |                                                                             long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:66: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                                 ~^
+      |                                                                  |
+      |                                                                  int
+      |                                                                 %ld
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:101:30: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                             ~^
+      |                              |
+      |                              int
+      |                             %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                     ~         
+      |                     |
+      |                     long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:101:33: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                                ~^
+      |                                 |
+      |                                 int
+      |                                %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                        ~         
+      |                        |
+      |                        long int
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:101:36: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                                   ~^
+      |                                    |
+      |                                    int
+      |                                   %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                           ~         
+      |                           |
+      |                           long int
+[ 10%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/sycl_kernels.cpp.o
+[ 10%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/sycl_kernels.cpp.o
+[ 11%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/sycl_kernels.cpp.o
+[ 12%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 13%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/xmx_fastpath.cpp.o
+[ 14%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 14%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/xmx_fastpath.cpp.o
+[ 15%] Built target test_xmx_p41_repro
+[ 15%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_gemm_test.dir/tests/host_gemm_modes_test.cpp.o
+[ 16%] Linking CXX executable test_kernels_oracle
+[ 16%] Built target test_kernels_oracle
+[ 16%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 17%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/sycl_kernels.cpp.o
+[ 18%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_gemm_test.dir/src/sycl_kernels.cpp.o
+[ 18%] Linking CXX executable test_end_to_end
+[ 19%] Built target test_end_to_end
+[ 21%] Built target xpu_addguide_multiref_host
+[ 25%] Built target xpu_bf16_attn_host
+[ 30%] Built target xpu_longctx
+[ 35%] Built target xpu_fusion
+[ 38%] Built target xpu_pipeline
+[ 41%] Built target xpu_missing_modules_host
+[ 41%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/xmx_fastpath.cpp.o
+[ 41%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/xmx_fastpath.cpp.o
+[ 42%] Linking CXX static library libxpu_qwen3vl_encoder_host.a
+[ 44%] Built target xpu_qwen3vl_encoder_host
+[ 46%] Built target xpu_lora_upscale
+[ 47%] Built target xpu_conditioning_host
+[ 48%] Built target xpu_preprocess_host
+[ 50%] Built target xpu_elementwise_host
+[ 53%] Built target xpu_audio_vae_encode_host
+[ 55%] Built target xpu_cross_attn_grounding_host
+[ 58%] Built target xpu_xmx_kernels_host
+[ 60%] Built target xpu_conditioning_elementwise_sycl_kernels_host
+[ 62%] Built target xpu_lora_upscale_sycl_kernels_host
+[ 64%] Built target xpu_addguide_reinject_sycl_kernels_host
+[ 65%] Built target xpu_controlnet_host
+[ 66%] Built target xpu_sparse_attn_host
+[ 67%] Built target xpu_vae_perf_opt_host
+[ 68%] Built target test_vmm_staging_allocator
+[ 69%] Built target xpu_te_vae_stage_runtime_host
+[ 70%] Built target tokenize
+[ 71%] Built target sample_schedule
+[ 73%] Built target muxer
+[ 73%] Linking CXX executable xpu_qwen3vl_encoder_host_gemm_test
+[ 74%] Built target convert_weights
+[ 75%] Built target xpu_preprocess_test
+[ 76%] Built target xpu_conditioning_test
+[ 77%] Built target xpu_elementwise_test
+[ 78%] Built target xpu_audio_vae_encode_test
+[ 79%] Built target xpu_pipeline_integration_host
+[ 80%] Built target xpu_cross_attn_grounding_test
+[ 83%] Built target xpu_xmx_kernels_test
+[ 83%] Built target xpu_lora_upscale_sycl_kernels_test
+[ 84%] Built target xpu_conditioning_elementwise_sycl_kernels_test
+[ 86%] Built target xpu_addguide_reinject_sycl_kernels_test
+[ 86%] Built target xpu_controlnet_test
+[ 86%] Built target xpu_qwen3vl_encoder_host_gemm_test
+[ 87%] Linking CXX executable test_xmx_emulation
+[ 88%] Built target xpu_sparse_attn_test
+[ 89%] Built target xpu_vae_perf_opt_test
+[ 90%] Built target xpu_pipeline_stages_test
+[ 91%] Built target test_stage_runtime
+[ 93%] Built target xpu_pipeline_integration_test
+[ 94%] Built target xpu_p43_dit_adapter_test
+[ 95%] Built target xpu_cli_runner_host
+[ 96%] Built target xpu_cli_runner_test
+[ 97%] Built target xpu_cli_runner
+[ 97%] Built target test_xmx_emulation
+[ 98%] Linking CXX executable xpu_qwen3vl_encoder_host_mmap_test
+[100%] Built target xpu_qwen3vl_encoder_host_mmap_test

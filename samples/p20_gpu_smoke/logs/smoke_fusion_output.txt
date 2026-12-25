@@ -1,0 +1,9 @@
+device: Intel(R) Arc(TM) Pro B70 Graphics
+fused_gated_residual         S=16 K=64 segs=3             relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 84.417 ms
+fused_gemm_residual          M=16 N=32 K=64               relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.047 ms
+fused_gemm_residual          M=32 N=64 K=64               relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.027 ms
+fused_mlp_swiglu             M=16 hidden=64 ffn=64        relL2=6.853e-10 maxabs=2.282e-08 finite=yes PASS 0.038 ms
+fused_mlp_swiglu             M=8 hidden=64 ffn=128        relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.031 ms
+fused_downproj_quant         M=16 hidden=64 ffn=64 g=64   relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 4.115 ms
+fused_downproj_quant         M=8 hidden=32 ffn=128 g=64   relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.110 ms
+SUMMARY fusion: 7 PASS / 0 FAIL

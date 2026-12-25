@@ -1,0 +1,205 @@
+[147356.302325] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2805000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302330] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302341] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2805000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302342] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302361] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2800000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302362] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302382] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2802000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302383] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302403] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2800000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302404] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302423] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2802000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302424] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302439] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2806000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302440] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302460] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2806000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302461] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302481] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2810000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302482] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302501] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2810000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302502] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302584] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302628] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302648] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302669] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2806000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302671] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302721] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302740] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302760] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302779] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302876] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302895] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.302969] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2806000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302970] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302976] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2801000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302977] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302981] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2803000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302982] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302987] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2801000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302988] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302993] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2803000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.302994] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.302999] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2807000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.303000] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.303005] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2807000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.303006] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.303011] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2811000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.303012] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.303016] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000d556b2811000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[147356.303017] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147356.303080] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.303118] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[147356.303426] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=3, state=0x249
+[147356.303447] xe 0000:03:00.0: [drm] Tile0: GT0: Timedout job: seqno=4294967170, lrc_seqno=4294967170, guc_id=3, flags=0x20 in xmx_inspec_prob [2303746]
+[147356.323515] xe 0000:03:00.0: [drm] Xe device coredump has been created
+[147356.323517] xe 0000:03:00.0: [drm] Check your /sys/class/drm/card1/device/devcoredump/data
+[147357.876571] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 559031
+                	Faulted Address: 0x0000c001ffc70000
+                	FaultType: 0
+                	AccessType: 0
+                	FaultLevel: 4
+                	EngineClass: 5 ccs
+                	EngineInstance: 0
+[147357.876577] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[147357.878289] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=ccs, logical_mask: 0x1, guc_id=2, state=0x289

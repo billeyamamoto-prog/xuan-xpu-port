@@ -1,0 +1,34 @@
+diff --git a/xpu-sparse-attn/include/attn_sparse_xpu.hpp b/xpu-sparse-attn/include/attn_sparse_xpu.hpp
+index 1f37c34..7c8f661 100644
+--- a/xpu-sparse-attn/include/attn_sparse_xpu.hpp
++++ b/xpu-sparse-attn/include/attn_sparse_xpu.hpp
+@@ -85,8 +85,13 @@ inline uint16_t ordered_fp16_encode(float v) noexcept {
+                          : static_cast<uint16_t>(u ^ 0x8000u);
+ }
+ inline float ordered_fp16_decode(uint16_t ordered) noexcept {
+-    uint16_t raw = (ordered & 0x8000u) ? static_cast<uint16_t>(~ordered)
+-                                       : static_cast<uint16_t>(ordered ^ 0x8000u);
++    // phase 22 fix: decode must be the inverse of ordered_fp16_encode.
++    // encode maps non-negative u -> u ^ 0x8000 (high bit SET) and
++    // negative u -> ~u (high bit CLEAR); the prototype had the two
++    // branches swapped, so decode(encode(0.0f)) came back as a NaN (0x7fff)
++    // and select_topk_blocks ranked decoded proxy scores wrongly.
++    uint16_t raw = (ordered & 0x8000u) ? static_cast<uint16_t>(ordered ^ 0x8000u)
++                                       : static_cast<uint16_t>(~ordered);
+     return bf16_bits_to_f32(raw);
+ }
+ 
+@@ -115,7 +120,12 @@ inline int32_t select_topk_blocks(
+         }
+     }
+     const int32_t forced_cnt = cnt;
+-    for (int32_t kb = 0; kb < nk; ++kb) {
++    // phase 22 fix: when the forced blocks (sink + diagonal) already fill the
++    // whole top-k budget there is no fill slot left; the prototype's fill
++    // loop still compared a candidate against sel_val[topk-1] (a forced
++    // entry) and rewrote it — the forced diagonal entry 1 in test case B
++    // was replaced by block 3.  The fill loop only runs when a slot is free.
++    for (int32_t kb = 0; kb < nk && forced_cnt < topk; ++kb) {
+         const bool is_sink = (kb >= sink_kv0) && (kb < sink_kv1);
+         const bool is_diag = diagonal && (kb >= qb - 1) && (kb <= qb + 1);
+         if (is_sink || is_diag) continue;

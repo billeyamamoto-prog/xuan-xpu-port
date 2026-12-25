@@ -1,0 +1,79 @@
+--- a/src/dit_perf_opt.cpp
++++ b/src/dit_perf_opt.cpp
+@@ -828,16 +828,18 @@
+                     const float q0v = qv, k0v = kv;   // pre-rope bf16 values
+                     qv = qp0 + q1 * (-sn);
+                     kv = kp0 + k1 * (-sn);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] =
++                        (__hip_half)((float)(__hip_bfloat16)qv);
++                    k_persistent[orow * inner + h * D + d] =
++                        (__hip_half)((float)(__hip_bfloat16)kv);
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(qp1 + q0v * sn);
++                        (__hip_half)((float)(__hip_bfloat16)(qp1 + q0v * sn));
+                     k_persistent[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(kp1 + k0v * sn);
++                        (__hip_half)((float)(__hip_bfloat16)(kp1 + k0v * sn));
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)((float)(__hip_bfloat16)qv);
++                    k_persistent[orow * inner + h * D + d] = (__hip_half)((float)(__hip_bfloat16)kv);
+                 }
+                 v_persistent[orow * inner + h * D + d] =
+                     (__hip_half)(vrow[h * D + d] * vscale);  // PHASE67: vrow[h*D+d] (p65 validated ref; vrow is the V-segment base, no head offset)
+@@ -2173,15 +2175,20 @@
+                             const float kp0 = (float)(T)(kv0 * c);
+                             const float qp1 = (float)(T)(q1 * c);
+                             const float kp1 = (float)(T)(k1 * c);
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qp0 + q1 * (-sn));
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)(kp0 + k1 * (-sn));
++                            // PHASE77: dense rope writes bf16 qkv -> gather f16
++                            // (extra bf16 rounding on the rope result; f16 alone
++                            // kept more precision than the dense reference).
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] =
++                                (__hip_half)((float)(T)(qp0 + q1 * (-sn)));
++                            k_out[orow * inner + hh * D + d] =
++                                (__hip_half)((float)(T)(kp0 + k1 * (-sn)));
+                             q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(qp1 + qv0 * sn);
++                                (__hip_half)((float)(T)(qp1 + qv0 * sn));
+                             k_out[orow * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(kp1 + kv0 * sn);
++                                (__hip_half)((float)(T)(kp1 + kv0 * sn));
+                         } else if (d >= kRotDim) {
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qv0;
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)kv0;
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)((float)(T)qv0);
++                            k_out[orow * inner + hh * D + d] = (__hip_half)((float)(T)kv0);
+                         }
+                         v_out[orow * inner + hh * D + d] = (__hip_half)(vrow[d] * vscale);
+                     }
+@@ -2222,16 +2229,17 @@
+                     const float kp0 = (float)(T)(kv * c);
+                     const float qp1 = (float)(T)(q1 * c);
+                     const float kp1 = (float)(T)(k1 * c);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(qp0 + q1 * (-sn));
+-                    k_out[orow * inner + h * D + d] = (__hip_half)(kp0 + k1 * (-sn));
++                    // PHASE77: dense rope writes bf16 qkv -> gather f16
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] =
++                        (__hip_half)((float)(T)(qp0 + q1 * (-sn)));
++                    k_out[orow * inner + h * D + d] = (__hip_half)((float)(T)(kp0 + k1 * (-sn)));
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(qp1 + qv * sn);
+-                    k_out[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(kp1 + kv * sn);
++                        (__hip_half)((float)(T)(qp1 + qv * sn));
++                    k_out[orow * inner + h * D + d + half_rot] = (__hip_half)((float)(T)(kp1 + kv * sn));
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+-                    k_out[orow * inner + h * D + d] = (__hip_half)kv;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)((float)(T)qv);
++                    k_out[orow * inner + h * D + d] = (__hip_half)((float)(T)kv);
+                 }
+                 v_out[orow * inner + h * D + d] =
+                     (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d]

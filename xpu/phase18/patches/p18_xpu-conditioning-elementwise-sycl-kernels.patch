@@ -1,0 +1,224 @@
+diff -ruN p17/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp p18/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp
+--- a/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp	2026-12-23 06:40:55.054561322 +0000
++++ b/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp	2026-12-23 08:42:32.473317161 +0000
+@@ -46,19 +46,50 @@
+     return md;
+ }
+ 
++// phase 18: the kernels write bf16 (__hip_bfloat16) outputs; comparing them by
++// reinterpreting the bf16 storage as float* (2-byte elements read as 4-byte)
++// was wrong.  Convert the bf16 path to f32 first.
++static std::vector<float> bf16_to_f32_vec(const __hip_bfloat16* p, size_t n) {
++    std::vector<float> r(n);
++    for (size_t i = 0; i < n; ++i) r[i] = bf16_to_f32(p[i].bits);
++    return r;
++}
++static float rel_l2_bf16_ref(const float* ref, const __hip_bfloat16* got, size_t n) {
++    std::vector<float> g = bf16_to_f32_vec(got, n);
++    return rel_l2(ref, g.data(), n);
++}
++static float max_abs_diff_bf16_ref(const float* ref, const __hip_bfloat16* got, size_t n) {
++    std::vector<float> g = bf16_to_f32_vec(got, n);
++    return max_abs_diff(ref, g.data(), n);
++}
++static float max_abs_diff_bf16_bf16(const __hip_bfloat16* a, const __hip_bfloat16* b, size_t n) {
++    std::vector<float> fa = bf16_to_f32_vec(a, n);
++    std::vector<float> fb = bf16_to_f32_vec(b, n);
++    return max_abs_diff(fa.data(), fb.data(), n);
++}
++
+ // ---------------------------------------------------------------------------
+ // bf16 RNE ties-to-even
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     section("bf16 RNE");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(0.5f)) - 0.0f) < 1e-6f,
+-          "bf16_rne(0.5)==0 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.5f)) - 2.0f) < 1e-6f,
+-          "bf16_rne(1.5)==2 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(2.5f)) - 2.0f) < 1e-6f,
+-          "bf16_rne(2.5)==2 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(3.5f)) - 4.0f) < 1e-6f,
+-          "bf16_rne(3.5)==4 (even)");
++    // phase 18: 0.5/1.5/2.5/3.5 are EXACT in bf16 (only 2 fractional bits needed),
++    // so RNE leaves them unchanged; these four expectations were simply wrong.
++    // The real ties-to-even cases for bf16 (7 fractional bits) are tested below.
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(0.5f)) - 0.5f) < 1e-6f,
++          "bf16_rne(0.5)==0.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.5f)) - 1.5f) < 1e-6f,
++          "bf16_rne(1.5)==1.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(2.5f)) - 2.5f) < 1e-6f,
++          "bf16_rne(2.5)==2.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(3.5f)) - 3.5f) < 1e-6f,
++          "bf16_rne(3.5)==3.5 (exact)");
++    // ties-to-even: 1 + 2^-8 is halfway between bf16 1.0 (even) and 1+2^-7; ties to 1.0.
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.0f + 0.00390625f)) - 1.0f) < 1e-6f,
++          "bf16_rne(1+2^-8)==1 (ties-to-even)");
++    // 1 + 2^-7 + 2^-8 is halfway between 1+2^-7 (odd) and 1+2^-6 (even); ties to 1+2^-6.
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.0f + 0.0078125f + 0.00390625f)) - (1.0f + 0.015625f)) < 1e-6f,
++          "bf16_rne(1+2^-7+2^-8)==1+2^-6 (ties-to-even)");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+ 
+@@ -76,11 +107,15 @@
+     std::vector<__hip_bfloat16> x(rows * dims), w(dims), y(rows * dims);
+     std::vector<float> y_ref(rows * dims);  // phase 17: y_ref holds f32 reference (was bf16 vector)
+     std::vector<float> x_f(rows * dims), w_f(dims);
++    // phase 18: the kernel only ever sees the bf16-rounded inputs; the reference
++    // must use exactly those values (not the pre-rounding f32 draws).
+     for (int32_t i = 0; i < rows * dims; ++i) {
+         x_f[i] = dist(rng); x[i].bits = f32_to_bf16_rne(x_f[i]);
++        x_f[i] = bf16_to_f32(x[i].bits);
+     }
+     for (int32_t i = 0; i < dims; ++i) {
+         w_f[i] = dist(rng) * 0.5f + 1.0f; w[i].bits = f32_to_bf16_rne(w_f[i]);
++        w_f[i] = bf16_to_f32(w[i].bits);
+     }
+     for (int32_t r = 0; r < rows; ++r) {
+         double sq = 0.0;
+@@ -95,7 +130,7 @@
+     bool ok = elem.rmsnorm_bf16(q_local, x.data(), w.data(), y.data(),
+                                 rows, dims, eps, nullptr);
+     check(ok, "rmsnorm_bf16 runs");
+-    float rl2 = rel_l2(y_ref.data(), reinterpret_cast<const float*>(y.data()), rows * dims);
++    float rl2 = rel_l2_bf16_ref(y_ref.data(), y.data(), rows * dims);
+     std::printf("  rmsnorm relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "rmsnorm relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -155,9 +190,8 @@
+         }
+     }
+ 
+-    float md = max_abs_diff(reinterpret_cast<const float*>(qkv.data()),
+-                            reinterpret_cast<const float*>(qkv_ref.data()),
+-                            static_cast<size_t>(S * 3 * H * D));
++    float md = max_abs_diff_bf16_bf16(qkv.data(), qkv_ref.data(),
++                                      static_cast<size_t>(S * 3 * H * D));
+     std::printf("  qk_rope max abs diff = %.6e\n", md);
+     check(md < 2e-3f, "qk_rope max abs diff < 2e-3");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -173,13 +207,16 @@
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int32_t rows = 4, ffn = 32;
+ 
+-    std::vector<__hip_bfloat16> gate(rows * ffn), up(rows * ffn), out(rows * ffn), out_ref(rows * ffn);
++    std::vector<__hip_bfloat16> gate(rows * ffn), up(rows * ffn), out(rows * ffn);
++    std::vector<float> out_ref(rows * ffn);  // phase 18: f32 reference (bf16_to_f32 returns float)
+     std::vector<float> gate_f(rows * ffn), up_f(rows * ffn);
+     for (int32_t i = 0; i < rows * ffn; ++i) {
+         gate_f[i] = dist(rng); gate[i].bits = f32_to_bf16_rne(gate_f[i]);
++        gate_f[i] = bf16_to_f32(gate[i].bits);
+     }
+     for (int32_t i = 0; i < rows * ffn; ++i) {
+         up_f[i] = dist(rng); up[i].bits = f32_to_bf16_rne(up_f[i]);
++        up_f[i] = bf16_to_f32(up[i].bits);
+         out_ref[i] = bf16_to_f32(f32_to_bf16_rne(
+             (gate_f[i] / (1.0f + std::exp(-gate_f[i]))) * up_f[i]));
+     }
+@@ -187,7 +224,7 @@
+     ElementwiseKernels elem(ElemConfig{});
+     check(elem.swiglu_bf16(q_local, gate.data(), up.data(), out.data(),
+                            rows, ffn, nullptr), "swiglu_bf16 runs");
+-    float rl2 = rel_l2(out_ref.data(), reinterpret_cast<const float*>(out.data()), rows * ffn);
++    float rl2 = rel_l2_bf16_ref(out_ref.data(), out.data(), rows * ffn);
+     std::printf("  swiglu relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "swiglu relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -203,19 +240,23 @@
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int64_t n = 1024;
+ 
+-    std::vector<__hip_bfloat16> x(n), delta(n), gate(n), value(n), out(n), out_ref(n);
++    std::vector<__hip_bfloat16> x(n), delta(n), gate(n), value(n), out(n);
++    std::vector<float> out_ref(n);  // phase 18: f32 reference
+     std::vector<float> x_f(n), delta_f(n), gate_f(n), value_f(n);
+     for (int64_t i = 0; i < n; ++i) {
+         x_f[i] = dist(rng); delta_f[i] = dist(rng); gate_f[i] = dist(rng) * 0.5f; value_f[i] = dist(rng);
+         x[i].bits = f32_to_bf16_rne(x_f[i]); delta[i].bits = f32_to_bf16_rne(delta_f[i]);
+         gate[i].bits = f32_to_bf16_rne(gate_f[i]); value[i].bits = f32_to_bf16_rne(value_f[i]);
++        // phase 18: the kernel sees the bf16-rounded values; mirror that in the reference.
++        x_f[i] = bf16_to_f32(x[i].bits); delta_f[i] = bf16_to_f32(delta[i].bits);
++        gate_f[i] = bf16_to_f32(gate[i].bits); value_f[i] = bf16_to_f32(value[i].bits);
+         out_ref[i] = bf16_to_f32(f32_to_bf16_rne(x_f[i] + delta_f[i]));
+     }
+ 
+     ElementwiseKernels elem(ElemConfig{});
+     check(elem.residual_add_bf16(q_local, x.data(), delta.data(), out.data(), n, nullptr),
+           "residual_add_bf16 runs");
+-    float md = max_abs_diff(out_ref.data(), reinterpret_cast<const float*>(out.data()), n);
++    float md = max_abs_diff_bf16_ref(out_ref.data(), out.data(), n);
+     std::printf("  residual_add max abs diff = %.6e\n", md);
+     check(md < 2e-4f, "residual_add max abs diff < 2e-4");
+ 
+@@ -224,7 +265,7 @@
+     }
+     check(elem.gated_residual_bf16(q_local, x.data(), gate.data(), value.data(),
+                                    out.data(), n, nullptr), "gated_residual_bf16 runs");
+-    md = max_abs_diff(out_ref.data(), reinterpret_cast<const float*>(out.data()), n);
++    md = max_abs_diff_bf16_ref(out_ref.data(), out.data(), n);
+     std::printf("  gated_residual max abs diff = %.6e\n", md);
+     check(md < 2e-4f, "gated_residual max abs diff < 2e-4");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -240,10 +281,15 @@
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int32_t M = 8, N = 16, K = 32;
+ 
+-    std::vector<__hip_bfloat16> A(M * K), W(N * K), C(M * N), C_ref(M * N);
++    std::vector<__hip_bfloat16> A(M * K), W(N * K), C(M * N);
++    std::vector<float> C_ref(M * N);  // phase 18: f32 reference
+     std::vector<float> bias(N), A_f(M * K), W_f(N * K);
+-    for (int32_t i = 0; i < M * K; ++i) { A_f[i] = dist(rng); A[i].bits = f32_to_bf16_rne(A_f[i]); }
+-    for (int32_t i = 0; i < N * K; ++i) { W_f[i] = dist(rng); W[i].bits = f32_to_bf16_rne(W_f[i]); }
++    for (int32_t i = 0; i < M * K; ++i) {
++        A_f[i] = dist(rng); A[i].bits = f32_to_bf16_rne(A_f[i]); A_f[i] = bf16_to_f32(A[i].bits);
++    }
++    for (int32_t i = 0; i < N * K; ++i) {
++        W_f[i] = dist(rng); W[i].bits = f32_to_bf16_rne(W_f[i]); W_f[i] = bf16_to_f32(W[i].bits);
++    }
+     for (int32_t i = 0; i < N; ++i) bias[i] = dist(rng);
+ 
+     // Reference: sequential K-order, f32, fused bias, single bf16 RNE cast
+@@ -260,8 +306,7 @@
+     check(elem.gemm_bf16_f32acc_bias_bf16out(q_local, A.data(), W.data(),
+                                              bias.data(), C.data(), M, N, K, nullptr),
+           "gemm_bf16_f32acc_bias_bf16out runs");
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(C_ref.data()),
+-                       reinterpret_cast<const float*>(C.data()), M * N);
++    float rl2 = rel_l2_bf16_ref(C_ref.data(), C.data(), M * N);
+     std::printf("  gemm sequential relL2 = %.6e\n", rl2);
+     check(rl2 < 1e-6f, "gemm sequential bit-exact (~0 relL2)");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -282,18 +327,22 @@
+     cfg.hidden_size = hidden;
+     ConditioningKernels cond(cfg);
+ 
+-    std::vector<__hip_bfloat16> text_in(L * text_dim), out(L * hidden), out_ref(L * hidden);
++    std::vector<__hip_bfloat16> text_in(L * text_dim), out(L * hidden);
++    std::vector<float> out_ref(L * hidden);  // phase 18: f32 reference
+     std::vector<__hip_bfloat16> proj_w(hidden * text_dim), proj_b(hidden);
+     std::vector<float> proj_w_f32(hidden * text_dim), proj_b_f32(hidden);
+     for (int32_t i = 0; i < hidden * text_dim; ++i) {
+         proj_w_f32[i] = dist(rng); proj_w[i].bits = f32_to_bf16_rne(proj_w_f32[i]);
++        proj_w_f32[i] = bf16_to_f32(proj_w[i].bits);
+     }
+     for (int32_t i = 0; i < hidden; ++i) {
+         proj_b_f32[i] = dist(rng); proj_b[i].bits = f32_to_bf16_rne(proj_b_f32[i]);
++        proj_b_f32[i] = bf16_to_f32(proj_b[i].bits);
+     }
+     std::vector<float> text_in_f32(L * text_dim);
+     for (int32_t i = 0; i < L * text_dim; ++i) {
+         text_in_f32[i] = dist(rng); text_in[i].bits = f32_to_bf16_rne(text_in_f32[i]);
++        text_in_f32[i] = bf16_to_f32(text_in[i].bits);
+     }
+ 
+     // Reference: FP32 accum, f32 fused bias, single bf16 RNE cast
+@@ -313,8 +362,7 @@
+     std::vector<__hip_bfloat16> out2(L * hidden);
+     ref_gemm_f32acc_f32bias_bf16out(text_in.data(), proj_w.data(), proj_b.data(),
+                                     out2.data(), L, hidden, text_dim);
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(out_ref.data()),
+-                       reinterpret_cast<const float*>(out2.data()), L * hidden);
++    float rl2 = rel_l2_bf16_ref(out_ref.data(), out2.data(), L * hidden);
+     std::printf("  condition_proj relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "condition_proj relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);

@@ -1,0 +1,17 @@
+== icpx -fsycl compile check (syntax only) on B70 oneAPI 2026.2.1
+-- xpu-vae-perf-opt
+0
+rc=0
+-- xpu-stage-c-upscale
+0
+rc=0
+-- xpu-stage-e-detailx2
+0
+rc=0
+-- xpu-av-vd (errors remain)
+15
+-- xpu-video-vae-encode onednn_conv3d
+0
+rc=0
+-- xpu-video-vae-encode other TUs (errors remain)
+21

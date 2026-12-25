@@ -1,0 +1,17 @@
+{
+ "run_id": "omni_res8_a_warm01",
+ "stack": "omni",
+ "variant": "full",
+ "prompt_id": "750867ce-f3e0-431a-a931-0a98142855b4",
+ "workflow": "api_t2va_full.json",
+ "submit_ts": 1798136916.3714097,
+ "end_ts": 1798136921.3765903,
+ "wall_s": 5.005,
+ "queue_wait_s": 0.0,
+ "server_executed_s": 0.0,
+ "status": "success",
+ "outputs": [
+  "omni_bench/t2va_1344x768_124f_res8_00001_.mp4"
+ ],
+ "extra_note": ""
+}

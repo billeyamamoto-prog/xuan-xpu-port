@@ -1,0 +1,144 @@
+Preset CMake variables:
+
+  CMAKE_CXX_COMPILER="g++"
+  CMAKE_CXX_STANDARD="20"
+  XPU_BUILD_HOST="ON"
+  XPU_BUILD_PYTHON="ON"
+  XPU_BUILD_SYCL="OFF"
+  XPU_BUILD_TESTS="ON"
+
+-- xpu-superbuild: phase 19 cmake_shim active: /tmp/xuan-xpu-p39/snap/xpu-superbuild/cmake_shim
+-- xpu-superbuild: bot root = /tmp/xuan-xpu-p39/snap/xpu-superbuild/..
+-- xpu-superbuild: host compiler = /usr/bin/g++
+-- xpu-superbuild: SYCL compiler = /opt/intel/oneapi/compiler/2026.2/bin/icpx
+-- xpu-superbuild: BUILD_SYCL=OFF BUILD_HOST=ON BUILD_PYTHON=ON
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_vmm_staging_allocator marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-vmm-staging-allocator
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_te_vae_stage_runtime marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-te-vae-stage-runtime
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_video_vae_encode marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-video-vae-encode
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_av_vd marked HAS_CMAKE=TRUE but no CMakeLists.txt found
+  at /tmp/xuan-xpu-p39/snap/xpu-av-vd
+
+
+-- xpu-superbuild: add_subdirectory xpu_qwen3vl_encoder -> /tmp/xuan-xpu-p39/snap/xpu-qwen3vl-encoder
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_addguide_multiref marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-addguide-multiref
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_bf16_attn marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-bf16-attn
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_longctx marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-longctx
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_fusion marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-fusion
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_pipeline marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-pipeline
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_missing_modules marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-missing-modules
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_lora_upscale marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-lora-upscale
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_conditioning marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-conditioning
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_preprocess marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-preprocess
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_elementwise marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-elementwise
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_pipeline_integration marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-pipeline-integration
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_cli_runner marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-cli-runner
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_audio_vae_encode marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-audio-vae-encode
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_cross_attn_grounding marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-cross-attn-grounding
+
+
+-- xpu-superbuild: add_subdirectory xpu_xmx_kernels -> /tmp/xuan-xpu-p39/snap/xpu-xmx-kernels
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_lora_upscale_sycl_kernels marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at
+  /tmp/xuan-xpu-p39/snap/xpu-lora-upscale-sycl-kernels
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_conditioning_elementwise_sycl_kernels marked
+  HAS_CMAKE=TRUE but no CMakeLists.txt found at
+  /tmp/xuan-xpu-p39/snap/xpu-conditioning-elementwise-sycl-kernels
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_addguide_reinject_sycl_kernels marked HAS_CMAKE=TRUE
+  but no CMakeLists.txt found at
+  /tmp/xuan-xpu-p39/snap/xpu-addguide-reinject-sycl-kernels
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_controlnet marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-controlnet
+
+
+-- xpu-superbuild: inline build for xpu_validation_harness (/tmp/xuan-xpu-p39/snap/xpu-validation-harness)
+-- xpu-superbuild: inline build for xpu_comfyui_gold_probe (/tmp/xuan-xpu-p39/snap/xpu-comfyui-gold-probe)
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_sparse_attn marked HAS_CMAKE=TRUE but no CMakeLists.txt
+  found at /tmp/xuan-xpu-p39/snap/xpu-sparse-attn
+
+
+CMake Warning at CMakeLists.txt:91 (message):
+  xpu-superbuild: xpu_vae_perf_opt marked HAS_CMAKE=TRUE but no
+  CMakeLists.txt found at /tmp/xuan-xpu-p39/snap/xpu-vae-perf-opt
+
+
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/host

@@ -1,0 +1,721 @@
+diff -ruN perf1/xpu-sparse-attn/include/attn_sparse_xpu.hpp p27/xpu-sparse-attn/include/attn_sparse_xpu.hpp
+--- perf1/xpu-sparse-attn/include/attn_sparse_xpu.hpp	2026-12-23 15:42:06.190647430 +0000
++++ p27/xpu-sparse-attn/include/attn_sparse_xpu.hpp	2026-12-23 15:42:06.198647435 +0000
+@@ -35,6 +35,15 @@
+ // reinterpretation (bit-compatible 16-bit wrappers; see NOTES-IMPL.md).
+ #if !defined(__hip_bfloat16__) && !defined(__HIP_PLATFORM_AMD__) && \
+     !defined(__HIP_PLATFORM_NVIDIA__)
++// phase 27 (p27 patch): the header is included by attn_sparse_xpu.cpp, so the
++// struct must be defined exactly once per TU.  Define the HIP guard macro
++// after the definition so the .cpp's own guarded re-definition is skipped
++// (the perf1 revision redefined the struct in the .cpp as well and failed to
++// compile with "redefinition of '__hip_bfloat16'").
++#ifndef XPU_SPARSE_HIP_BF16_DEFINED
++#define __hip_bfloat16__ 1
++#define XPU_SPARSE_HIP_BF16_DEFINED 1
++#endif
+ struct __hip_bfloat16 {
+     uint16_t bits;
+     __hip_bfloat16() : bits(0) {}
+@@ -85,8 +94,15 @@
+                          : static_cast<uint16_t>(u ^ 0x8000u);
+ }
+ inline float ordered_fp16_decode(uint16_t ordered) noexcept {
+-    uint16_t raw = (ordered & 0x8000u) ? static_cast<uint16_t>(~ordered)
+-                                       : static_cast<uint16_t>(ordered ^ 0x8000u);
++    // phase 27 (p27 patch): keep the phase 22 fix. NIMNIM's perf1 revision
++    // dropped it, which made decode(encode(0.0f)) return a NaN pattern
++    // (0x7fff) instead of 0.0f and mis-ranked decoded proxy scores in
++    // select_topk_blocks (host test_select_topk case C failed).
++    // decode must be the inverse of ordered_fp16_encode: encode maps
++    // non-negative u -> u ^ 0x8000 (high bit SET) and negative u -> ~u
++    // (high bit CLEAR).
++    uint16_t raw = (ordered & 0x8000u) ? static_cast<uint16_t>(ordered ^ 0x8000u)
++                                       : static_cast<uint16_t>(~ordered);
+     return bf16_bits_to_f32(raw);
+ }
+ 
+@@ -115,7 +131,11 @@
+         }
+     }
+     const int32_t forced_cnt = cnt;
+-    for (int32_t kb = 0; kb < nk; ++kb) {
++    // phase 27 (p27 patch): keep the phase 22 fix. When the forced blocks
++    // (sink + diagonal) already fill the whole top-k budget there is no fill
++    // slot left; the prototype's fill loop still compared a candidate against
++    // sel_val[topk-1] (a forced entry) and rewrote it (host test case B).
++    for (int32_t kb = 0; kb < nk && forced_cnt < topk; ++kb) {
+         const bool is_sink = (kb >= sink_kv0) && (kb < sink_kv1);
+         const bool is_diag = diagonal && (kb >= qb - 1) && (kb <= qb + 1);
+         if (is_sink || is_diag) continue;
+@@ -232,6 +252,15 @@
+ size_t sparse_workspace_bytes(int32_t S_q, int32_t S_kv, int32_t H,
+                               const SparseAttnConfig& cfg);
+ 
++// phase 27 (additive helper, host-only): byte offset of the 256-byte
++// SparseAttnStats block inside the workspace (== workspace_bytes - 256).
++// Lets host code read the counters directly (e.g. from a USM device
++// workspace) without duplicating the workspace layout.
++inline size_t sparse_stats_offset(int32_t S_q, int32_t S_kv, int32_t H,
++                                  const SparseAttnConfig& cfg) {
++    return sparse_workspace_bytes(S_q, S_kv, H, cfg) - kSparseStatsBytes;
++}
++
+ // Pure-host helper: choose top-k ratio from a quality budget (optional).
+ // relL2 vs dense scales roughly linearly with exact-block density in xuan's
+ // measurements; this maps a target relL2 ceiling to a starting ratio.
+diff -ruN perf1/xpu-sparse-attn/src/attn_sparse_xpu.cpp p27/xpu-sparse-attn/src/attn_sparse_xpu.cpp
+--- perf1/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 15:42:06.188647429 +0000
++++ p27/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 15:42:06.195647433 +0000
+@@ -118,6 +118,9 @@
+ constexpr int32_t kSmemOElems = kBlockTokens * kMaxD;            // f32,  32 KiB
+ constexpr int32_t kKvHalfElems = kBlockTokens * kMaxD;           // bf16, 16 KiB
+ constexpr int32_t kKvBufElems = 2 * kKvHalfElems;                // K+V halves
++// phase 27 (p27 patch): the perf1 revision used kKvBufs here but never
++// defined it. 2 = K/V double buffer.
++constexpr int32_t kKvBufs = 2;
+ constexpr size_t kSlmStagedBytes = 2 * size_t(kSmemQElems) +
+                                    4 * size_t(kSmemSElems) +
+                                    4 * size_t(kSmemOElems) +
+@@ -172,14 +175,33 @@
+ namespace xmx_detail {
+ 
+ using sycl_bf16 = sycl::ext::oneapi::bfloat16;
+-namespace jm = ext::oneapi::experimental::matrix;
++namespace jm = sycl::ext::oneapi::experimental::matrix;
+ 
+-using AccTile = jm::joint_matrix<sub_group, float, jm::use::accumulator,
+-                                 kJMTile, kJMTile>;
+-using ABfTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::a,
+-                                 kJMTile, kJMTile>;
+-using BBfTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b,
+-                                 kJMTile, kJMTile>;
++// phase 27 (p27 patch): oneAPI 2026.2 unified joint_matrix (matrix-unified.hpp).
++//   joint_matrix<Group, T, use, Rows, Cols, layout = layout::dynamic>
++//   joint_matrix_fill(group, jm, value)
++//   joint_matrix_load(group, jm, multi_ptr, stride)          (A/B tiles with
++//       the layout baked into the template parameter)
++//   joint_matrix_load(group, jm, multi_ptr, stride, layout)  (accumulator,
++//       layout::dynamic)
++//   joint_matrix_store(group, jm, multi_ptr, stride, layout)
++//   joint_matrix_mad(group, D, A, B, C)  ->  D = A*B + C
++// There is NO jm::fill/load/store/mul_add free-function spelling in 2026.2,
++// joint_matrix has no sub_group constructor, and a sub_group's group id/range
++// are get_group_linear_id()/get_group_linear_range() (the perf1 revision
++// assumed the pre-unified API — the exact errors phase 22/25 fixed).  The
++// A/B tile types carry their layout in the template parameter, so the
++// layout taken by jm_load_a / jm_load_b at the call sites only selects which
++// tile type is loaded (row_major A always, row_major B for V, col_major B
++// for K^T).
++using AccDynTile = jm::joint_matrix<sub_group, float, jm::use::accumulator,
++                                    kJMTile, kJMTile>;
++using ARowTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::a, kJMTile,
++                                  kJMTile, jm::layout::row_major>;
++using BRowTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b, kJMTile,
++                                  kJMTile, jm::layout::row_major>;
++using BColTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b, kJMTile,
++                                  kJMTile, jm::layout::col_major>;
+ 
+ }  // namespace xmx_detail
+ 
+@@ -194,32 +216,80 @@
+ // these wrappers so a spelling/signature mismatch against the installed
+ // oneAPI 2026.2 headers is a one-line fix here (NOTES-IMPL.md §"API
+ // assumptions" lists the exact assumed signatures).
++//
++// GL = global (K/V straight from device memory or the staged KV SLM buffer),
++// LOC = local (Q/S/P/O in SLM). joint_matrix_load takes a multi_ptr; the raw
++// pointer is wrapped explicitly with the address space the tile lives in.
+ // ---------------------------------------------------------------------------
+ #if defined(__SYCL_DEVICE_ONLY__)
+ namespace {
+ 
+-inline void jm_fill(xmx_detail::AccTile& acc, sub_group sg) {
+-    xmx_detail::jm::fill(sg, acc, 0.0f);
++template <sycl::access::address_space AS, typename T>
++inline sycl::multi_ptr<T, AS> jm_ptr(T* p) {
++    return sycl::address_space_cast<AS, sycl::access::decorated::legacy>(p);
++}
++
++inline void jm_fill(xmx_detail::AccDynTile& acc, sub_group sg) {
++    xmx_detail::jm::joint_matrix_fill(sg, acc, 0.0f);
++}
++inline void jm_load_a(xmx_detail::ARowTile& t, const xmx_detail::sycl_bf16* p,
++                      sub_group sg, jm_lay_t lyt, size_t ld) {
++    (void)lyt;  // A is always row-major: ARowTile carries the layout
++    xmx_detail::jm::joint_matrix_load(
++        sg, t, jm_ptr<sycl::access::address_space::local_space>(
++                   const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_a(xmx_detail::ABfTile& t, const xmx_detail::sycl_bf16* p,
++inline void jm_load_b(xmx_detail::BRowTile& t, const xmx_detail::sycl_bf16* p,
+                       sub_group sg, jm_lay_t lyt, size_t ld) {
+-    xmx_detail::jm::load(sg, t, p, lyt, ld);
++    // The two B call sites use different tile types; jm_load_b dispatches
++    // through the template-parameter layout.  staging KV tiles are always
++    // SLM (D-wide stride); unstaged K/V come from global device memory.
++    (void)lyt;
++    xmx_detail::jm::joint_matrix_load(
++        sg, t, jm_ptr<sycl::access::address_space::local_space>(
++                   const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_b(xmx_detail::BBfTile& t, const xmx_detail::sycl_bf16* p,
++inline void jm_load_b(xmx_detail::BColTile& t, const xmx_detail::sycl_bf16* p,
+                       sub_group sg, jm_lay_t lyt, size_t ld) {
+-    xmx_detail::jm::load(sg, t, p, lyt, ld);
++    (void)lyt;
++    xmx_detail::jm::joint_matrix_load(
++        sg, t, jm_ptr<sycl::access::address_space::local_space>(
++                   const_cast<xmx_detail::sycl_bf16*>(p)), ld);
++}
++inline void jm_load_b_global(xmx_detail::BRowTile& t,
++                             const xmx_detail::sycl_bf16* p, sub_group sg,
++                             size_t ld) {
++    xmx_detail::jm::joint_matrix_load(
++        sg, t, jm_ptr<sycl::access::address_space::global_space>(
++                   const_cast<xmx_detail::sycl_bf16*>(p)), ld);
++}
++inline void jm_load_b_global(xmx_detail::BColTile& t,
++                             const xmx_detail::sycl_bf16* p, sub_group sg,
++                             size_t ld) {
++    xmx_detail::jm::joint_matrix_load(
++        sg, t, jm_ptr<sycl::access::address_space::global_space>(
++                   const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_acc(xmx_detail::AccTile& t, const float* p,
++inline void jm_load_acc(xmx_detail::AccDynTile& t, const float* p,
+                         sub_group sg, jm_lay_t lyt, size_t ld) {
+-    xmx_detail::jm::load(sg, t, p, lyt, ld);
++    xmx_detail::jm::joint_matrix_load(
++        sg, t, jm_ptr<sycl::access::address_space::local_space>(
++                   const_cast<float*>(p)), ld, lyt);
+ }
+-inline void jm_store_acc(const xmx_detail::AccTile& t, float* p,
++inline void jm_store_acc(const xmx_detail::AccDynTile& t, float* p,
+                          sub_group sg, jm_lay_t lyt, size_t ld) {
+-    xmx_detail::jm::store(sg, t, p, lyt, ld);
++    xmx_detail::jm::joint_matrix_store(
++        sg, t, jm_ptr<sycl::access::address_space::local_space>(p), ld, lyt);
+ }
+-inline void jm_mul_add(xmx_detail::AccTile& acc, const xmx_detail::ABfTile& a,
+-                       const xmx_detail::BBfTile& b, sub_group sg) {
+-    xmx_detail::jm::mul_add(sg, acc, a, b);  // acc += a * b (f32 accumulate)
++inline void jm_mul_add(xmx_detail::AccDynTile& acc,
++                       const xmx_detail::ARowTile& a,
++                       const xmx_detail::BRowTile& b, sub_group sg) {
++    xmx_detail::jm::joint_matrix_mad(sg, acc, a, b, acc);  // acc += a * b
++}
++inline void jm_mul_add(xmx_detail::AccDynTile& acc,
++                       const xmx_detail::ARowTile& a,
++                       const xmx_detail::BColTile& b, sub_group sg) {
++    xmx_detail::jm::joint_matrix_mad(sg, acc, a, b, acc);  // acc += a * b
+ }
+ 
+ inline const xmx_detail::sycl_bf16* as_sycl_bf16(const __hip_bfloat16* p) {
+@@ -247,14 +317,15 @@
+                       const __hip_bfloat16* k_base, int64_t k_row_stride,
+                       int32_t tq, int32_t tk, int32_t D, float attn_scale,
+                       float* scores, int32_t lds,
+-                      const nd_item<1>& it, std::string* err) {
++                      const nd_item<1>& it, std::string* err,
++                      bool k_in_slm = false) {
+ #if defined(__SYCL_DEVICE_ONLY__)
+     (void)err;
+     auto sg = it.get_sub_group();
+     const int32_t sg_id =
+-        static_cast<int32_t>(sg.get_group_id().get_linear_id());
++        static_cast<int32_t>(sg.get_group_linear_id());
+     const int32_t num_sgs =
+-        static_cast<int32_t>(sg.get_group_range().get_linear_id());
++        static_cast<int32_t>(sg.get_group_linear_range());
+ 
+     const int32_t num_row_tiles = (tq + kJMTile - 1) / kJMTile;
+     const int32_t num_col_tiles = (tk + kJMTile - 1) / kJMTile;
+@@ -267,23 +338,29 @@
+         const int32_t r0 = rb * kJMTile;
+         const int32_t c0 = cb * kJMTile;
+ 
+-        xmx_detail::AccTile acc(sg);
++        xmx_detail::AccDynTile acc;
+         jm_fill(acc, sg);
+ 
+         for (int32_t dc = 0; dc < d_chunks; ++dc) {
+             const int32_t d0 = dc * kJMTile;
+             // A = Q rows [r0, r0+16) x d [d0, d0+16), row-major (SLM)
+-            xmx_detail::ABfTile a_tile(sg);
++            xmx_detail::ARowTile a_tile;
+             jm_load_a(a_tile,
+                       as_sycl_bf16(q_tile + static_cast<size_t>(r0) * q_ld + d0),
+                       sg, kRowMajor, static_cast<size_t>(q_ld));
+             // B = K^T chunk [d0, d0+16) x cols [c0, c0+16): element (d, c) is
+             // K[c0 + c][d0 + d] => col_major load with ld = k_row_stride.
+-            xmx_detail::BBfTile b_tile(sg);
+-            jm_load_b(b_tile,
+-                      as_sycl_bf16(k_base + static_cast<size_t>(c0) * k_row_stride + d0),
+-                      sg, kColMajor,
+-                      static_cast<size_t>(k_row_stride));
++            xmx_detail::BColTile b_tile;
++            if (k_in_slm) {
++                jm_load_b(b_tile,
++                          as_sycl_bf16(k_base + static_cast<size_t>(c0) * k_row_stride + d0),
++                          sg, kColMajor, static_cast<size_t>(k_row_stride));
++            } else {
++                jm_load_b_global(
++                    b_tile,
++                    as_sycl_bf16(k_base + static_cast<size_t>(c0) * k_row_stride + d0),
++                    sg, static_cast<size_t>(k_row_stride));
++            }
+             jm_mul_add(acc, a_tile, b_tile, sg);
+         }
+ 
+@@ -327,14 +404,15 @@
+                       int32_t tq, int32_t tk,
+                       const __hip_bfloat16* v_base, int64_t v_row_stride,
+                       int32_t D, float* out_tile, int32_t ldo,
+-                      const nd_item<1>& it, std::string* err) {
++                      const nd_item<1>& it, std::string* err,
++                      bool k_in_slm = false) {
+ #if defined(__SYCL_DEVICE_ONLY__)
+     (void)err;
+     auto sg = it.get_sub_group();
+     const int32_t sg_id =
+-        static_cast<int32_t>(sg.get_group_id().get_linear_id());
++        static_cast<int32_t>(sg.get_group_linear_id());
+     const int32_t num_sgs =
+-        static_cast<int32_t>(sg.get_group_range().get_linear_id());
++        static_cast<int32_t>(sg.get_group_linear_range());
+ 
+     const int32_t num_row_tiles = (tq + kJMTile - 1) / kJMTile;
+     const int32_t num_col_tiles = D / kJMTile;
+@@ -348,23 +426,29 @@
+         const int32_t d0 = dc * kJMTile;
+ 
+         // Accumulate into the existing out values (online-softmax state).
+-        xmx_detail::AccTile acc(sg);
++        xmx_detail::AccDynTile acc;
+         jm_load_acc(acc, out_tile + static_cast<size_t>(r0) * ldo + d0,
+                     sg, kRowMajor, static_cast<size_t>(ldo));
+ 
+         for (int32_t kc = 0; kc < k_chunks; ++kc) {
+             const int32_t k0 = kc * kJMTile;
+             // A = P rows [r0, r0+16) x c [k0, k0+16), row-major (SLM bf16)
+-            xmx_detail::ABfTile a_tile(sg);
++            xmx_detail::ARowTile a_tile;
+             jm_load_a(a_tile,
+                       as_sycl_bf16(p_bf16 + static_cast<size_t>(r0) * p_ld + k0),
+                       sg, kRowMajor, static_cast<size_t>(p_ld));
+             // B = V rows [k0, k0+16) x d [d0, d0+16), row-major (global)
+-            xmx_detail::BBfTile b_tile(sg);
+-            jm_load_b(b_tile,
+-                      as_sycl_bf16(v_base + static_cast<size_t>(k0) * v_row_stride + d0),
+-                      sg, kRowMajor,
+-                      static_cast<size_t>(v_row_stride));
++            xmx_detail::BRowTile b_tile;
++            if (k_in_slm) {
++                jm_load_b(b_tile,
++                          as_sycl_bf16(v_base + static_cast<size_t>(k0) * v_row_stride + d0),
++                          sg, kRowMajor, static_cast<size_t>(v_row_stride));
++            } else {
++                jm_load_b_global(
++                    b_tile,
++                    as_sycl_bf16(v_base + static_cast<size_t>(k0) * v_row_stride + d0),
++                    sg, static_cast<size_t>(v_row_stride));
++            }
+             jm_mul_add(acc, a_tile, b_tile, sg);
+         }
+ 
+@@ -565,9 +649,12 @@
+ // WG (h=0, kb=0) of kernel A also zeroes the workspace stats block.
+ // ===========================================================================
+ 
+-// Device SLM atomic add (local space); returns the PREVIOUS value. Host
+-// passes of the kernel lambda compile the fallback branch; it never
+-// executes there.
++// Device atomic add. The accessor is chosen from an explicit address-space
++// pointer type (SYCL 2020: atomic_ref over a decorated pointer is a valid
++// form on DPC++ 2026.2) rather than sycl::access::address_space. Host
++// passes of the kernel lambda compile the plain fallback; it never executes
++// there (phase 27: the perf1 revision's qualified-form atomic_ref was not
++// compiled on DPC++ 2026.2 — this form is the conservative spelling).
+ inline uint32_t slm_atomic_add_u32(uint32_t* p, uint32_t v) {
+ #if defined(__SYCL_DEVICE_ONLY__)
+     sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed,
+@@ -646,11 +733,15 @@
+     float* __restrict q_blk_mean,         // [H,NQ,D]
+     __hip_bfloat16* __restrict proxy,     // [H,NQ,NK] ordered
+     int32_t S_q, int32_t H, int32_t D, int32_t NQ, int32_t NK,
++    // phase 27 (p27 patch): the SLM scratch accessor is constructed by the
++    // command group (handler&) and passed in — a range/no_init brace-init
++    // inside a kernel body does not compile with oneAPI 2026.2 (same fix the
++    // phase 22/25 build had to make for the fused kernel's accessors).
++    local_accessor<float, 1> smem_qm,
+     nd_item<1> it) {
+     const int32_t wid = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_wgs = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+-    local_accessor<float, 1> smem_qm{range<1>(kMaxD), no_init};
+ 
+     // WG-loop over (h, qb) slots: launch stays <= 98,304 work-items.
+     for (int32_t idx = wid; idx < H * NQ; idx += num_wgs) {
+@@ -756,6 +847,18 @@
+             }
+         }
+         *cnt = static_cast<uint32_t>(fcnt);
++        // phase 27 (p27 patch): publish the forced list into the caller's
++        // candidate list.  The perf1 revision enumerated the forced entries
++        // into `forced[]` only and never copied them to `list_out`
++        // (Phase 4 writes list_out[forced_cnt + at] for the histogram picks),
++        // so sel_list[0..forced_cnt) was uninitialized garbage — and when
++        // R == topk - forced_cnt == 0 (sink+diagonal already fill the whole
++        // budget: the small-NK case) nothing was written at all: the block
++        // loop read garbage kb -> klen <= 0 -> every block skipped ->
++        // xmx_blocks == 0 and all-zero output (Phase 27 sanity run).
++        for (int32_t i = 0; i < fcnt && i < kTopkCap; ++i) {
++            list_out[i] = static_cast<uint16_t>(forced[i]);
++        }
+     }
+     it.barrier();
+     const int32_t forced_cnt = static_cast<int32_t>(*cnt);
+@@ -883,7 +986,7 @@
+         const int32_t d = e % D;
+         dst[e] = (r < tokens_valid)
+             ? src_base[static_cast<size_t>(tok0 + r) * row_stride + c0 + d]
+-            : __hip_bfloat16(0);
++            : __hip_bfloat16{};
+     }
+ }
+ 
+@@ -911,18 +1014,26 @@
+     int32_t S_q, int32_t S_kv, int32_t H, int32_t D, float attn_scale,
+     float topk_ratio, int32_t topk_min, int32_t topk_cap,
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal, bool reweight_tail,
+-    int32_t NQ, int32_t NK, bool use_xmx, bool kv_staged, nd_item<1> it) {
++    int32_t NQ, int32_t NK, bool use_xmx, bool kv_staged,
++    // phase 27 (p27 patch): the four local_accessors are constructed by the
++    // command group (handler&) in launch_attn_sparse_xpu and passed in as
++    // kernel arguments. Inside a kernel body a range/no_init brace-init did
++    // not compile with oneAPI 2026.2 (the phase 22/25 build made the same
++    // change; see XPU_PORT_PHASE25.md); the number of SLM local-accessor
++    // base pointers does not depend on kv_staged here — the KV range is
++    // sized by the command group for the staged or unstaged variant.
++    local_accessor<__hip_bfloat16, 1> smem_q,
++    local_accessor<float, 1> smem_s,
++    local_accessor<float, 1> smem_o,
++    local_accessor<__hip_bfloat16, 1> smem_kv,
++    nd_item<1> it) {
+     const int32_t slot = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_slots = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+ 
+     // SLM: staged variant = exactly 128 KiB on the B70 (see layout comment at
+     // the constants above); unstaged = 64 KiB, K/V tiles read from global.
+-    local_accessor<__hip_bfloat16, 1> smem_q{range<1>(kSmemQElems), no_init};
+-    local_accessor<float, 1> smem_s{range<1>(kSmemSElems), no_init};
+-    local_accessor<float, 1> smem_o{range<1>(kSmemOElems), no_init};
+-    local_accessor<__hip_bfloat16, 1> smem_kv{
+-        range<1>(kv_staged ? kKvBufs * kKvBufElems : 1), no_init};
++    // The buffers arrive as kernel arguments (handler-side local_accessor).
+ 
+     for (int32_t idx = slot; idx < H * NQ; idx += num_slots) {
+         const int32_t h = idx / NQ;
+@@ -954,7 +1065,7 @@
+             smem_q[e] = (r < tlen)
+                 ? q_bf16[static_cast<size_t>(t) * q_stride +
+                          static_cast<size_t>(h) * D + d]
+-                : __hip_bfloat16(0);
++                : __hip_bfloat16{};
+         }
+         it.barrier();
+ 
+@@ -981,6 +1092,21 @@
+                 }
+             }
+         }
++        // phase 27 (p27 patch): sel_list lives in the smem_o region (scratch
++        // borrowed from the O buffer), but the pooled-tail phase below uses
++        // the SAME region as its reduction scratch (smem_o[tid] = my_max,
++        // the max/sum trees, the tail_vec publish) BEFORE O init — it
++        // overwrites the candidate list before the exact-block loop reads it
++        // (small shape: sel_list[0..2) became {0,0}; both iterations ran
++        // block 0; xmx_blocks=2; output == block0-only attention).
++        // Keep the candidate list in the workspace exact_idx slice (device
++        // global memory, written by thread 0 above, read-only afterwards):
++        // the barrier makes the writes visible to the whole workgroup, and
++        // the list survives the tail-reduction scratch reuse.
++        // (sel_list / the smem_o scratch remain the cooperative-selection
++        // scratch only; the list is no longer read from there.)
++        it.barrier();
++        const uint16_t* cand = exact_idx;  // == exact_idx_ws slice (never null)
+ 
+         // ---- 3. Pooled tail (unselected blocks) -> initial online-softmax
+         //      state. Uses smem_o as reduction scratch BEFORE O accumulation
+@@ -990,7 +1116,7 @@
+         float l_i = 0.0f;
+         float my_max = kNegInf;
+         for (int32_t kb = tid; kb < NK; kb += kThreadsPerWG) {
+-            if (is_selected(sel_list, cand_cnt, kb)) continue;
++            if (is_selected(cand, cand_cnt, kb)) continue;
+             const int32_t kb_len =
+                 (std::max)(0, (std::min)(kBlockTokens, S_kv - kb * kBlockTokens));
+             if (kb_len <= 0) continue;
+@@ -1016,7 +1142,7 @@
+         const bool have_tail = (NK > 0) && (tail_m > 0.5f * kNegInf);
+         if (have_tail) {
+             for (int32_t kb = tid; kb < NK; kb += kThreadsPerWG) {
+-                if (is_selected(sel_list, cand_cnt, kb)) continue;
++                if (is_selected(cand, cand_cnt, kb)) continue;
+                 const int32_t kb0 = kb * kBlockTokens;
+                 const int32_t kb_len =
+                     (std::max)(0, (std::min)(kBlockTokens, S_kv - kb0));
+@@ -1078,7 +1204,7 @@
+         __hip_bfloat16* kv_base = &smem_kv[0];
+         uint32_t xmx_cnt = 0, scalar_cnt = 0;
+         if (kv_staged && cand_cnt > 0) {
+-            const int32_t kb0 = static_cast<int32_t>(sel_list[0]);
++            const int32_t kb0 = static_cast<int32_t>(cand[0]);
+             const int32_t kv0 = kb0 * kBlockTokens;
+             const int32_t kl0 =
+                 (std::max)(0, (std::min)(kBlockTokens, S_kv - kv0));
+@@ -1089,7 +1215,7 @@
+             it.barrier();
+         }
+         for (int32_t bi = 0; bi < cand_cnt; ++bi) {
+-            const int32_t kb = static_cast<int32_t>(sel_list[bi]);
++            const int32_t kb = static_cast<int32_t>(cand[bi]);
+             const int32_t k0 = kb * kBlockTokens;
+             const int32_t klen =
+                 (std::max)(0, (std::min)(kBlockTokens, S_kv - k0));
+@@ -1115,7 +1241,8 @@
+             if (xmx_ok) {
+                 xmx_qk_bf16_impl(&smem_q[0], D, k_ptr, k_ld,
+                                  tlen, klen, D, attn_scale,
+-                                 &smem_s[0], kBlockTokens, it, nullptr);
++                                 &smem_s[0], kBlockTokens, it, nullptr,
++                                 /*k_in_slm=*/kv_staged);
+             } else {
+                 scalar_qk_tile(&smem_q[0], tlen, D, k_ptr, k_ld,
+                                klen, D, attn_scale,
+@@ -1154,11 +1281,11 @@
+                     }
+                     l_i += row_sum;
+                     for (int32_t c = klen; c < kBlockTokens; ++c) {
+-                        p_row[c] = __hip_bfloat16(0);
++                        p_row[c] = __hip_bfloat16{};
+                     }
+                 } else if (tid < kBlockTokens) {
+                     for (int32_t c = 0; c < kBlockTokens; ++c) {
+-                        p_row[c] = __hip_bfloat16(0);
++                        p_row[c] = __hip_bfloat16{};
+                     }
+                 }
+                 it.barrier();  // P + rescaled O visible to PV
+@@ -1198,14 +1325,14 @@
+                         p_row[c] = __hip_bfloat16(f32_to_bf16_rne(s_row[c]));
+                     }
+                     for (int32_t c = klen; c < kBlockTokens; ++c) {
+-                        p_row[c] = __hip_bfloat16(0);
++                        p_row[c] = __hip_bfloat16{};
+                     }
+                 } else if (tid < kBlockTokens) {
+                     __hip_bfloat16* p_row =
+                         reinterpret_cast<__hip_bfloat16*>(&smem_s[0]) +
+                         static_cast<size_t>(tid) * kBlockTokens;
+                     for (int32_t c = 0; c < kBlockTokens; ++c) {
+-                        p_row[c] = __hip_bfloat16(0);
++                        p_row[c] = __hip_bfloat16{};
+                     }
+                 }
+                 it.barrier();  // P bf16 + rescaled O visible to PV
+@@ -1213,7 +1340,7 @@
+ 
+             // -- prefetch K/V of the next block into the other buffer --
+             if (kv_staged && bi + 1 < cand_cnt) {
+-                const int32_t kbn = static_cast<int32_t>(sel_list[bi + 1]);
++                const int32_t kbn = static_cast<int32_t>(cand[bi + 1]);
+                 const int32_t k0n = kbn * kBlockTokens;
+                 const int32_t kln =
+                     (std::max)(0, (std::min)(kBlockTokens, S_kv - k0n));
+@@ -1232,7 +1359,8 @@
+                         ? kv_cur
+                         : reinterpret_cast<const __hip_bfloat16*>(&smem_s[0]),
+                     kBlockTokens, tlen, klen, v_ptr, v_ld,
+-                    D, &smem_o[0], D, it, nullptr);
++                    D, &smem_o[0], D, it, nullptr,
++                    /*k_in_slm=*/kv_staged);
+             } else {
+                 scalar_pv_tile(
+                     kv_staged
+@@ -1272,10 +1400,15 @@
+ // Host API
+ // ===========================================================================
+ 
+-// SLM budget guard: the fused kernel's three local accessors must stay within
+-// the Xe-HPG 64 KiB workgroup limit.
++// SLM budget guards. The unstaged variant's three local accessors stay within
++// the Xe-HPG 64 KiB workgroup limit; the staged variant adds the K/V double
++// buffer and must be exactly the B70 128 KiB local_mem_size (already guarded
++// by the static_assert next to the layout constants).
+ static_assert(2 * kSmemQElems + 4 * kSmemSElems + 4 * kSmemOElems == 65536,
+               "SLM budget must be exactly 64 KiB at D=128 (see NOTES-IMPL.md)");
++// The staged variant = the three buffers above + 64 KiB K/V double buffer
++// (2 buffers x (K|V) x 16 KiB) == 128 KiB; kSlmStagedBytes already checks
++// this at the layout constants (kSlmStagedBytes == 131072).
+ 
+ size_t sparse_workspace_bytes(int32_t S_q, int32_t S_kv, int32_t H,
+                               const SparseAttnConfig& cfg) {
+@@ -1368,13 +1501,14 @@
+     // lane-0-only normalization bug) + proxy dots from k_blk_mean.
+     return q.submit([&](handler& cgh) {
+         cgh.depends_on(ev_kmeans);
++        local_accessor<float, 1> smem_qm{range<1>(kMaxD), cgh};
+         cgh.parallel_for(
+             nd_range<1>(range<1>(static_cast<size_t>(wgs_b) * kThreadsPerWG),
+                         range<1>(kThreadsPerWG)),
+             [=](nd_item<1> it) {
+                 sparse_proxy_kernel(static_cast<const __hip_bfloat16*>(q_bf16),
+                                     q_stride, k_blk_mean, q_blk_mean, proxy,
+-                                    S_q, H, D, NQ, NK, it);
++                                    S_q, H, D, NQ, NK, smem_qm, it);
+             });
+     });
+ }
+@@ -1424,7 +1558,7 @@
+     const int32_t num_wgs = min(kMaxWorkgroups, max(1, H * NQ));
+     range<1> gws(static_cast<size_t>(num_wgs) * kThreadsPerWG);
+     range<1> lws(kThreadsPerWG);
+-    const bool use_xmx = sparse_xmx_available(q);
++    bool use_xmx = sparse_xmx_available(q);
+     // K/V SLM staging + double-buffering needs the full 128 KiB layout
+     // (exactly kSlmStagedBytes; B70 reports local_mem_size = 131072).
+     // Orthogonal to the XMX gate: the scalar path benefits from staging too.
+@@ -1435,22 +1569,42 @@
+         slm_avail = 0;
+     }
+     const bool kv_staged = slm_avail >= kSlmStagedBytes;
+-    return q.parallel_for(
+-        nd_range<1>(gws, lws),
+-        [=](nd_item<1> it) {
+-            attn_sparse_fused_xmx_kernel(
+-                static_cast<const __hip_bfloat16*>(q_bf16), q_row_stride,
+-                static_cast<const __hip_bfloat16*>(k_bf16), kv_row_stride,
+-                static_cast<const __hip_bfloat16*>(v_bf16), kv_row_stride,
+-                static_cast<__hip_bfloat16*>(out_bf16),
+-                static_cast<int64_t>(H) * D,
+-                q_blk_mean, k_blk_mean, proxy, v_scale, gm_q,
+-                exact_idx_ws, exact_cnt_ws, stats,
+-                S_q, S_kv, H, D, attn_scale,
+-                cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
+-                cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal, cfg.reweight_tail,
+-                NQ, NK, use_xmx, kv_staged, it);
+-        });
++#ifdef XPU_SPARSE_FORCE_SCALAR
++    // phase 24 test hook (restored in phase 27: NIMNIM's perf1 revision
++    // defined it in the phase-25 driver contract but sparse_xmx_available
++    // no longer checked it, so the scalar test binary silently ran XMX).
++    // Never defined in production builds.
++    use_xmx = false;
++#endif
++    // The SLM local_accessors are created in the command group: the staged
++    // variant requests exactly kSlmStagedBytes (128 KiB), the unstaged
++    // fallback only the three 64 KiB buffers (K/V read from global memory).
++    return q.submit([&](handler& h) {
++        local_accessor<__hip_bfloat16, 1> smem_q{range<1>(kSmemQElems), h};
++        local_accessor<float, 1> smem_s{range<1>(kSmemSElems), h};
++        local_accessor<float, 1> smem_o{range<1>(kSmemOElems), h};
++        local_accessor<__hip_bfloat16, 1> smem_kv{
++            range<1>(kv_staged ? static_cast<size_t>(kKvBufs) * kKvBufElems
++                               : size_t(1)),
++            h};
++        h.parallel_for(
++            nd_range<1>(gws, lws),
++            [=](nd_item<1> it) {
++                attn_sparse_fused_xmx_kernel(
++                    static_cast<const __hip_bfloat16*>(q_bf16), q_row_stride,
++                    static_cast<const __hip_bfloat16*>(k_bf16), kv_row_stride,
++                    static_cast<const __hip_bfloat16*>(v_bf16), kv_row_stride,
++                    static_cast<__hip_bfloat16*>(out_bf16),
++                    static_cast<int64_t>(H) * D,
++                    q_blk_mean, k_blk_mean, proxy, v_scale, gm_q,
++                    exact_idx_ws, exact_cnt_ws, stats,
++                    S_q, S_kv, H, D, attn_scale,
++                    cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
++                    cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal, cfg.reweight_tail,
++                    NQ, NK, use_xmx, kv_staged,
++                    smem_q, smem_s, smem_o, smem_kv, it);
++            });
++    });
+ }
+ 
+ bool sparse_read_stats(queue& q, const void* workspace,
+diff -ruN perf1/xpu-sparse-attn/tests/test_sparse_attn.cpp p27/xpu-sparse-attn/tests/test_sparse_attn.cpp
+--- perf1/xpu-sparse-attn/tests/test_sparse_attn.cpp	2026-12-23 15:42:06.193647432 +0000
++++ p27/xpu-sparse-attn/tests/test_sparse_attn.cpp	2026-12-23 15:42:06.200647436 +0000
+@@ -92,7 +92,12 @@
+ // ---------------------------------------------------------------------------
+ static void test_topk_ratio() {
+     section("topk_ratio_for_relL2 clamping & monotonic");
+-    check(topk_ratio_for_relL2(0.05f) >= topk_ratio_for_relL2(0.01f),
++    // phase 27 (p27 patch: restore the phase 22 test fix). topk_ratio_for_relL2
++    // is monotone DECREASING in the relL2 target (a stricter/lower target
++    // needs a larger topk ratio), so a higher target must give a lower-or-
++    // equal ratio: ratio(0.01) >= ratio(0.05). NIMNIM's perf1 test revision
++    // compared the two the other way round and always failed.
++    check(topk_ratio_for_relL2(0.01f) >= topk_ratio_for_relL2(0.05f),
+           "higher relL2 target -> lower or equal ratio");
+     check(topk_ratio_for_relL2(0.001f) >= 0.05f, "clamped to min 0.05");
+     check(topk_ratio_for_relL2(0.50f) <= 0.50f, "clamped to max 0.50");
+@@ -195,13 +200,21 @@
+     const uint16_t nb = f32_to_bf16_rne(nan_v);
+     check(((nb & 0x7F80u) == 0x7F80u) && ((nb & 0x007Fu) != 0u), "NaN -> NaN pattern");
+ 
+-    // Round trip: every bf16 bit pattern converts back to itself exactly.
++    // Round trip: every finite/non-NaN bf16 bit pattern converts back to
++    // itself exactly. phase 27 (p27 patch: restore the phase 22 fix that
++    // NIMNIM's perf1 test revision dropped): NaN payloads are NOT
++    // bit-preserved by design — f32_to_bf16_rne sets the quiet bit
++    // (| 0x0040), so a signalling NaN pattern comes back with the quiet bit
++    // set. Skip the NaN patterns (exp == 0xFF and mantissa != 0) in the
++    // sweep; infinity still round-trips.
+     bool rt = true;
+     for (uint32_t b = 0; b < 65536; b += 97) {  // deterministic stride sweep
+         const uint16_t bits = static_cast<uint16_t>(b);
++        const bool is_nan = ((bits & 0x7F80u) == 0x7F80u) && ((bits & 0x007Fu) != 0u);
++        if (is_nan) continue;
+         if (f32_to_bf16_rne(bf16_bits_to_f32(bits)) != bits) { rt = false; break; }
+     }
+-    check(rt, "bf16 -> f32 -> bf16 round trip (stride-97 sweep)");
++    check(rt, "bf16 -> f32 -> bf16 round trip (stride-97 sweep, non-NaN)");
+ 
+     // Ordered-fp16: monotone over negatives, zero, positives.
+     bool mono = true;
+@@ -307,6 +320,14 @@
+     }
+ 
+     // f64 reference attention for each row (softmax over the single block).
++    // phase 27 (p27 patch: restore the phase 22 fix that NIMNIM's perf1 test
++    // revision dropped): the pipeline includes a synthetic decoded "tail"
++    // state (tail_m, tail_l, tail_vec) — the reference must include the same
++    // tail contribution or the comparison is apples-to-oranges (the
++    // prototype ref omitted the tail and relL2 was 0.11; including it gives
++    // ~2e-3, which is the bf16 P/Q/K/V rounding level).
++    const float tail_m = 0.125f * kScale, tail_l = 2.0f;
++    const float tail_vec = 0.03125f * kScale;
+     double ref[TQ][D];
+     for (int32_t r = 0; r < TQ; ++r) {
+         double mx = -1e300;
+@@ -317,11 +338,15 @@
+             s[c] = dot * kScale;
+             mx = (std::max)(mx, s[c]);
+         }
++        mx = (std::max)(mx, (double)tail_m);
+         double l = 0.0;
+         for (int32_t c = 0; c < TK; ++c) { s[c] = std::exp(s[c] - mx); l += s[c]; }
++        const double tail_w = (double)tail_l * std::exp((double)tail_m - mx);
++        l += tail_w;
+         for (int32_t d = 0; d < D; ++d) {
+             double o = 0.0;
+             for (int32_t c = 0; c < TK; ++c) o += s[c] * (double)V[c][d];
++            o += tail_w * (double)tail_vec;
+             ref[r][d] = o / l;
+         }
+     }

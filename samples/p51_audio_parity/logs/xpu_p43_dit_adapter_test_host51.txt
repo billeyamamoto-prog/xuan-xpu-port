@@ -1,0 +1,459 @@
+=== RealDiTAdapter: interface / lifecycle / fallback ===
+  PASS no backend: probe fails
+  PASS no backend: error says no backend
+  PASS no backend: stage fails
+  PASS no backend: plan is 0
+  PASS hidden_size default 5376
+  PASS not staged by default
+  PASS no backend: forward_step fails
+  PASS stage before probe fails
+  PASS probe with CPU backend
+  PASS not staged until stage()
+  PASS stage with CPU backend
+  PASS is_staged true after stage()
+  PASS plan forwarded (64 MiB synthetic)
+  PASS configure_latent_geometry sets numel
+  PASS forward_step with CPU backend
+  PASS CPU backend velocity finite
+  PASS CPU backend wrote velocity
+  PASS release resets staged
+  PASS failing backend: probe fails
+  PASS failing backend: error propagated
+  PASS failing backend: forward_step fails
+  PASS forward_step before probe fails
+  PASS probe ok
+  PASS forward_step before stage fails
+  PASS probe
+  PASS stage
+  PASS negative sigma_v rejected
+  PASS null out_velocity rejected
+  PASS null hidden rejected
+=== CFG wiring: forward_step_cfg ===
+  PASS cfg=1 forward_step_cfg succeeds
+  PASS cfg=1 => single (positive) branch call
+  PASS cfg=1 => no negative branch
+  PASS cfg=1 => velocity = positive
+  PASS forward_step positive
+  PASS cfg=1 identical to forward_step
+  PASS cfg>1 forward_step_cfg succeeds
+  PASS cfg>1 => two branch calls
+  PASS cfg blend math v=v_pos+cfg*(v_pos-v_neg)
+  PASS neg branch counted
+  PASS forward calls = 2
+  PASS cfg>1 no neg embed => succeeds
+  PASS cfg>1 no neg embed => single branch
+  PASS velocity = positive only
+  PASS cfg_scale < 1.0 rejected
+  PASS lock_audio path succeeds
+  PASS lock_audio forwarded to backend
+=== IDiT additive hooks: default forward_step_cfg / geometry ===
+  PASS DiTPlaceholder probe
+  PASS DiTPlaceholder stage
+  PASS default forward_step_cfg works for DiTPlaceholder
+  PASS default configure_latent_geometry is a no-op
+  PASS HostDiT probe
+  PASS HostDiT stage
+  PASS HostDiT forward_step still reports needs B70/SYCL
+  PASS HostDiT forward_step_cfg default forwards and still reports needs B70/SYCL
+=== stage boundary buffer allocator (host stub) + StagePlanManager ===
+  PASS staged plan still fits (B70 analog)
+  PASS staged plan required <= budget
+  PASS host alloc returns a handle
+  PASS alloc counted
+  PASS live bytes tracked
+  PASS free counted
+  PASS live bytes back to 0 after free
+  PASS free(nullptr) is a no-op
+  PASS install plan (no allocator)
+  PASS allocator not set
+  PASS run_all_stages (no allocator)
+  PASS no allocator => no stage buffer
+  PASS install plan (allocator)
+  PASS load Stage B1 allocates buffer
+  PASS Stage B1 buffer allocated at load
+  PASS B1 stage resident_bytes > 0
+  PASS B1 buffer bytes == stage.resident_bytes
+  PASS allocator alloc called once
+  PASS enter Stage B1
+  PASS buffer still alive while running
+  PASS finish Stage B1 frees buffer
+  PASS buffer freed at finish (stage boundary)
+  PASS allocator free called at boundary
+  PASS no live stage buffers after finish
+  PASS install coverage plan
+  PASS run_all_stages with allocator
+  PASS one alloc per stage
+  PASS one free per stage
+  PASS all stage buffers freed
+  PASS peak resident matches plan peak
+  PASS install plan
+  PASS alloc failure => load_stage fails
+  PASS alloc failure error propagated
+  PASS failed load leaves stage Unloaded
+  PASS sycl allocator with no queue => nullptr
+  PASS sycl allocator no-queue error message
+=== pipeline with RealDiTAdapter (CPU backend) + CFG wiring ===
+  PASS configure (cfg=2, neg prompt)
+  PASS prepare (staged plan + RealDiTAdapter)
+  PASS is_prepared
+  PASS run() reaches Stage D (RealDiTAdapter CPU backend + CFG)
+  PASS CFG active => at least 2 forward calls (pos+neg per step)
+  PASS negative branch called
+  run() stopped at: video decode failed: HostVideoVae::decode: needs B70/SYCL implementation (host stub only; device module not available in this build)
+  PASS released
+=== pipeline CFG identity (cfg=1.0 => single branch) ===
+  PASS configure (cfg=1)
+  PASS prepare (cfg=1)
+  PASS run() reaches Stage D (cfg=1 identity)
+  PASS cfg=1 => no negative branch calls
+  PASS cfg=1 => one call per step
+=== Phase 45: P6DiTBackend (fake runtime) lifecycle + mapping ===
+  PASS runtime bound
+  PASS not staged initially
+  PASS forward before probe/stage fails
+  PASS probe ok with runtime
+  PASS probe rejects empty path
+  PASS stage opens the runtime (weights)
+  PASS open called once
+  PASS is_staged after stage
+  PASS hidden_size 5376
+  PASS plan_device_bytes > 0 with runtime
+  PASS phase 47: plan_device_bytes uses the runtime plan callback (measured)
+  PASS forward with video-only latent succeeds
+  PASS reset called with S=text+video rows, M>=2
+  PASS embed called for video and text rows (2)
+  PASS text embed kind 2 with text_len rows
+  PASS upload called once
+  PASS implicit layout = text + video segments
+  PASS text segment triple (0,text_len, t_row*3+1)
+  PASS video segment triple (text_len.., tag 0)
+  PASS forward_fp called with 4 video rows, no audio rows
+  PASS velocity at latent [0,0,0,0] = -row0 c0 = 0
+  PASS unpatchify maps (c,di,dj) k=1 to latent (t=0,y=0,x=1)
+  PASS unpatchify maps channel c=1 to latent offset 16
+  PASS velocity written
+  PASS close called on release
+  PASS not staged after release
+=== Phase 45: P6DiTBackend shape validation + fail-closed paths ===
+  PASS out_velocity_numel < hidden_numel rejected
+  PASS hidden_numel not matching geometry rejected
+  PASS missing text condition rejected
+  PASS hidden_size != 5376 rejected
+  PASS negative sigma rejected
+  PASS null hidden rejected
+  PASS unset latent geometry rejected
+  PASS runtime forward failure propagates
+  PASS runtime error message included
+  PASS forward recovers after clearing failure
+=== Phase 45: P6DiTBackend audio tail + explicit segments + audio_t ===
+  PASS forward with audio tail + segments succeeds
+  PASS S = text 2 + audio 4 + video 4; M>=2
+  PASS embed called for video, audio and text (3)
+  PASS explicit 3 segments forwarded
+  PASS audio segment triple tag 2
+  PASS forward receives 4 audio rows + 4 video rows
+  PASS invalid segment kind rejected
+  PASS audio tail without audio_t accepted
+  PASS non-32 tail rejected
+=== Phase 45: P6DiTBackend host build (no runtime) stays fail-closed ===
+  PASS no runtime => probe fails
+  PASS probe error says needs B70/SYCL
+  PASS no runtime => stage fails
+  PASS no runtime => forward fails
+  PASS no runtime => plan 0
+  PASS no runtime => not staged
+  PASS RealDiTAdapter+P6(no runtime) probe fails
+  PASS RealDiTAdapter propagates P6DiTBackend error (or runtime present)
+=== Phase 45: RealDiTAdapter CFG over P6DiTBackend (fake runtime) ===
+  PASS adapter probe over P6
+  PASS adapter stage over P6
+  PASS forward_step_cfg over P6 succeeds
+  PASS CFG: two P6 forward calls (pos + neg)
+  PASS neg branch counted
+=== Phase 45: audio velocity out + CFG blend (RealDiTAdapter) ===
+  PASS audio not supported before geometry
+  PASS audio supported after set_audio_geometry
+  PASS forward_step_cfg_audio (cfg>1, lock_audio=false) succeeds
+  PASS two branch calls (pos + neg)
+  PASS video blend v_pos + cfg*(v_pos-v_neg)
+  PASS audio blend a_pos + cfg*(a_pos-a_neg)
+  PASS forward_step_cfg_audio (lock_audio=true) succeeds
+  PASS lock_audio: still two branch calls
+  PASS lock_audio: audio = positive branch
+  PASS lock_audio: video still blended
+  PASS forward_step_cfg_audio (cfg=1) succeeds
+  PASS cfg=1 => single branch
+  PASS cfg=1: audio = positive
+  PASS no audio out => video-only CFG succeeds
+  PASS video-only CFG still runs two branches
+  PASS video-only CFG blend
+  PASS CpuReferenceDiTBackend audio CFG succeeds
+  PASS CpuReferenceDiTBackend fills audio velocity out
+=== Phase 45: P6DiTBackend audio velocity out (fake runtime) ===
+  PASS forward with audio velocity out succeeds
+  PASS audio velocity out written = -audio rows (negation)
+=== Phase 45: pipeline Stage D PCM fill (host stub audio VAE + recording mux) ===
+  PASS configure (pcm test)
+  PASS prepare (pcm test)
+  PASS run reaches mux with PCM-filled AudioLatent
+  PASS audio VAE decode called
+  PASS mux called once
+  PASS AudioLatent::pcm attached to mux
+  PASS mux PCM pointer == decode output buffer
+  PASS pcm_channels = 2
+  PASS pcm_samples = latent_t*800 (latent_t=2)
+  PASS decode output buffer == PCM attached to mux
+  PASS PCM content written by decode (observed inside mux)
+=== Phase 46: P6DiTBackend RoPE tables built + uploaded (fake runtime) ===
+  PASS rope.inv_freq accepted (16 values)
+  PASS rope_inv_freq_ok
+  PASS null inv_freq rejected
+  PASS probe ok
+  PASS stage ok
+  PASS forward with audio tail + RoPE succeeds
+  PASS S = text_len + audio_rows + video_rows = 11
+  PASS M = 4 unique timesteps (validated build_t_rows)
+  PASS tvals = {t_v, t_a, 0.999, 1.0}
+  PASS upload got non-null cos/sin tables
+  PASS upload cos table [S,48]
+  PASS upload sin table [S,48]
+  PASS text_rope called once
+  PASS text_rope cos [text_len,48]
+  PASS cos row 0 (t=0) = 1 (cosine table)
+  PASS sin row 0 (t=0) = 0
+  PASS cos row 1 col 0 = cos(1*inv_freq[0])
+  PASS audio row 3 (t=3): axis-0 cos = cos(3*inv_freq[0])
+  PASS audio row 3 (w=0): axis-2 cos = 1
+  PASS RoPE tables all finite
+  PASS last_text_rope_uploaded
+  PASS diagnostic table kept
+  PASS probe (no inv_freq)
+  PASS stage (no inv_freq)
+  PASS forward without inv_freq fails closed
+  PASS error mentions rope.inv_freq
+  PASS no upload without RoPE tables
+=== Phase 46: describe_layout + audio tail/cond rows interface ===
+  PASS describe_layout (video+audio)
+  PASS describe_layout rows 4/4/3
+  PASS describe_layout seq_len 11
+  PASS describe_layout M = 4 (validated table)
+  PASS describe_layout implicit 3 segments
+  PASS forward with audio tail succeeds
+  PASS 3 embed calls (video, audio, text)
+  PASS embed kinds 0/1/2 all called
+  PASS forward video 4 + audio 4 rows
+  PASS audio velocity out = -audio row value
+  PASS audio row indices start at text_len
+  PASS video row indices start at text_len+audio_rows
+  PASS audio_t inconsistent with audio tail rejected
+  PASS odd audio tail rejected
+=== Phase 46: P6DiTBackend cond rows (CondVideo + RefAudio segments) ===
+  PASS describe_layout (cond rows)
+  PASS describe_layout cond rows 4 + 4
+  PASS describe_layout S = 19
+  PASS describe_layout M = 4 (t_v, t_a, cond 0.999/1.0 labels)
+  PASS forward with cond rows succeeds
+  PASS reset S = 19 (text+cond+audio+video)
+  PASS reset M = 4 unique timesteps
+  PASS 5 embed calls (video, cond_video, audio, cond_audio, text)
+  PASS target rows still 4 / 4
+  PASS 5 segment triples uploaded
+  PASS cond video segment rows 3..7
+  PASS cond video tag 0 (video modality)
+  PASS ref audio segment rows 7..11
+  PASS ref audio tag 2 (audio modality)
+  PASS tvals contain cond video label 0.999
+  PASS tvals contain cond audio label 1.0
+  PASS CondVideo rows without cond_video rejected
+  PASS segments not covering S rejected
+=== Phase 46: host-visible PCM allocator + device->host PCM copy ===
+  PASS host-visible allocator returns a buffer (no queue)
+  PASS host-visible flag
+  PASS buffer is host readable
+  PASS free(nullptr) is a no-op
+  PASS queue-bound host-visible allocator works (host stub)
+  PASS pcm_copy_device_to_host (no queue) ok
+  PASS PCM copied exactly (host stub)
+  PASS null device PCM rejected
+  PASS null PCM error message
+  PASS zero samples is a no-op success
+  PASS pcm_copy_device_to_host(queue) ok
+  PASS PCM copied via queue memcpy
+  PASS configure (pcm46 test)
+  PASS prepare (pcm46 test)
+  PASS run reaches mux (pcm46 test)
+  PASS mux called once (pcm46)
+  PASS PCM channels 2 / samples latent_t*800
+  PASS PCM content observed by mux = 0.75
+=== Phase 47: cond rows parity vs p6_layout.py (kf + refs) ===
+  PASS cond parity [kf0]: positions built
+  PASS cond parity [kf0]: rows == reference
+  PASS cond parity [kf0]: positions maxabs <= 1e-6 (got 0.000e+00)
+  PASS cond parity [kf0]: cos/sin built
+  PASS cond parity [kf0]: cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS cond parity [kf0]: sin maxabs <= 1e-5 (got 5.960e-08)
+  PASS cond parity [kf0]: text cos/sin built
+  PASS cond parity [kf0]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS cond parity [kf0]: fake-runtime forward ok
+  PASS cond parity [kf0]: S == reference
+  PASS cond parity [kf0]: M == reference unique_t count
+  PASS cond parity [kf0]: tvals match unique_t (maxabs 1.287e-08)
+  PASS cond parity [kf0]: mod segments match reference (n=4)
+  PASS cond parity [kf2]: positions built
+  PASS cond parity [kf2]: rows == reference
+  PASS cond parity [kf2]: positions maxabs <= 1e-6 (got 3.333e-09)
+  PASS cond parity [kf2]: cos/sin built
+  PASS cond parity [kf2]: cos maxabs <= 1e-5 (got 1.192e-07)
+  PASS cond parity [kf2]: sin maxabs <= 1e-5 (got 1.788e-07)
+  PASS cond parity [kf2]: text cos/sin built
+  PASS cond parity [kf2]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS cond parity [kf2]: fake-runtime forward ok
+  PASS cond parity [kf2]: S == reference
+  PASS cond parity [kf2]: M == reference unique_t count
+  PASS cond parity [kf2]: tvals match unique_t (maxabs 1.287e-08)
+  PASS cond parity [kf2]: mod segments match reference (n=4)
+  PASS cond parity [refs]: positions built
+  PASS cond parity [refs]: rows == reference
+  PASS cond parity [refs]: positions maxabs <= 1e-6 (got 3.333e-09)
+  PASS cond parity [refs]: cos/sin built
+  PASS cond parity [refs]: cos maxabs <= 1e-5 (got 4.023e-07)
+  PASS cond parity [refs]: sin maxabs <= 1e-5 (got 2.384e-07)
+  PASS cond parity [refs]: text cos/sin built
+  PASS cond parity [refs]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS cond parity [refs]: fake-runtime forward ok
+  PASS cond parity [refs]: S == reference
+  PASS cond parity [refs]: M == reference unique_t count
+  PASS cond parity [refs]: tvals match unique_t (maxabs 1.287e-08)
+  PASS cond parity [refs]: mod segments match reference (n=7)
+  PASS 3 cond reference cases loaded (kf0, kf2, refs)
+=== Phase 48: refs cursor / kf audio cond rows parity vs p6_layout.py ===
+  PASS p48 parity [kf_audio]: positions built
+  PASS p48 parity [kf_audio]: rows == reference
+  PASS p48 parity [kf_audio]: positions maxabs <= 1e-6 (got 0.000e+00)
+  PASS p48 parity [kf_audio]: cos/sin built
+  PASS p48 parity [kf_audio]: cos maxabs <= 1e-5 (got 1.192e-07)
+  PASS p48 parity [kf_audio]: sin maxabs <= 1e-5 (got 1.788e-07)
+  PASS p48 parity [kf_audio]: text cos/sin built
+  PASS p48 parity [kf_audio]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS p48 parity [kf_audio]: fake-runtime forward ok
+  PASS p48 parity [kf_audio]: S == reference
+  PASS p48 parity [kf_audio]: M == reference unique_t count
+  PASS p48 parity [kf_audio]: tvals match unique_t (maxabs 1.287e-08)
+  PASS p48 parity [kf_audio]: mod segments match reference (n=5)
+  PASS p48 parity [refs2]: positions built
+  PASS p48 parity [refs2]: rows == reference
+  PASS p48 parity [refs2]: positions maxabs <= 1e-6 (got 0.000e+00)
+  PASS p48 parity [refs2]: cos/sin built
+  PASS p48 parity [refs2]: cos maxabs <= 1e-5 (got 4.172e-07)
+  PASS p48 parity [refs2]: sin maxabs <= 1e-5 (got 4.768e-07)
+  PASS p48 parity [refs2]: text cos/sin built
+  PASS p48 parity [refs2]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS p48 parity [refs2]: fake-runtime forward ok
+  PASS p48 parity [refs2]: S == reference
+  PASS p48 parity [refs2]: M == reference unique_t count
+  PASS p48 parity [refs2]: tvals match unique_t (maxabs 1.287e-08)
+  PASS p48 parity [refs2]: mod segments match reference (n=7)
+  PASS p48 parity [refs3]: positions built
+  PASS p48 parity [refs3]: rows == reference
+  PASS p48 parity [refs3]: positions maxabs <= 1e-6 (got 0.000e+00)
+  PASS p48 parity [refs3]: cos/sin built
+  PASS p48 parity [refs3]: cos maxabs <= 1e-5 (got 1.602e-07)
+  PASS p48 parity [refs3]: sin maxabs <= 1e-5 (got 1.974e-07)
+  PASS p48 parity [refs3]: text cos/sin built
+  PASS p48 parity [refs3]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS p48 parity [refs3]: fake-runtime forward ok
+  PASS p48 parity [refs3]: S == reference
+  PASS p48 parity [refs3]: M == reference unique_t count
+  PASS p48 parity [refs3]: tvals match unique_t (maxabs 1.287e-08)
+  PASS p48 parity [refs3]: mod segments match reference (n=6)
+  PASS p48 parity [kf_audio_only]: positions built
+  PASS p48 parity [kf_audio_only]: rows == reference
+  PASS p48 parity [kf_audio_only]: positions maxabs <= 1e-6 (got 0.000e+00)
+  PASS p48 parity [kf_audio_only]: cos/sin built
+  PASS p48 parity [kf_audio_only]: cos maxabs <= 1e-5 (got 1.602e-07)
+  PASS p48 parity [kf_audio_only]: sin maxabs <= 1e-5 (got 1.974e-07)
+  PASS p48 parity [kf_audio_only]: text cos/sin built
+  PASS p48 parity [kf_audio_only]: text cos maxabs <= 1e-5 (got 5.960e-08)
+  PASS p48 parity [kf_audio_only]: fake-runtime forward ok
+  PASS p48 parity [kf_audio_only]: S == reference
+  PASS p48 parity [kf_audio_only]: M == reference unique_t count
+  PASS p48 parity [kf_audio_only]: tvals match unique_t (maxabs 1.287e-08)
+  PASS p48 parity [kf_audio_only]: mod segments match reference (n=4)
+=== Phase 48: pipeline ref_blocks -> refs segments (validated layout) ===
+  PASS configure (ref_blocks)
+  PASS prepare (ref_blocks)
+  PASS run reaches device boundary (ref_blocks)
+  PASS DiT forward called (ref_blocks)
+  PASS DiT got 6 segments (text|RefImage|RefAudio|RefVideo|audio|video)
+  PASS text segment 0..5
+  PASS RefImage rows 5..9
+  PASS RefAudio rows 9..13
+  PASS RefVideo rows 13..19 (sub_index = ref audio T=1)
+  PASS Audio rows 19..23
+  PASS Video rows 23..31
+  PASS cond_video/cond_audio pointers non-null
+  PASS cond_video[0] = RefImage block (0.11)
+  PASS cond_video[384] = RefVideo block (0.33)
+  PASS cond_audio[0] = RefAudio block (0.22)
+  PASS cond_audio[128] = RefVideo audio rows (0.44)
+  PASS configure (kf ref_blocks)
+  PASS prepare (kf ref_blocks)
+  PASS run reaches device boundary (kf ref_blocks)
+  PASS keyframe cond segments: CondVideo(sub 2) + CondAudio(sub 2)
+=== Phase 47: stage transitions (TE->DiT->VAE) + measured plan ===
+  PASS configure (p47 stage)
+  PASS prepare (p47 stage)
+  PASS stage plan fits the budget
+  PASS measured TE plan from module plan_device_bytes (12 MiB fake)
+  PASS measured DiT plan > 0
+  PASS stage plan has >= 3 stages (A, B1, D)
+  PASS TE stage buffer released after prepare (TE stage exit)
+  PASS DiT stage not resident before run
+  PASS transition log has stage_a_encode
+  PASS transition log records TE load/enter
+  PASS transition log records TE finish (buffer freed)
+  PASS run reaches the device boundary (host stubs)
+  PASS released
+=== Phase 47: pipeline cond rows wiring + Stage D outputs / dump ===
+  PASS configure (cond rows)
+  PASS prepare (cond rows)
+  PASS run reaches device boundary (cond rows)
+  PASS DiT forward called
+  PASS DiT got 5 segments (text|CondVideo|RefAudio|audio|video)
+  PASS DiT got cond_video/cond_audio pointers
+  PASS segment kinds: text, CondVideo, RefAudio, Audio, Video
+  PASS text segment 0..5 (5 tokens)
+  PASS CondVideo rows 5..9 (1 frame block 4 rows)
+  PASS RefAudio rows 9..13 (2*T=4 rows)
+  PASS Audio rows 13..17
+  PASS Video rows 17..25
+  PASS configure (outputs)
+  PASS prepare (outputs)
+  PASS run (outputs)
+  PASS Stage D outputs: audio 2ch x 1600 samples
+  PASS Stage D outputs: PCM numel
+  PASS Stage D outputs: PCM content
+  PASS Stage D outputs: no video decoder adapter => no video
+  PASS audio dump written
+  PASS summary dump written
+  PASS summary json ok
+  PASS summary json has_audio
+=== Phase 49: review fixes F1 (raw bf16 ABI) + F3 (CFG cond segment shift) ===
+  PASS F1: adapter probe over P6
+  PASS F1: adapter stage over P6
+  PASS F1: forward_step over P6 succeeds
+  PASS F1: S = 2 text + 1 video row
+  PASS F1: text row 0 col 0 ~ 2.0 (kind-2 embed out)
+  PASS F1: text row 0 col 1 ~ 2.000001
+  PASS F1: text row 1 col 0 ~ 2.001 (not 2x displaced)
+  PASS F1: text rows have no zero entries (no half-zero interleave)
+  PASS F1: kind-2 embed input recorded as bf16 stream [2*5120]
+  PASS F1: kind-2 embed input row 0 col 0 = 1.5 (bf16 widened)
+  PASS F1: kind-2 embed input row 0 col 1 = -0.75 (no f32->bf16 interleave)
+  PASS F1: kind-2 embed input row 0 col 2 = 0.25 (text[2])
+  PASS F3: probe
+  PASS F3: stage
+  PASS F3: forward_step_cfg_audio with cond-style segments + neg_text_len!=text_len succeeds
+  PASS F3: two forwards (pos + neg)
+
+=== Results: passed=432 failed=0 ===

@@ -1,0 +1,13 @@
+--- /tmp/xuan-xpu-p48/xpu-pipeline-integration/tests/test_pipeline_stages.cpp	2026-12-24 13:47:21.619105684 +0800
++++ /tmp/xuan-xpu-p49/xpu-pipeline-integration/tests/test_pipeline_stages.cpp	2026-12-24 19:41:18.468810956 +0800
+@@ -422,6 +422,10 @@
+     stage_a_make_mrope(out.text_len, out.mrope_pos);
+     check(out.mrope_pos.size() == 15, "mrope is [3, S]");
+     check(out.mrope_pos[4] == 4, "mrope row 0 is flat token position");
++    // phase 49 (item 141): owner gold text-only convention = three identical
++    // rows 0..S-1 (all mrope axes use the flat text positions).
++    check(out.mrope_pos[5 + 4] == 4, "mrope row 1 (temporal) is flat token position");
++    check(out.mrope_pos[10 + 4] == 4, "mrope row 2 (spatial) is flat token position");
+ 
+     FakeTextEncoder te;
+     check(!te.is_staged(), "TE not staged yet");

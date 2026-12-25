@@ -1,0 +1,70 @@
+--- a/scripts/p70_run_minharness.sh
++++ b/scripts/p71_run_minharness.sh
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ # Phase-70: THE single safe formal (monitor + gate + timeout) B70 test —
+-# native fused KV (+MLP) harness on /tmp/xuan-xpu-p70.
++# native fused KV (+MLP) harness on /tmp/xuan-xpu-p71.
+ #
+ #   usage: bash ./p70_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
+ #
+@@ -38,17 +38,19 @@
+ #   MLP compact epilogue 58,368 B/WG at rt=2 = 116,736 B has 14,336 B margin.
+ # PHASE70: with P68_OPT_FAST=1 the MLP epilogue SLM is 1,024 B/WG => MLP rt=64
+ #   (1 tile; SLM 65,536 B) with the 131,072 cap (unchanged env).
++export P71_OPT_PAR=${P71_OPT_PAR:-1}
++export P68_OPT_WARMUP=${P68_OPT_WARMUP:-1}
+ export P69_KV_SLM_CAP=${P69_KV_SLM_CAP:-65536}
+ export P69_MLP_SLM_CAP=${P69_MLP_SLM_CAP:-131072}
+-R=/tmp/xuan-xpu-p70
+-TAG="${1:-minharness_mlp_R64_p70_fast}"
++R=/tmp/xuan-xpu-p71
++TAG="${1:-minharness_mlp_R64_p71_lane0}"
+ TO="${2:-180}"
+ RROWS="${3:-64}"
+ MLP_BLOCKS="${4:-0}"
+ SEQ="${5:-128}"
+ SP="${6:-128}"
+ ROW_OFF="${7:-0}"
+-BIN_NATIVE="$R/bin/xpu_p70_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p71_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -67,7 +69,7 @@
+     echo "-- uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Util|Compute Engines Util" | head -8
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover p70 procs=$(pgrep -c -f "xpu_p70_minharness" || true)"
++    echo "-- leftover p71 procs=$(pgrep -c -f "xpu_p71_minharness" || true)"
+   }
+ }
+ # --- baseline gate: must be a clean boot (resets=0 / Oops=0 / OOM=0 / zombies=0) ---
+@@ -88,15 +90,15 @@
+ cleanup() { set +e; kill "$MON_PID" "$MEM_PID" 2>/dev/null; wait 2>/dev/null; }
+ trap cleanup EXIT
+ {
+-  echo "=== p70 minimal-harness run $(date -Iseconds) ==="
++  echo "=== p71 minimal-harness run $(date -Iseconds) ==="
+   echo "bin=$BIN_NATIVE md5=$(md5sum $BIN_NATIVE)"
+   echo "src md5=$(md5sum $R/src/xpu_p57_fused_small_test.cpp)"
+   echo "module md5=$(md5sum $R/src/dit_perf_opt.cpp)"
+   echo "hpp md5=$(md5sum $R/include/xpu_dit_perf_opt/dit_perf_opt.hpp)"
+   echo "ASAN_OPTIONS=${ASAN_OPTIONS:-<unset>}"
+-  echo "P66_PROFILE=${P66_PROFILE:-<unset>} P66_PROFILE_VERBOSE=${P66_PROFILE_VERBOSE:-<unset>} P66_PROFILE_MAIN=${P66_PROFILE_MAIN:-<unset>} P68_OPT_FAST=${P68_OPT_FAST:-<unset>} P68_OPT_TILE=${P68_OPT_TILE:-<unset>} P69_KV_SLM_CAP=${P69_KV_SLM_CAP:-<unset>} P69_MLP_SLM_CAP=${P69_MLP_SLM_CAP:-<unset>} P66_SCALAR_GEMM=${P66_SCALAR_GEMM:-<unset>} P67_F32_FC1_OUT=${P67_F32_FC1_OUT:-<unset>}"
++  echo "P66_PROFILE=${P66_PROFILE:-<unset>} P66_PROFILE_VERBOSE=${P66_PROFILE_VERBOSE:-<unset>} P66_PROFILE_MAIN=${P66_PROFILE_MAIN:-<unset>} P68_OPT_FAST=${P68_OPT_FAST:-<unset>} P68_OPT_TILE=${P68_OPT_TILE:-<unset>} P71_OPT_PAR=${P71_OPT_PAR:-<unset>} P68_OPT_WARMUP=${P68_OPT_WARMUP:-<unset>} P69_KV_SLM_CAP=${P69_KV_SLM_CAP:-<unset>} P69_MLP_SLM_CAP=${P69_MLP_SLM_CAP:-<unset>} P66_SCALAR_GEMM=${P66_SCALAR_GEMM:-<unset>} P67_F32_FC1_OUT=${P67_F32_FC1_OUT:-<unset>}"
+   echo "argv: --mlp --R ${RROWS} --mlp-blocks ${MLP_BLOCKS} --S ${SEQ} --Sp ${SP} --row-offset ${ROW_OFF} --dump-rows"
+-  echo "ph70: p68c fast epilogue (P68_OPT_FAST default 1 here; bot-2 sw_temp global f32 + groupbuf ~1KB SLM; implies compact prologue) + p69 runtime SLM cap query + P69_KV_SLM_CAP=65536 (KV rt=32) / P69_MLP_SLM_CAP=131072 (MLP rt=64, 1 tile at R=64)"
++  echo "ph71: p68c fast epilogue (P68_OPT_FAST=1) + p70 bot-2 PHASE70 lane0 WG-parallel (P71_OPT_PAR=1: ConvRot butterfly WG-parallel, rowmax WG tree reduce, RoPE WG/(row,head)+lane parallel, 32-WI WG / 256 B SLM/WG) + GEMM warm-up (P68_OPT_WARMUP=1, before timed tile loop); (prev: ph70: p68c fast epilogue (P68_OPT_FAST default 1 here; bot-2 sw_temp global f32 + groupbuf ~1KB SLM; implies compact prologue) + p69 runtime SLM cap query + P69_KV_SLM_CAP=65536 (KV rt=32) / P69_MLP_SLM_CAP=131072 (MLP rt=64, 1 tile at R=64)"
+   "$(command -v g++)" --version | head -1
+   set +u; source /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
+   icpx --version 2>/dev/null | head -2
+@@ -123,7 +125,7 @@
+ # --- gate on harness.log: SUMMARY must exist with gate failures=0, RESULT must exist ---
+ SUM=$(grep -E "^SUMMARY: gate failures=" "$RUN/harness.log" 2>/dev/null | tail -1 || true)
+ GF=$(echo "$SUM" | sed -n 's/.*gate failures=\([0-9]*\).*/\1/p')
+-echo "---- p70 minharness result ----"
++echo "---- p71 minharness result ----"
+ echo "rc=$rc wall=$(cat "$RUN/wall.txt") (expected <= 60 s)"
+ echo "resets: before=$RES0 after=$RES1 (MUST be equal)"
+ echo "oops: before=$OOPS0 after=$OOPS1 | oom: before=$OOM0 after=$OOM1 | zombies: before=$Z0 after=$Z1"

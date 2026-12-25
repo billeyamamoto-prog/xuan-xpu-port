@@ -1,0 +1,162 @@
+{
+ "_note": "Phase 52 head-to-head, B70, 2026-12-25 (CST/UTC). All numbers from B70 /tmp/xuan-xpu-p52 logs; collect_results.py output kept separately in collect_root/merged (has harness bugs, see XPU_PORT_PHASE52.md section 5).",
+ "date_utc": "2026-12-24T18:49:01.148192Z",
+ "omni": {
+  "image": "llm-scaler-omni:0.2.0-b3-comfyui-bmg",
+  "image_id": "sha256:cc86b0573ecd4deff84fddbed93afdb43f8ebd61ce79e4d70f1f8ef1393ed5b1",
+  "torch": "2.14.0+xpu",
+  "comfyui": "0.45.0",
+  "templates": "0.11.105",
+  "kitchen": "0.2.41",
+  "onednn": "2026.0.0",
+  "te": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+  "dit": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+  "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+  "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+  "cells": {
+   "cold01": {
+    "wall_client_s": 271.679,
+    "server_executed_s": 267.57,
+    "peak_vram_mib": 28805,
+    "progress_8of8_s": 184.0,
+    "per_step_s": [
+     23.59,
+     23.19,
+     23.07,
+     23.03,
+     23.04,
+     22.99,
+     23.0,
+     22.98
+    ],
+    "host_docker_stats_rss_gib": 13.51,
+    "mem_available_after_mib": 14767,
+    "status": "success",
+    "note": "cold: model discovery + TE 14960MB + DiT 19996MB loads"
+   },
+   "warm01": {
+    "wall_client_s": 5.005,
+    "server_executed_s": 0.0,
+    "status": "success",
+    "note": "CACHE HIT: ComfyUI returned the cached prompt in 5 s (Prompt executed in 0.00 s); NOT a valid warm run"
+   },
+   "warm02": {
+    "wall_client_s": 5.004,
+    "server_executed_s": 0.0,
+    "status": "success",
+    "note": "CACHE HIT (same prompt; control_after_generate missing in flattened API so seed is static)"
+   }
+  },
+  "output": {
+   "file": "output/omni_bench/t2va_1344x768_124f_res8_00001_.mp4",
+   "bytes": 7659862,
+   "h264": "1344x768",
+   "frames": 124,
+   "audio": "aac 32000 Hz stereo",
+   "md5": "8ffcd948be86133aa5ff431ecf37bc26"
+  },
+  "reset_oops_oom_zombie": "resets 1->1, oops 0->0, oom 2->2, zombies 0->0; mem_available min 14767 MiB during cold; host stayed up"
+ },
+ "port": {
+  "runner": "xpu/phase11/p11_run.py (Phase-11 runner; no Phase 50/51 CLI entry exists) on /tmp/xuan-xpu-p52/work, libp10dit.so rebuilt in-p52 (md5 6a666eff4dddfb74b94cb156997a8bbd)",
+  "te": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors (cached TE dir from samples/p11_1344x768_124f/te; cold TE 28.5 s reference)",
+  "dit": "minimax_h3_ref2va_pruned_int8_convrot.safetensors (same file as omni)",
+  "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors (same file as omni primary cell)",
+  "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+  "cells": {
+   "cold01": {
+    "dit_stage_wall_s": 226.909,
+    "vae_stage_wall_s": 71.205,
+    "total_wall_s": 298.114,
+    "dit_load_s": 11.341,
+    "text_refiner_s": 0.898,
+    "sampler_s": 211.997,
+    "per_step_s": 26.141,
+    "forward_ms": [
+     26149.3,
+     26047.8,
+     26140.9,
+     26161.0,
+     26165.7,
+     26167.4,
+     26160.7,
+     26139.0
+    ],
+    "attn_ms_avg": 16904.4,
+    "kv_ms_avg": 3521.4,
+    "mlp_ms_avg": 3423.0,
+    "final_ms_avg": 82.7,
+    "video_vae_decode_s": 55.54,
+    "audio_vae_decode_s": 1.806,
+    "mux_s": 1.992,
+    "peak_vram_dit_mib": 24507,
+    "peak_vram_vae_mib": 6296,
+    "host_rss_mib": 7756.7,
+    "rc": 0
+   },
+   "warm01": {
+    "dit_stage_wall_s": 223.607,
+    "vae_stage_wall_s": 69.047,
+    "total_wall_s": 292.654,
+    "dit_load_s": 9.169,
+    "text_refiner_s": 0.808,
+    "sampler_s": 212.442,
+    "per_step_s": 26.206,
+    "forward_ms_avg": 26206.0,
+    "attn_ms_avg": 16947.4,
+    "kv_ms_avg": 3526.4,
+    "mlp_ms_avg": 3432.3,
+    "video_vae_decode_s": 55.54,
+    "audio_vae_decode_s": 1.793,
+    "mux_s": 1.936,
+    "peak_vram_dit_mib": 24315,
+    "peak_vram_vae_mib": 6296,
+    "host_rss_mib": 7775.1,
+    "rc": 0
+   }
+  },
+  "reset_oops_oom_zombie": "resets 1->1, oops 0->0, oom 2->2, zombies 0->0 (both runs)"
+ },
+ "derived_compare_CAUTIOUS": {
+  "per_step_s": {
+   "port_warm": 26.206,
+   "omni_cold_median_progress_bar": 23.045,
+   "port_over_omni": 1.137,
+   "note": "port native forward_ms vs omni progress-bar it/s (cold run only; no valid warm data, no B/C decomposition: SaveLatent NestedTensor bug)"
+  },
+  "dit_sampler_8step_s": {
+   "port_warm": 212.442,
+   "omni_progress_8of8_s": 184.0,
+   "port_over_omni": 1.155,
+   "note": "omni progress bar excludes TE + VAE + mux; port sampler = pure sampling"
+  },
+  "end_to_end": {
+   "port_cold_without_TE_s": 298.114,
+   "port_warm": 292.654,
+   "omni_cold_server_executed_s": 267.57,
+   "omni_cold_client_wall_s": 271.679,
+   "port_over_omni_cold": 1.114,
+   "note": "labelled only: port re-opens 18.5 GiB weights per run (dit_load 9-11 s), omni keeps them resident; omni cold includes all model loads; omni warm would be higher than cold minus loads but is NOT measured (cache hits); 464.27 s separate ComfyUI baseline NOT mixed in"
+  },
+  "vae_stage": {
+   "port_video_decode_s": 55.54,
+   "port_audio_decode_s": 1.79,
+   "port_mux_s": 1.94,
+   "omni_A_minus_progress_estimate_s": 78.6,
+   "note": "omni VAE+encode derived only as remainder of server time minus TE/load and 8 steps (ASSUMPTION, includes VAE loads 2.67GB+0.58GB, decode, CreateVideo+SaveVideo mux); not separable without valid B/C"
+  },
+  "te": {
+   "port_int8": "cold 28.5 s (CLIP init 25 s + encode 3.15 s, Phase 11) / warm encode ~3.15 s",
+   "omni_nvfp4": "inside the 267.57 s cold server time, not separable",
+   "comparable": "NON-COMPARABLE (TE quant differs)"
+  },
+  "non_comparable": [
+   "TE quant (omni nvfp4-awq vs port int8)",
+   "omni warm = cache hits (no valid warm number)",
+   "no omni B/C stage decomposition (SaveLatent NestedTensor bug)",
+   "load paths (port re-opens weights each run)",
+   "runtime skew (omni torch 2.14.0/oneDNN 2026.0 vs port owner venv torch 2.15.0/oneAPI 2026.2.1 dnnl 2026.1.1)",
+   "attention impl (omni CUTE_BHLD_D128 vs port chunked dense f16 SDPA sidecar)"
+  ]
+ }
+}

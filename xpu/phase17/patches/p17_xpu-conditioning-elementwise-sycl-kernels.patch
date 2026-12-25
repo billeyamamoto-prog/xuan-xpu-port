@@ -1,0 +1,197 @@
+diff -ruN '--exclude=*.tar.gz' xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp /tmp/p17snap/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp
+--- a/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp	2026-12-23 04:14:23.000000000 +0000
++++ b/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp	2026-12-23 06:44:50.148177739 +0000
+@@ -8,15 +8,44 @@
+ #include <cstdint>
+ #include <cstring>
+ 
+-#if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__) && \
+-    !defined(__SYCL_DEVICE_ONLY__) && !defined(__hip_bfloat16__)
++#if !defined(__hip_bfloat16__)
++#define __hip_bfloat16__ 1
++// phase 17: keep ONE portable bf16 storage struct for every toolchain.  Under
++// `icpx -fsycl` the DPC++ SYCL headers have no HIP-style __hip_bfloat16 — this
++// type is the prototype's own storage convention (.bits, 16-bit raw).  (The
++// SYCL kernel sources use plain pointer arithmetic / static_cast<float>, so
++// the host struct works there too; no SYCL bfloat16 alias is required.)
+ struct __hip_bfloat16 {
+     uint16_t bits;
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) {
++        uint32_t u = 0;
++        std::memcpy(&u, &v, sizeof(u));
++        if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++            bits = static_cast<uint16_t>((u >> 16) | 0x0040u);
++        } else {
++            u += 0x7fffu + ((u >> 16) & 1u);
++            bits = static_cast<uint16_t>(u >> 16);
++        }
++    }
++    explicit operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float out = 0.0f;
++        std::memcpy(&out, &u, sizeof(out));
++        return out;
++    }
+ };
+-#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+-#endif
++#endif  // !defined(__hip_bfloat16__)
++
++// phase 17: raw-bits access helper (the host struct's .bits member).
++// Guarded: several module headers define the same helpers and can be included
++// in the same TU (they are identical).
++#ifndef XPU_BF16_RAW_BITS_DEFINED
++#define XPU_BF16_RAW_BITS_DEFINED 1
++inline uint16_t bf16_raw_bits(__hip_bfloat16 v) noexcept { return v.bits; }
++inline __hip_bfloat16 bf16_from_raw(uint16_t b) noexcept { return __hip_bfloat16(b); }
++#endif  // XPU_BF16_RAW_BITS_DEFINED
+ 
+ inline uint16_t f32_to_bf16_rne(float v) noexcept {
+     uint32_t u = 0;
+@@ -34,8 +63,8 @@
+     return out;
+ }
+ inline float bf16_to_f32(const __hip_bfloat16& v) noexcept {
+-    return bf16_to_f32(static_cast<uint16_t>(v.bits));
++    return bf16_to_f32(bf16_raw_bits(v));
+ }
+ inline __hip_bfloat16 f32_to_bf16(float v) noexcept {
+-    return __hip_bfloat16(f32_to_bf16_rne(v));
++    return bf16_from_raw(f32_to_bf16_rne(v));
+ }
+diff -ruN '--exclude=*.tar.gz' xpu-conditioning-elementwise-sycl-kernels/include/conditioning_kernels.hpp /tmp/p17snap/xpu-conditioning-elementwise-sycl-kernels/include/conditioning_kernels.hpp
+--- a/xpu-conditioning-elementwise-sycl-kernels/include/conditioning_kernels.hpp	2026-12-22 22:27:27.000000000 +0000
++++ b/xpu-conditioning-elementwise-sycl-kernels/include/conditioning_kernels.hpp	2026-12-23 06:32:38.893703200 +0000
+@@ -55,6 +55,10 @@
+     float norm_eps = 1e-5f;
+     float qk_norm_eps = 1e-5f;
+     float final_norm_eps = 1e-5f;
++    // phase 17: kernels read the cond_proj weight via cfg_.cond_proj_w; the
++    // prototype's ConditioningConfig had no weight view (ConditioningWeights
++    // carries it).  Add a plain pointer so the code compiles; staging fills it.
++    const __hip_bfloat16* cond_proj_w = nullptr;  // [hidden_size, text_dim]
+ };
+ 
+ // ---------------------------------------------------------------------------
+diff -ruN '--exclude=*.tar.gz' xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp /tmp/p17snap/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp
+--- a/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp	2026-12-22 22:30:16.000000000 +0000
++++ b/xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp	2026-12-23 06:40:55.054561322 +0000
+@@ -66,13 +66,15 @@
+ // RMSNorm (elementwise + conditioning share)
+ // ---------------------------------------------------------------------------
+ static void test_rmsnorm() {
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     section("RMSNorm bf16");
+     std::mt19937 rng(42);
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int32_t rows = 4, dims = 32;
+     const float eps = 1e-5f;
+ 
+-    std::vector<__hip_bfloat16> x(rows * dims), w(dims), y(rows * dims), y_ref(rows * dims);
++    std::vector<__hip_bfloat16> x(rows * dims), w(dims), y(rows * dims);
++    std::vector<float> y_ref(rows * dims);  // phase 17: y_ref holds f32 reference (was bf16 vector)
+     std::vector<float> x_f(rows * dims), w_f(dims);
+     for (int32_t i = 0; i < rows * dims; ++i) {
+         x_f[i] = dist(rng); x[i].bits = f32_to_bf16_rne(x_f[i]);
+@@ -85,12 +87,12 @@
+         for (int32_t d = 0; d < dims; ++d) sq += static_cast<double>(x_f[r * dims + d]) * x_f[r * dims + d];
+         float rstd = 1.0f / std::sqrt(static_cast<float>(sq / dims) + eps);
+         for (int32_t d = 0; d < dims; ++d) {
+-            y_ref[r * dims + d] = bf16_to_f32(f32_to_bf16_rne(x_f[r * dims + d] * rstd * w_f[d]));
++                y_ref[r * dims + d] = bf16_to_f32(f32_to_bf16_rne(x_f[r * dims + d] * rstd * w_f[d]));
+         }
+     }
+ 
+     ElementwiseKernels elem(ElemConfig{});
+-    bool ok = elem.rmsnorm_bf16(sycl::queue{}, x.data(), w.data(), y.data(),
++    bool ok = elem.rmsnorm_bf16(q_local, x.data(), w.data(), y.data(),
+                                 rows, dims, eps, nullptr);
+     check(ok, "rmsnorm_bf16 runs");
+     float rl2 = rel_l2(y_ref.data(), reinterpret_cast<const float*>(y.data()), rows * dims);
+@@ -103,6 +105,7 @@
+ // QK RMSNorm + RoPE
+ // ---------------------------------------------------------------------------
+ static void test_qk_rope() {
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     section("QK RMSNorm + RoPE split-half");
+     std::mt19937 rng(11);
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+@@ -120,7 +123,7 @@
+         }
+ 
+     ElementwiseKernels elem(ElemConfig{});
+-    check(elem.qk_rmsnorm_rope(sycl::queue{}, qkv.data(), S, H, D, rot_dim,
++    check(elem.qk_rmsnorm_rope(q_local, qkv.data(), S, H, D, rot_dim,
+                                cos_tbl.data(), sin_tbl.data(), eps, nullptr),
+           "qk_rmsnorm_rope runs");
+ 
+@@ -164,6 +167,7 @@
+ // SwiGLU
+ // ---------------------------------------------------------------------------
+ static void test_swiglu() {
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     section("SwiGLU bf16");
+     std::mt19937 rng(13);
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+@@ -181,7 +185,7 @@
+     }
+ 
+     ElementwiseKernels elem(ElemConfig{});
+-    check(elem.swiglu_bf16(sycl::queue{}, gate.data(), up.data(), out.data(),
++    check(elem.swiglu_bf16(q_local, gate.data(), up.data(), out.data(),
+                            rows, ffn, nullptr), "swiglu_bf16 runs");
+     float rl2 = rel_l2(out_ref.data(), reinterpret_cast<const float*>(out.data()), rows * ffn);
+     std::printf("  swiglu relL2 = %.6f\n", rl2);
+@@ -193,6 +197,7 @@
+ // Residual add / gated residual
+ // ---------------------------------------------------------------------------
+ static void test_residual() {
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     section("Residual add / gated residual");
+     std::mt19937 rng(17);
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+@@ -208,7 +213,7 @@
+     }
+ 
+     ElementwiseKernels elem(ElemConfig{});
+-    check(elem.residual_add_bf16(sycl::queue{}, x.data(), delta.data(), out.data(), n, nullptr),
++    check(elem.residual_add_bf16(q_local, x.data(), delta.data(), out.data(), n, nullptr),
+           "residual_add_bf16 runs");
+     float md = max_abs_diff(out_ref.data(), reinterpret_cast<const float*>(out.data()), n);
+     std::printf("  residual_add max abs diff = %.6e\n", md);
+@@ -217,7 +222,7 @@
+     for (int64_t i = 0; i < n; ++i) {
+         out_ref[i] = bf16_to_f32(f32_to_bf16_rne(x_f[i] + gate_f[i] * value_f[i]));
+     }
+-    check(elem.gated_residual_bf16(sycl::queue{}, x.data(), gate.data(), value.data(),
++    check(elem.gated_residual_bf16(q_local, x.data(), gate.data(), value.data(),
+                                    out.data(), n, nullptr), "gated_residual_bf16 runs");
+     md = max_abs_diff(out_ref.data(), reinterpret_cast<const float*>(out.data()), n);
+     std::printf("  gated_residual max abs diff = %.6e\n", md);
+@@ -229,6 +234,7 @@
+ // bf16 GEMM (FP32 accum, fused bias, bf16 RNE out)
+ // ---------------------------------------------------------------------------
+ static void test_gemm() {
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     section("bf16 GEMM FP32 accum + fused bias + bf16 RNE out");
+     std::mt19937 rng(23);
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+@@ -251,7 +257,7 @@
+     }
+ 
+     ElementwiseKernels elem(ElemConfig{});
+-    check(elem.gemm_bf16_f32acc_bias_bf16out(sycl::queue{}, A.data(), W.data(),
++    check(elem.gemm_bf16_f32acc_bias_bf16out(q_local, A.data(), W.data(),
+                                              bias.data(), C.data(), M, N, K, nullptr),
+           "gemm_bf16_f32acc_bias_bf16out runs");
+     float rl2 = rel_l2(reinterpret_cast<const float*>(C_ref.data()),
+@@ -265,6 +271,7 @@
+ // ConditionProj (conditioning)
+ // ---------------------------------------------------------------------------
+ static void test_condition_proj() {
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     section("ConditionProj (bf16 GEMM + f32 fused bias + bf16 RNE out)");
+     std::mt19937 rng(29);
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);

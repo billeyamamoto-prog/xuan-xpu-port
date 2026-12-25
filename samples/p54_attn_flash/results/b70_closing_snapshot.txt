@@ -1,0 +1,7 @@
+2026-12-25 05:46:53 CST
+uptime: up 2 days, 13:06 (continuous; no reboot)
+gpu: Utilization 0%; GPU Memory Used 228 MiB (avg/min/max/current 228)
+gate: engine_resets=1 oops=0 oom_kill=2 zombies=0 healthy=3
+containers healthy: open-webui, artex-postgres-1, artex-docker-socket-proxy-1 (+ artex-gateway/artex/juice-shop Up)
+mem: Mem 31852 used 1914 avail 29937 MiB
+/tmp/xuan-xpu-p54 681 MB (kept); /tmp/xuan-xpu-p52 untouched

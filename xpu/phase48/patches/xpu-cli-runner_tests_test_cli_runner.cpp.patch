@@ -1,0 +1,139 @@
+--- a/xpu-cli-runner/tests/test_cli_runner.cpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-cli-runner/tests/test_cli_runner.cpp	2026-12-24 18:21:54.459783216 +0800
+@@ -104,7 +104,9 @@
+             check(cfg.ref_image_size == CLIConfig::RefImageSizeMode::Max, "ref size max");
+             check(cfg.addguide.frame_idx == 7, "addguide frame_idx");
+             check(cfg.addguide.raw_audio_latent_t == 50, "addguide audio guide");
+-            check(cfg.controlnet_hint == "./weights//ref/hint.png", "controlnet hint joined");
++            // phase 48: absolute paths are kept as-is (join_path no longer
++            // prefixes an absolute --controlnet-hint / tokenizer path).
++            check(cfg.controlnet_hint == "/ref/hint.png", "absolute controlnet hint kept");
+             check(std::fabs(cfg.controlnet_scale - 0.75f) < 1e-6f, "controlnet scale");
+             check(cfg.width == 1920, "width 1920");
+             // --1088p overrides the height to 1088 (usage: "1088 if --1088p").
+@@ -132,6 +134,44 @@
+         }
+     }
+ 
++    // phase 48: standalone real-path options
++    {
++        CLIConfig cfg;
++        std::string err;
++        const char* argv[] = {
++            "xpu_cli_runner", "--model-dir", "./weights", "--prompt", "hello",
++            "--dump-video", "/tmp/x_video.f32",
++            "--dump-audio", "/tmp/x_audio.f32",
++            "--dump-summary", "/tmp/x_summary.json",
++            "--seed-initial-latent", "--te-max-seq-len", "256",
++            "--cfg", "1.5", "--denoise", "0.5", "--shift-v", "7", "--shift-a", "2",
++            "--dense-steps", "2", "--lock-audio",
++            "--cond-video-latent", "/tmp/cv.f32",
++            "--cond-audio-latent", "/tmp/ca.f32",
++            "--ref-cond-dummy", "--print-plan"
++        };
++        int argc = sizeof(argv) / sizeof(argv[0]);
++        bool ok = CLIRunner::parse_cli(argc, const_cast<char**>(argv), cfg, &err);
++        check(ok && err.empty(), "phase 48: parse standalone real-path flags");
++        if (ok) {
++            check(cfg.dump_video_path == "/tmp/x_video.f32", "dump_video_path");
++            check(cfg.dump_audio_path == "/tmp/x_audio.f32", "dump_audio_path");
++            check(cfg.dump_summary_path == "/tmp/x_summary.json", "dump_summary_path");
++            check(cfg.seed_initial_latent, "seed_initial_latent");
++            check(cfg.te_max_seq_len == 256, "te_max_seq_len 256");
++            check(std::fabs(cfg.cfg_scale - 1.5f) < 1e-6f, "cfg_scale 1.5");
++            check(std::fabs(cfg.denoise - 0.5f) < 1e-6f, "denoise 0.5");
++            check(std::fabs(cfg.shift_v - 7.0f) < 1e-6f, "shift_v 7");
++            check(std::fabs(cfg.shift_a - 2.0f) < 1e-6f, "shift_a 2");
++            check(cfg.dense_steps == 2, "dense_steps 2");
++            check(cfg.lock_audio, "lock_audio");
++            check(cfg.cond_video_latent_path == "/tmp/cv.f32", "cond_video_latent_path");
++            check(cfg.cond_audio_latent_path == "/tmp/ca.f32", "cond_audio_latent_path");
++            check(cfg.ref_cond_dummy, "ref_cond_dummy");
++            check(cfg.print_plan, "print_plan");
++        }
++    }
++
+     // --help exits (checked by process exit, not here).
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+@@ -268,11 +308,80 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
++// phase 48: standalone real-path options reach the pipeline (host-stub init):
++// the refs-layout synthetic blocks build the validated ref_blocks segments and
++// the dump paths are propagated (Pipeline::set_output_dump_paths).
++// ---------------------------------------------------------------------------
++static void test_cli_realpath_options_host_stub() {
++    section("phase 48: CLI real-path options (host stub init)");
++    std::string err;
++    CLIConfig cfg;
++    cfg.model_dir = "./weights";
++    cfg.prompt = "a synthetic test video";
++    cfg.width = 64; cfg.height = 64; cfg.frames = 8;
++    cfg.steps = 1;
++    cfg.output_path = "/tmp/xpu_cli_runner_p48_out.mp4";
++    cfg.use_real_modules = false;
++    cfg.seed_initial_latent = true;
++    cfg.te_max_seq_len = 256;
++    cfg.print_timings = false; cfg.print_vram = false; cfg.print_errors = false;
++    cfg.ref_cond_dummy = true;
++    cfg.dump_video_path = "/tmp/p48_cli_video.f32";
++    cfg.dump_audio_path = "/tmp/p48_cli_audio.f32";
++    cfg.dump_summary_path = "/tmp/p48_cli_summary.json";
++    CLIRunner runner;
++    bool ok = runner.init(cfg, &err);
++    check(ok && err.empty(), "init (host stub, ref_cond_dummy)");
++    if (!ok) return;
++    check(runner.config().ref_blocks.size() == 3, "init built 3 ref blocks (RefImage/RefAudio/RefVideo)");
++    if (runner.config().ref_blocks.size() == 3) {
++        const auto& rb = runner.config().ref_blocks;
++        check(rb[0].kind == (int32_t)xpu_pipeline::H3SegmentKind::RefImage,
++              "ref_blocks[0] = RefImage");
++        check(rb[1].kind == (int32_t)xpu_pipeline::H3SegmentKind::RefAudio &&
++                  rb[1].audio_t == 2,
++              "ref_blocks[1] = RefAudio T=2");
++        check(rb[2].kind == (int32_t)xpu_pipeline::H3SegmentKind::RefVideo &&
++                  rb[2].audio_t == 1 && rb[2].sub_index == 1,
++              "ref_blocks[2] = RefVideo rt=1");
++        check(rb[0].video_numel == 24u * 4 * 4 &&
++                  rb[2].video_numel == 24u * 4 * 4,
++              "ref block geometry: [24,1,4,4] at 64x64");
++    }
++    CLIResult result;
++    ok = runner.run(result, &err);
++    // Host stub mode: device stubs return "needs B70/SYCL" (partial success)
++    // or the run fails there; either way the orchestration must not crash.
++    check(ok || err.find("needs B70/SYCL") != std::string::npos ||
++              err.find("B70") != std::string::npos,
++          "run reaches the device boundary (host stub, ref_cond_dummy)");
++    runner.cleanup();
++    // phase 48: --preflight-only stops after prepare (no run()) and reports
++    // success when the plan fits the budget.
++    {
++        CLIConfig pc = cfg;
++        pc.preflight_only = true;
++        pc.use_real_modules = false;
++        pc.print_plan = false;
++        CLIRunner r2;
++        bool ok2 = r2.init(pc, &err);
++        check(ok2, "init (preflight-only)");
++        if (ok2) {
++            CLIResult r2res;
++            bool ran = r2.run(r2res, &err);
++            check(ran && r2res.success, "preflight-only returns success without run()");
++            r2.cleanup();
++        }
++    }
++}
++
++// ---------------------------------------------------------------------------
+ int main() {
+     test_cli_parsing();
+     test_frame_snapping();
+     test_vram_estimate();
+     test_runner_host_stub();
++    test_cli_realpath_options_host_stub();
+     test_timeout();
+ 
+     std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);

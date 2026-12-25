@@ -1,0 +1,144 @@
+=== stage A geometry / validation (phase 42) ===
+  PASS geometry ok for 1344x768x124
+  PASS latent geometry 31x48x84 (T/4, H/16, W/16)
+  PASS video latent numel
+  PASS audio latent numel
+  PASS text_embed bytes = text_len * hidden * 4
+  PASS video latent bytes
+  PASS velocity buffer bytes
+  PASS no pass2 workspace without two_pass
+  PASS out.ok set
+  PASS width not multiple of 16 rejected
+  PASS length < 5 rejected
+  PASS steps < 1 rejected
+  PASS cfg < 1 rejected
+  PASS two_pass geometry ok
+  PASS two_pass pass2 workspace = 2x latent video bytes
+  (passed=15 failed=0)
+=== device resource config validation ===
+  PASS default 32 GiB config valid
+  PASS budget 0 rejected
+  PASS headroom == budget rejected
+  PASS num_streams 0 rejected
+  (passed=19 failed=0)
+=== staged VRAM plan (B70 32 GiB, per-stage, not sum) ===
+  PASS geometry ok
+  PASS staged plan fits 32 GiB (sum of all modules would be 60+ GiB)
+  PASS plan.fits true
+  PASS 3 stages without two_pass (A, B1, D)
+  PASS persistent latent buffers accounted
+  PASS max single stage < 25 GiB (TE dominates)
+  PASS sum of all module plans exceeds 32 GiB (old design fails)
+  PASS required = peak + headroom <= budget
+  PASS required == peak + headroom
+  PASS Stage A resident = TE + text_embed workspace
+  PASS stage peak = resident + persistent
+  PASS Stage B1 resident = DiT + v_pred + cond workspace (no TE)
+  PASS stage peak = resident + persistent
+  PASS Stage D resident = max(video,audio) + scratch (sequential load)
+  PASS stage peak = resident + persistent
+  PASS stages A/B1/D present
+  PASS evaluate_stage_budget remaining = budget - required
+  plan: max_stage=24322 MiB persistent=25 MiB peak=24348 MiB required=24604 MiB (budget 32768 MiB)
+  (passed=36 failed=0)
+=== staged plan budget overflow is fail-closed ===
+  PASS geometry ok
+  PASS 24 GiB budget rejected (TE 24.32 GiB alone > budget)
+  PASS error names the overflowing stage (stage_a_encode)
+  PASS plan.fits false
+  overflow error: stage plan over budget: required 24604 MiB (peak 24348 MiB + headroom 256 MiB) > budget 24576 MiB; first overflowing stage: stage_a_encode (resident 24322 MiB + persistent 25 MiB)
+  PASS zero TE plan rejected (module not probed)
+  (passed=41 failed=0)
+=== two_pass staged plan (Stage C + B2) ===
+  PASS two_pass geometry ok
+  PASS two_pass plan fits 32 GiB
+  PASS 5 stages with two_pass (A,B1,C,B2,D)
+  PASS Stage C and B2 present
+  (passed=45 failed=0)
+=== stage transition state machine ===
+  PASS enter before load rejected
+  PASS load stage A
+  PASS state Loaded after load
+  PASS double load rejected
+  PASS enter stage A
+  PASS finish after enter allowed
+  PASS state Done after finish
+  PASS 3 transitions recorded (load/enter/finish)
+  PASS persistent bytes kept
+  PASS peak recorded
+  PASS run stage B1 (load/enter/finish)
+  PASS B1 Done
+  PASS 6 transitions total
+  PASS re-enter of finished stage rejected (no duplicate residency)
+  (passed=59 failed=0)
+=== StagePlanManager install + run_all_stages ===
+  PASS geometry ok
+  PASS plan ok
+  PASS run_all_stages before install rejected
+  PASS install plan
+  PASS run all stages
+  PASS manager peak == plan peak
+  PASS manager persistent bytes
+  PASS install of non-fitting plan rejected
+  (passed=67 failed=0)
+=== DiT placeholder + VAE adapter seams ===
+  PASS forward_step before probe rejected
+  PASS placeholder probe succeeds
+  PASS placeholder plan > 0
+  PASS placeholder stage succeeds
+  PASS placeholder forward_step succeeds (zero velocity)
+  PASS negative sigma rejected
+  PASS placeholder released
+  PASS video decoder seam probe
+  PASS decoder seam plan 0 on host
+  PASS decoder seam reports needs B70/SYCL
+  PASS audio encoder seam probe
+  PASS audio encoder seam reports needs B70/SYCL
+  (passed=79 failed=0)
+=== stage A tokenize / mrope / encode / CFG ===
+  PASS geometry ok
+  PASS ByteTokenizer is loaded by construction
+  PASS tokenizer load
+  PASS tokenize prompt
+  PASS 'a cat' -> 5 byte tokens
+  PASS text_len set
+  PASS mrope is [3, S]
+  PASS mrope row 0 is flat token position
+  PASS mrope row 1 (temporal) is flat token position
+  PASS mrope row 2 (spatial) is flat token position
+  PASS TE not staged yet
+  PASS TE probe
+  PASS TE stage
+  PASS stage A encode
+  PASS TE encode called exactly once
+  PASS hidden size 5376
+  PASS TE pattern (token+h)
+  PASS CFG branch built
+  PASS cfg_active true
+  PASS 'blurry' -> 6 byte tokens
+  PASS neg text embedding size
+  PASS TE encode called for the negative branch
+  PASS CFG identity ok
+  PASS cfg_active false for cfg == 1.0
+  PASS no negative embedding for cfg == 1.0
+  PASS no extra TE encode for cfg == 1.0
+  (passed=105 failed=0)
+=== configure validates Stage A config (fail-closed) ===
+  PASS valid config accepted
+  PASS non-multiple-of-16 width rejected at configure
+  PASS length < 5 rejected at configure
+  PASS zero VRAM budget rejected at configure
+  PASS num_streams 0 rejected at configure
+  (passed=110 failed=0)
+=== pipeline data flow: Stage A -> B1 -> sampler (placeholder DiT) ===
+  PASS configure
+  PASS prepare (host stub path, staged plan)
+  PASS is_prepared
+  PASS run() reaches Stage D (placeholder DiT + VAE stub)
+  PASS Stage A really called TE::encode
+  PASS Stage A timing recorded
+  run() stopped at: video decode failed: HostVideoVae::decode: needs B70/SYCL implementation (host stub only; device module not available in this build)
+  PASS released
+  (passed=117 failed=0)
+
+=== Results: passed=117 failed=0 ===

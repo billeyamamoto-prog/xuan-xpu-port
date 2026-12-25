@@ -1,0 +1,15 @@
+phase41 merged TE tree (xpu/phase41/work/xpu-qwen3vl-encoder) md5:
+5dcdce647ac43a23798070ab391be03c  src/xmx_fastpath.cpp   (TE2 + re-applied 2026.2 API fixes; scratch need = original)
+d6264317c6015d302f07ede76a733128  src/xmx_fastpath.hpp
+5d114d2e8a3c0dcb833bb59579ad7039  src/qwen3vl_encoder_xpu.cpp   (TE2: TE_XMX_I8_ALLOW gate)
+cbdf66a151044a8fb6be727fea5a5d09  src/sycl_kernels.cpp   (= phase39 validated)
+2405a5381a3a936e2372700aa934f072  src/sycl_kernels.hpp   (= phase39 validated)
+5aa1dabf3ad12dfb69eb83ad2c7755bb  src/xmx_tiling.hpp     (= phase39 validated)
+58f4f4818d4687f7734c6d86c5e93da2  include/qwen3vl_encoder_xpu.hpp (= phase39 validated)
+defb4913519cf1a61f97bc0bf658e767  tests/xmx_inspec_probe.cpp (p39 checks + TE2 ladder + opt-in gating)
+4f69cbc046e0972ef310789533949218  tests/test_end_to_end.cpp (p39 validated + TE2 xmxi8 fail-closed asserts)
+714d3cd4012502610270f0c01acefbd0  tests/test_xmx_tiling.cpp (TE2)
+d8486ab088e7bd0672aa50319aacfd10  tests/test_xmx_emulation.cpp (TE2)
+15276dba15667b56906cc76d2522dbc5  tests/xmx_reference.hpp (TE2)
+NIMNIM TE2 raw copy (xpu/phase41/te2_raw/xpu-qwen3vl-encoder) md5:
+07800125d11545678312db350b491075  src/xmx_fastpath.cpp

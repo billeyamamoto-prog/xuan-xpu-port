@@ -1,0 +1,26 @@
+--- /tmp/xuan-xpu-p48/xpu-pipeline/src/pipeline_stages.cpp	2026-12-24 15:06:08.667581045 +0800
++++ /tmp/xuan-xpu-p49/xpu-pipeline/src/pipeline_stages.cpp	2026-12-24 19:40:52.387531979 +0800
+@@ -443,10 +443,19 @@
+ // ===========================================================================
+ 
+ void stage_a_make_mrope(int32_t S, std::vector<int64_t>& pos) {
+-    pos.assign(static_cast<size_t>(S), 0);
+-    for (int32_t t = 0; t < S; ++t) pos[static_cast<size_t>(t)] = t;
+-    pos.resize(static_cast<size_t>(S) * 3, 0);
+-    // rows 1 (temporal) and 2 (spatial) stay 0 for a plain text prompt.
++    // Phase 49 (item 141): owner gold (ComfyUI Qwen3-VL text-only path)
++    // position ids are THREE identical rows 0..S-1 ([1, 3, S] broadcast of the
++    // flat positions: "position_ids.shape[0] = 1 -> all freqs use axis-0 T").
++    // The phase-42 version only filled row 0 (rows 1/2 zero) -> the mrope
++    // kernel saw axis 1/2 positions = 0 for the interleaved sections and the
++    // TE hidden differed from the owner gold (measured: relL2 3.5e-3 on the
++    // te_gold prompt; fixed -> 8.3e-6 like the Phase 26/38 parity runs).
++    pos.assign(static_cast<size_t>(S) * 3, 0);
++    for (int32_t t = 0; t < S; ++t) {
++        pos[static_cast<size_t>(t)] = t;
++        pos[static_cast<size_t>(S + t)] = t;
++        pos[static_cast<size_t>(2 * S + t)] = t;
++    }
+ }
+ 
+ bool stage_a_tokenize(const StageARequest& req, ITokenizer* tok,

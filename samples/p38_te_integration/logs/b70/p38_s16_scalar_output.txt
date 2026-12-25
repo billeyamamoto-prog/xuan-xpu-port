@@ -1,0 +1,6 @@
+[te] probed: layers=50 hidden=5120 q_dim=8192 kv_dim=1024 inter=25600 heads=64 kv_heads=8 head_dim=128 vocab=151936 gs=256 rope_theta=5000000 eps=1.0e-06 final_norm=0 output=unnormalized_hidden_after_layer_50
+[te] plan_device_bytes(max_seq=256) = 26114581504 bytes = 24.321 GiB (budget 28.0 GiB)
+[te] device: Intel(R) Arc(TM) Pro B70 Graphics ; global_mem=31023 MiB
+[te] stage ok: 2.4 s (probe 0.0 s)
+[te] encode ok: S=16 hidden=5120 time=6.52 s (407.7 ms/token)
+[te] out: n=81920 finite=yes rms=54.327529 maxabs=15370.2158 -> data/p38_s16_scalar.f32

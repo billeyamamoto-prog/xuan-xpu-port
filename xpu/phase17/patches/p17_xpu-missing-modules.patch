@@ -1,0 +1,77 @@
+diff -ruN '--exclude=*.tar.gz' xpu-missing-modules/src/weight_converter.cpp /tmp/p17snap/xpu-missing-modules/src/weight_converter.cpp
+--- a/xpu-missing-modules/src/weight_converter.cpp	2026-12-23 04:41:49.000000000 +0000
++++ b/xpu-missing-modules/src/weight_converter.cpp	2026-12-23 06:43:25.387596319 +0000
+@@ -15,6 +15,7 @@
+ #include <bit>
+ #include <cmath>
+ #include <cstring>
++#include <memory>
+ #include <fstream>
+ #include <sstream>
+ #include <sys/mman.h>
+@@ -30,7 +31,10 @@
+     std::string str;
+     double num = 0;
+     std::vector<JValue> arr;
+-    std::vector<std::pair<std::string, JValue>> obj;
++    // phase 17: std::vector<std::pair<std::string, JValue>> with an incomplete
++    // JValue triggered a libstdc++ static_assert; hold the value by unique_ptr
++    // so JValue can be defined before it is complete.
++    std::vector<std::pair<std::string, std::unique_ptr<JValue>>> obj;
+     bool bln = false;
+ };
+ 
+@@ -113,7 +117,7 @@
+         ++i;
+         JValue v;
+         if (!json_value(s, i, v)) return false;
+-        out.obj.emplace_back(key, std::move(v));
++        out.obj.emplace_back(key, std::make_unique<JValue>(std::move(v)));
+         i = json_ws(s, i);
+         if (i < s.size() && s[i] == ',') { ++i; continue; }
+         if (i < s.size() && s[i] == '}') { ++i; return true; }
+@@ -165,7 +169,7 @@
+ }
+ const JValue* json_get(const JValue& v, const std::string& key) {
+     if (v.type != JValue::Object) return nullptr;
+-    for (const auto& kv : v.obj) if (kv.first == key) return &kv.second;
++    for (const auto& kv : v.obj) if (kv.first == key) return kv.second.get();
+     return nullptr;
+ }
+ 
+@@ -253,10 +257,10 @@
+     }
+     for (const auto& kv : root.obj) {
+         if (kv.first == "__metadata__") {
+-            if (kv.second.type == JValue::Object) {
+-                for (const auto& kv2 : kv.second.obj) {
+-                    if (kv2.second.type == JValue::String)
+-                        metadata.emplace_back(kv.first, kv2.second.str);
++            if (kv.second->type == JValue::Object) {
++                for (const auto& kv2 : kv.second->obj) {
++                    if (kv2.second->type == JValue::String)
++                        metadata.emplace_back(kv.first, kv2.second->str);
+                 }
+             }
+             continue;
+@@ -313,15 +317,15 @@
+     }
+     for (const auto& kv : root.obj) {
+         if (kv.first == "__metadata__") {
+-            if (kv.second.type == JValue::Object) {
+-                for (const auto& kv2 : kv.second.obj)
+-                    if (kv2.second.type == JValue::String)
+-                        metadata.emplace_back(kv.first, kv2.second.str);
++            if (kv.second->type == JValue::Object) {
++                for (const auto& kv2 : kv.second->obj)
++                    if (kv2.second->type == JValue::String)
++                        metadata.emplace_back(kv.first, kv2.second->str);
+             }
+             continue;
+         }
+         // parse this tensor's dtype/shape/offsets
+-        JValue v = kv.second;
++        const JValue& v = *kv.second;  // phase 17: JValue is move-only (unique_ptr member)
+         const JValue* dv = json_get(v, "dtype");
+         const JValue* sv = json_get(v, "shape");
+         const JValue* ov = json_get(v, "data_offsets");

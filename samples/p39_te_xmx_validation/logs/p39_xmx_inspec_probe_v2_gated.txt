@@ -1,0 +1,34 @@
+== pre
+2026-12-24T01:32:47Z
+ 09:32:47 up 1 day, 16:52,  2 users,  load average: 0.43, 0.38, 0.49
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Core Temperature         Tile 0: avg: 44, min: 44, max: 44, current: 44                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+zombie=0
+healthy=3
+reset_count=27
+oops_count=6
+terminate called after throwing an instance of 'sycl::_V1::exception'
+  what():  The program was built for 1 devices
+Build program log for 'Intel(R) Arc(TM) Pro B70 Graphics':
+
+error: in function '__builtin_spriv_OpJointMatrixLoadINTEL_PackedB_ColumnMajor_SG16_32x64_i16_64_global_v8i8_pi32_i32' called by kernel 'typeinfo name for bool xpu_qwen3vl::xmx::(anonymous namespace)::bf16_gemm_impl<32, 64, 32>(sycl::_V1::queue&, sycl::_V1::ext::oneapi::bfloat16 const*, sycl::_V1::ext::oneapi::bfloat16 const*, float const*, float*, int, int, int, int, void*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char>>*)::'lambda'(sycl::_V1::handler&)::operator()(sycl::_V1::handler&) const::'lambda'(sycl::_V1::nd_item<1>)': undefined reference to `__builtin_spriv_OpJointMatrixLoadINTEL_PackedB_ColumnMajor_SG16_32x64_i16_64_global_v8i8_pi32_i32'
+error: backend compiler failed build.
+
+timeout: the monitored command dumped core
+rc=134
+== post
+2026-12-24T01:32:49Z
+ 09:32:49 up 1 day, 16:52,  2 users,  load average: 0.43, 0.38, 0.49
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Core Temperature         Tile 0: avg: 44, min: 44, max: 44, current: 44                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+zombie=0
+healthy=3
+reset_count=27
+oops_count=6
+dmesg Engine reset count: before=27 after=27

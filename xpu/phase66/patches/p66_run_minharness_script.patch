@@ -1,0 +1,66 @@
+--- samples/p65_minharness/p65_run_minharness.sh
++++ samples/p66_minharness/p66_run_minharness.sh
+@@ -1,8 +1,8 @@
+ #!/usr/bin/env bash
+-# Phase-65: THE single safe formal (monitor + gate + timeout) B70 test —
+-# native fused KV (+MLP) harness on /tmp/xuan-xpu-p65.
++# Phase-66: THE single safe formal (monitor + gate + timeout) B70 test —
++# native fused KV (+MLP) harness on /tmp/xuan-xpu-p66.
+ #
+-#   usage: bash ./p65_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
++#   usage: bash ./p66_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
+ #
+ # Fixes vs p64_run_minharness.sh: --S AND --Sp are now both forwarded to the
+ # native harness (the p64 script forwarded --S but never --Sp -> the harness
+@@ -20,15 +20,15 @@
+ #   * STOP immediately on segfault / timeout / engine reset (0->1) / Oops /
+ #     SSH hang.  No reboot/poweroff.  Model weights are NOT loaded.
+ set -uo pipefail
+-R=/tmp/xuan-xpu-p65
+-TAG="${1:-minharness_mlp_R64_p65}"
++R=/tmp/xuan-xpu-p66
++TAG="${1:-minharness_mlp_R64_p66}"
+ TO="${2:-180}"
+ RROWS="${3:-64}"
+ MLP_BLOCKS="${4:-0}"
+ SEQ="${5:-128}"
+ SP="${6:-128}"
+ ROW_OFF="${7:-0}"
+-BIN_NATIVE="$R/bin/xpu_p65_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p66_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -47,7 +47,7 @@
+     echo "-- uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Util|Compute Engines Util" | head -8
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover xpu_p65 procs=$(pgrep -c -f "xpu_p65_minharness" || true)"
++    echo "-- leftover p66 procs=$(pgrep -c -f "xpu_p66_minharness" || true)"
+   }
+ }
+ # --- baseline gate: must be a clean boot (resets=0 / Oops=0 / OOM=0 / zombies=0) ---
+@@ -68,12 +68,13 @@
+ cleanup() { set +e; kill "$MON_PID" "$MEM_PID" 2>/dev/null; wait 2>/dev/null; }
+ trap cleanup EXIT
+ {
+-  echo "=== p65 minimal-harness run $(date -Iseconds) ==="
++  echo "=== p66 minimal-harness run $(date -Iseconds) ==="
+   echo "bin=$BIN_NATIVE md5=$(md5sum $BIN_NATIVE)"
+   echo "src md5=$(md5sum $R/src/xpu_p57_fused_small_test.cpp)"
+   echo "module md5=$(md5sum $R/src/dit_perf_opt.cpp)"
+   echo "hpp md5=$(md5sum $R/include/xpu_dit_perf_opt/dit_perf_opt.hpp)"
+   echo "ASAN_OPTIONS=${ASAN_OPTIONS:-<unset>}"
++  echo "P66_PROFILE=${P66_PROFILE:-<unset>} P66_SCALAR_GEMM=${P66_SCALAR_GEMM:-<unset>}"
+   echo "argv: --mlp --R ${RROWS} --mlp-blocks ${MLP_BLOCKS} --S ${SEQ} --Sp ${SP} --row-offset ${ROW_OFF} --dump-rows"
+   "$(command -v g++)" --version | head -1
+   set +u; source /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
+@@ -101,7 +102,7 @@
+ # --- gate on harness.log: SUMMARY must exist with gate failures=0, RESULT must exist ---
+ SUM=$(grep -E "^SUMMARY: gate failures=" "$RUN/harness.log" 2>/dev/null | tail -1 || true)
+ GF=$(echo "$SUM" | sed -n 's/.*gate failures=\([0-9]*\).*/\1/p')
+-echo "---- p65 minharness result ----"
++echo "---- p66 minharness result ----"
+ echo "rc=$rc wall=$(cat "$RUN/wall.txt") (expected <= 60 s)"
+ echo "resets: before=$RES0 after=$RES1 (MUST be equal)"
+ echo "oops: before=$OOPS0 after=$OOPS1 | oom: before=$OOM0 after=$OOM1 | zombies: before=$Z0 after=$Z1"

@@ -1,0 +1,183 @@
+--- a/xpu-cli-runner/src/cli_runner.cpp
++++ b/xpu-cli-runner/src/cli_runner.cpp
+@@ -402,16 +402,22 @@
+     if (!initialized_) {
+         return fail(err, "CLIRunner not initialized; call init() first");
+     }
++    // phase 19: timeout work runs against a shared pipeline pointer + config
++    // copy, never the runner's stack or *this, so a timeout cannot dangle.
++    if (cfg_.timeout_sec > 0) {
++        return run_with_timeout(result, err);
++    }
++    return run_body(pipeline_, cfg_, &initialized_, result, err);
++}
+ 
++bool CLIRunner::run_body(std::shared_ptr<xpu_pipeline::Pipeline> pl,
++                         const CLIConfig& cfg, bool* initialized_flag,
++                         CLIResult& result, std::string* err) {
++    if (!pl) return fail(err, "CLIRunner not initialized; call init() first");
+     double t0 = now_ms();
+ 
+     // Estimate VRAM budget.
+-    result.vram_budget_mib = cfg_.vram_budget_mib_estimated();
+-
+-    // Timeout wrapper.
+-    if (cfg_.timeout_sec > 0) {
+-        return run_with_timeout(result, err);
+-    }
++    result.vram_budget_mib = cfg.vram_budget_mib_estimated();
+ 
+     // ---- Stage 1: configure already done in init() ----
+     double t_cfg = now_ms();
+@@ -419,37 +425,37 @@
+ 
+     // ---- Stage 2: prepare (probe + stage; host mmap, 0 GPU) ----
+     double t_prep0 = now_ms();
+-    if (!pipeline_->prepare(err)) {
++    if (!pl->prepare(err)) {
+         result.stage_prepare_ms = now_ms() - t_prep0;
+         return fail(err, "pipeline.prepare failed: " + std::string(err ? *err : ""));
+     }
+     result.stage_prepare_ms = now_ms() - t_prep0;
+-    if (!pipeline_->is_prepared()) {
++    if (!pl->is_prepared()) {
+         return fail(err, "pipeline not prepared after prepare()");
+     }
+ 
+-    // ---- Stage 3: run (configure → prepare → run → release) ----
++    // ---- Stage 3: run (configure -> prepare -> run -> release) ----
+     double t_run0 = now_ms();
+     xpu_pipeline::PipelineResult presult;
+-    bool ran = pipeline_->run(cfg_.prompt, presult, err);
++    bool ran = pl->run(cfg.prompt, presult, err);
+     result.stage_run_ms = now_ms() - t_run0;
+ 
+     if (!ran) {
+-        // On host stub mode, device-module stubs return "needs B70/SYCL" —
++        // On host stub mode, device-module stubs return "needs B70/SYCL" -
+         // orchestration flow validated up to device boundary. Treat as
+         // partial success for host validation.
+         if (err && err->find("needs B70/SYCL") != std::string::npos) {
+             result.success = true;
+             result.error = *err;
+-            result.out_path = cfg_.output_path;
++            result.out_path = cfg.output_path;
+             result.stage_mux_ms = 0.0;
+             result.frames_out = presult.frames_out;
+             result.width_out = presult.width_out;
+             result.height_out = presult.height_out;
+             result.total_ms = now_ms() - t0;
+             result.vram_peak_est_mib = estimate_vram_mib();
+-            pipeline_->release();
+-            initialized_ = false;
++            pl->release();
++            if (initialized_flag) *initialized_flag = false;
+             return true;
+         }
+         result.stage_mux_ms = 0.0;
+@@ -467,21 +473,21 @@
+     result.vram_peak_est_mib = estimate_vram_mib();
+ 
+     // ---- Release ----
+-    pipeline_->release();
+-    initialized_ = false;
++    pl->release();
++    if (initialized_flag) *initialized_flag = false;
+ 
+-    if (cfg_.print_timings) {
++    if (cfg.print_timings) {
+         std::cout << "[timings] configure=" << result.stage_configure_ms << " ms"
+                   << " prepare=" << result.stage_prepare_ms << " ms"
+                   << " run=" << result.stage_run_ms << " ms"
+                   << " mux=" << result.stage_mux_ms << " ms"
+                   << " total=" << result.total_ms << " ms" << std::endl;
+     }
+-    if (cfg_.print_vram) {
++    if (cfg.print_vram) {
+         std::cout << "[vram] budget=" << result.vram_budget_mib << " MiB"
+                   << " peak_est=" << result.vram_peak_est_mib << " MiB" << std::endl;
+     }
+-    if (cfg_.print_errors && !result.error.empty()) {
++    if (cfg.print_errors && !result.error.empty()) {
+         std::cout << "[error] " << result.error << std::endl;
+     }
+ 
+@@ -493,41 +499,52 @@
+ // ---------------------------------------------------------------------------
+ 
+ bool CLIRunner::run_with_timeout(CLIResult& result, std::string* err) {
+-    std::atomic<bool> done{false};
+-    std::atomic<bool> ok{false};
+-    std::string local_err;
+-    CLIResult local_result;
+-
+-    std::thread worker([&]() {
+-        ok = run(local_result, &local_err);
+-        done = true;
++    // phase 19: the old timeout path detached the worker thread while it held
++    // references to stack-local local_err/local_result and mutated *this
++    // (initialized_, pipeline_) concurrently with the caller's cleanup() /
++    // destructor -> intermittent SIGSEGV (cli_runner_test timeout case,
++    // observed ~1 in 3 runs; dmesg had cpu traps from this).
++    // Fix: worker owns heap state (shared pipeline pointer, config copy,
++    // result slot); the caller always joins the worker before returning.
++    struct Shared {
++        std::string err;
++        CLIResult result;
++        std::atomic<bool> done{false};
++        std::atomic<bool> ok{false};
++    };
++    auto sh = std::make_shared<Shared>();
++    auto pl = pipeline_;
++    CLIConfig cfg = cfg_;
++    std::thread worker([this, pl, cfg, sh]() {
++        CLIResult local;
++        std::string lerr;
++        const bool r = run_body(pl, cfg, nullptr, local, &lerr);
++        sh->ok.store(r);
++        sh->result = local;
++        sh->err = lerr;
++        sh->done.store(true, std::memory_order_release);
+     });
+ 
+     bool timed_out = false;
+-    if (worker.joinable()) {
+-        // Poll for completion up to the deadline; if not done, detach the
+-        // thread (cannot stop portably) and return a timeout error.
+-        const auto deadline = std::chrono::steady_clock::now() +
+-                              std::chrono::seconds(cfg_.timeout_sec);
+-        while (!done && std::chrono::steady_clock::now() < deadline) {
+-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+-        }
+-        if (!done) {
+-            timed_out = true;
+-            worker.detach();  // cannot stop; abandon thread
+-        } else {
+-            worker.join();
+-        }
++    const auto deadline = std::chrono::steady_clock::now() +
++                          std::chrono::seconds(cfg.timeout_sec);
++    while (!sh->done.load(std::memory_order_acquire) &&
++           std::chrono::steady_clock::now() < deadline) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+     }
++    if (!sh->done.load(std::memory_order_acquire)) timed_out = true;
++    if (worker.joinable()) worker.join();
+ 
+     if (timed_out) {
++        // run_body() releases on completion, so the pipeline is idle here.
++        initialized_ = false;
+         return fail(err, "pipeline run exceeded timeout of " +
+                        std::to_string(cfg_.timeout_sec) + " seconds");
+     }
+-
+-    result = local_result;
+-    if (err) *err = local_err;
+-    return ok;
++    result = sh->result;
++    if (err) *err = sh->err;
++    initialized_ = false;  // run_body() released the pipeline
++    return sh->ok.load();
+ }
+ 
+ // ---------------------------------------------------------------------------

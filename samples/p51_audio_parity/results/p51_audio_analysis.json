@@ -1,0 +1,197 @@
+{
+ "probe_p49lib_per_layer": {
+  "0": {
+   "audio_rel": 0.00062151769293613,
+   "audio_cos": 0.9999998071280244,
+   "video_rel": 0.0011064705186332243,
+   "video_cos": 0.9999993890104905,
+   "text_rel": 0.0008547050423727454,
+   "all_rel": 0.0008587148856415702
+  },
+  "1": {
+   "audio_rel": 0.0005530535378618194,
+   "audio_cos": 0.9999998471584475,
+   "video_rel": 0.002325118989001475,
+   "video_cos": 0.999997298148515,
+   "text_rel": 0.0007638551039424177,
+   "all_rel": 0.0008090949938065422
+  },
+  "10": {
+   "audio_rel": 0.003676537418619631,
+   "audio_cos": 0.9999932506759839,
+   "video_rel": 0.00410672297070804,
+   "video_cos": 0.9999917994342353,
+   "text_rel": 0.0016135058004818328,
+   "all_rel": 0.0023287069100299605
+  },
+  "20": {
+   "audio_rel": 0.058691198111861916,
+   "audio_cos": 0.9983148680297098,
+   "video_rel": 0.005348492780408897,
+   "video_cos": 0.999985975137502,
+   "text_rel": 0.0008261138412326427,
+   "all_rel": 0.0032136351080417065
+  },
+  "30": {
+   "audio_rel": 0.1982128200621431,
+   "audio_cos": 0.9804727999447521,
+   "video_rel": 0.024784200575136875,
+   "video_cos": 0.9996928347110096,
+   "text_rel": 0.0029228225293323304,
+   "all_rel": 0.015449163021459645
+  },
+  "40": {
+   "audio_rel": 0.6107125449462292,
+   "audio_cos": 0.8086945215302455,
+   "video_rel": 0.05843882783075082,
+   "video_cos": 0.998311772749389,
+   "text_rel": 0.012054660409811471,
+   "all_rel": 0.06072020960806503
+  },
+  "49": {
+   "audio_rel": 0.11654557809190584,
+   "audio_cos": 0.9931895743006391,
+   "video_rel": 0.06073729812348749,
+   "video_cos": 0.9981593604650768,
+   "text_rel": 0.018146493346295024,
+   "all_rel": 0.08222525904316959
+  }
+ },
+ "probe_p49lib_layer_sweep_8_24": {
+  "8": {
+   "audio_rel": 0.003363877332408366,
+   "video_rel": 0.004068987807091089
+  },
+  "9": {
+   "audio_rel": 0.003516789113591255,
+   "video_rel": 0.004101614496937369
+  },
+  "10": {
+   "audio_rel": 0.003676537418619631,
+   "video_rel": 0.00410672297070804
+  },
+  "11": {
+   "audio_rel": 0.0038901128478659435,
+   "video_rel": 0.004163888006852048
+  },
+  "12": {
+   "audio_rel": 0.0038478973655352256,
+   "video_rel": 0.004346323936340299
+  },
+  "13": {
+   "audio_rel": 0.003984013569993642,
+   "video_rel": 0.004392198808468898
+  },
+  "14": {
+   "audio_rel": 0.004239107614219416,
+   "video_rel": 0.004401106052091551
+  },
+  "15": {
+   "audio_rel": 0.004659940231669244,
+   "video_rel": 0.004489803106060777
+  },
+  "16": {
+   "audio_rel": 0.00513950045659765,
+   "video_rel": 0.004641662362254815
+  },
+  "17": {
+   "audio_rel": 0.019952241110490987,
+   "video_rel": 0.004766496679374454
+  },
+  "18": {
+   "audio_rel": 0.06347988125762005,
+   "video_rel": 0.004885648051732683
+  },
+  "19": {
+   "audio_rel": 0.05163512724204367,
+   "video_rel": 0.005107368693025132
+  },
+  "20": {
+   "audio_rel": 0.058691198111861916,
+   "video_rel": 0.005348492780408897
+  },
+  "21": {
+   "audio_rel": 0.06540339601958697,
+   "video_rel": 0.00568601224933515
+  },
+  "22": {
+   "audio_rel": 0.06941714336141236,
+   "video_rel": 0.006322514091512284
+  },
+  "23": {
+   "audio_rel": 0.07838583812609107,
+   "video_rel": 0.006568805648939823
+  },
+  "24": {
+   "audio_rel": 0.0952270900123834,
+   "video_rel": 0.006983079194308846
+  }
+ },
+ "probe_final": {
+  "audio": {
+   "rel": 0.8003097607349425,
+   "cos": 0.7117676318791772,
+   "maxabs": 0.23227853327989578
+  },
+  "video": {
+   "rel": 0.043291475742311854,
+   "cos": 0.9990732171467042,
+   "maxabs": 0.2746701240539551
+  }
+ },
+ "isolated_block": {
+  "L17_on_gold_in": {
+   "audio_rel": 0.001516845000843593,
+   "video_rel": 0.0001574418250479253,
+   "all_rel": 0.00012048846385396465
+  },
+  "L20_on_gold_in": {
+   "audio_rel": 0.0017181520554580137,
+   "video_rel": 0.00035595829236303544,
+   "all_rel": 0.00012409187638055103
+  },
+  "L20_prologue_vs_gold_attn_in": {
+   "audio_rel": 0.0,
+   "video_rel": 1.9079795905097218e-05,
+   "all_rel": 6.096863940773687e-06,
+   "maxabs": 0.001953125
+  }
+ },
+ "gold_path_note": "guider path (gold_t2va) vs _apply_model path (layer dumps): packed_h differs ONLY in text rows (rel 0.002-0.006); audio/video rows bit-identical. After 50 layers the difference is video rel 0.121 / audio rel 1.36 at the final layer -> gold path is extremely sensitive on audio rows.",
+ "chaos": {
+  "L20_1ulp_flip100_all": {
+   "audio_vs_base": 0.00179,
+   "video_vs_base": 0.00024
+  },
+  "L20_1ulp_flip100_audio": {
+   "audio_vs_base": 0.00178,
+   "video_vs_base": 0.00018
+  },
+  "L20_1ulp_flip100_video": {
+   "audio_vs_base": 0.00142,
+   "video_vs_base": 0.00024
+  },
+  "L20_1ulp_flip10_all": {
+   "audio_vs_base": 0.00161,
+   "video_vs_base": 0.00023
+  },
+  "L17_1ulp_flip1_all": {
+   "audio_vs_base": 0.00024,
+   "video_vs_base": 0.00027
+  },
+  "L17_1ulp_flip100_audio": {
+   "audio_vs_base": 0.00039,
+   "video_vs_base": 0.00028
+  },
+  "L17_1ulp_flip100_video": {
+   "audio_vs_base": 0.00031,
+   "video_vs_base": 0.00032
+  },
+  "L17_1ulp_flip10000_all": {
+   "audio_vs_base": 0.00452,
+   "video_vs_base": 0.00123
+  },
+  "...": "field state L16 from the full probe fed to gold-L17 input: audio 0.01995, video 0.00477"
+ },
+ "mod6_validation": "our bf16 mod6 tables == bf16(gold f32 table) exactly (0 differing elements of 16128) for L0/L20/L49 (sha match); gold tables are f32, ours bf16 (== gold cast-to-bf16 at _mod_row)."
+}

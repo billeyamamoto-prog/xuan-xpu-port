@@ -1,0 +1,3 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+RESULT op=rvq relL2=0.0000e+00 maxabs=0.0000e+00 finite=yes fastpath=TAKEN PASS 2.401 ms codes_exact=yes
+timeout: the monitored command dumped core

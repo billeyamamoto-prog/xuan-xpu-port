@@ -1,0 +1,587 @@
+--- a/src/dit_perf_opt.cpp
++++ b/src/dit_perf_opt.cpp
+@@ -61,6 +61,8 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#include <atomic>
++#include <set>
+ #include <unordered_map>
+ 
+ // PHASE66: optional stage-profile switch (P66_PROFILE=1).  Timing is only
+@@ -205,6 +207,88 @@
+ constexpr float kRmsEps = 1e-5f;  // FIX: p10/p5/dit.py EPS == 1e-5 (was 1e-6)
+ constexpr float kVscaleDefault = 1.0f / 8.0f;  // P7_ATTN_F16_VSCALE default
+ 
++// PHASE71 (lane0 WG-parallel: bot-2 PHASE70-NOTES; default OFF):
++//   P71_OPT_PAR=1 enables the WG-parallel ConvRot butterfly (log2(g) stages,
++//   every lane handles assigned pairs), WG tree-reduce rowmax (max |x|) and
++//   the WG-parallel RoPE kernel (one WG per (row,head), lanes over dims,
++//   WG reduce for the RMSNorm sum-of-squares, SLM 2,048 B/WG).  Unset/0 =>
++//   the p70 validated lane0-serial kernels are unchanged.
++// PHASE71 (GEMM primitive warm-up; default OFF):
++//   P68_OPT_WARMUP=1 makes the wrappers call ensure_gemm_warmed() once per
++//   unique (M,K,N,dst_dt) shape BEFORE the timed tile loop so the oneDNN JIT
++//   cost is paid outside the profiled stage timers.  (bot-2 default true;
++//   here default OFF => p70 GEMM call sequence / timings identical.)
++// NOTE (reconcile): the DPC++ device compiler rejects host getenv() calls and
++// non-const globals from inside kernel lambdas.  So the flag is read on the
++// HOST in each kernel launcher (p71_opt_par() is host-only, called outside
++// q.submit) and captured by value into the kernel lambda as `p71_par`.
++static inline bool p71_env_on(const char* name) {
++    const char* p = std::getenv(name);
++    return p && p[0] != 0 && p[0] != 48;
++}
++static inline bool p71_opt_par() { return p71_env_on("P71_OPT_PAR"); }
++static inline bool p68_warmup_enabled() { return p71_env_on("P68_OPT_WARMUP"); }
++static std::set<uint64_t> g_warmed_gemm_keys;
++static inline uint64_t p68_gemm_key(int64_t M, int64_t K, int64_t N, int dst_dt) {
++    return (static_cast<uint64_t>(M) << 40) | (static_cast<uint64_t>(K) << 20) |
++           (static_cast<uint64_t>(N) & 0xfffff) | (static_cast<uint64_t>(dst_dt) << 56);
++}
++
++// oneDNN primitive warm-up: allocate zeroed dummy device buffers and call
++// xpu_i8_gemm_{f32,bf16} once for this shape; the primitive is created/JIT-ed
++// here (outside the timed tile loop) and discarded.  Results are discarded.
++// Requires a live queue pointer (never called in --no-gpu mode).
++static void ensure_gemm_warmed(sycl::queue* q, int64_t M, int64_t K, int64_t N,
++                               int dst_dt) {
++    if (!q || !p68_warmup_enabled()) return;
++    uint64_t key = p68_gemm_key(M, K, N, dst_dt);
++    if (g_warmed_gemm_keys.count(key)) return;
++    int8_t* d_a = sycl::malloc_device<int8_t>(static_cast<size_t>(M) * K, *q);
++    int8_t* d_w = sycl::malloc_device<int8_t>(static_cast<size_t>(N) * K, *q);
++    float* d_as = sycl::malloc_device<float>(static_cast<size_t>(M), *q);
++    float* d_ws = sycl::malloc_device<float>(static_cast<size_t>(N), *q);
++    if (!d_a || !d_w || !d_as || !d_ws) {
++        if (d_a) sycl::free(d_a, *q);
++        if (d_w) sycl::free(d_w, *q);
++        if (d_as) sycl::free(d_as, *q);
++        if (d_ws) sycl::free(d_ws, *q);
++        return;
++    }
++    q->memset(d_a, 0, static_cast<size_t>(M) * K).wait();
++    q->memset(d_w, 0, static_cast<size_t>(N) * K).wait();
++    q->memset(d_as, 0, static_cast<size_t>(M) * sizeof(float)).wait();
++    q->memset(d_ws, 0, static_cast<size_t>(N) * sizeof(float)).wait();
++    if (dst_dt == 0) {
++        float* d_out = sycl::malloc_device<float>(static_cast<size_t>(M) * N, *q);
++        if (d_out) {
++            q->memset(d_out, 0, static_cast<size_t>(M) * N * sizeof(float)).wait();
++            const char* impl = nullptr;
++            xpu_i8_gemm_f32(d_a, d_w, d_as, d_ws, 0, nullptr, d_out,
++                            M, K, N, q, &impl);
++            sycl::free(d_out, *q);
++        }
++    } else {
++        __hip_bfloat16* d_out = sycl::malloc_device<__hip_bfloat16>(
++            static_cast<size_t>(M) * N, *q);
++        if (d_out) {
++            q->memset(d_out, 0, static_cast<size_t>(M) * N * sizeof(__hip_bfloat16)).wait();
++            const char* impl = nullptr;
++            xpu_i8_gemm_bf16(d_a, d_w, d_as, d_ws, 0, nullptr, nullptr, d_out,
++                             M, K, N, q, &impl);
++            sycl::free(d_out, *q);
++        }
++    }
++    sycl::free(d_a, *q);
++    sycl::free(d_w, *q);
++    sycl::free(d_as, *q);
++    sycl::free(d_ws, *q);
++    g_warmed_gemm_keys.insert(key);
++}
++
++
++// PHASE71: forward decls of the helpers used by the kernel-parameter lambdas
++// (env toggles are read ONCE on the host in nongpu mode; see p71_opt_par()).
++
+ // ---------- minimal safetensors mmap reader (host, pure CPU) ----------
+ struct STensor {
+     int8_t dt = -1;            // 0=F32,1=F16,2=BF16,4=I8,5=U8
+@@ -1030,7 +1114,13 @@
+         return rt;  // >= 1 guaranteed by per-row checks
+     };
+     const int64_t rt_pro = row_tile_for(R, 256, slm_prologue_per_wg, cap, slm_cap);
+-    const int64_t rt_rope = row_tile_for(R, H, 0, cap, slm_cap);
++    // PHASE71: with P71_OPT_PAR=1 the RoPE kernel is 1 WG of 32 WIs per
++    // (row, head) => WI per row = H * 32 = 1,792 (not H); SLM 32*2*4 = 256 B
++    // per WG (per row: 256 B, negligible).  rt_rope = 98304/1792 = 54, so the
++    // KV rt stays prologue-bound (32 with P69_KV_SLM_CAP=65536; same as p70).
++    // Default OFF => p70 WI per row = H (unchanged).
++    const int64_t p71_rope_wi_per_row = p71_opt_par() ? (static_cast<int64_t>(H) * 32) : static_cast<int64_t>(H);
++    const int64_t rt_rope = row_tile_for(R, p71_rope_wi_per_row, 0, cap, slm_cap);
+     if (rt_pro == 0 || rt_rope == 0) {
+         if (result) result->err = "kv: kernel not row-tileable (WI/SLM per row over cap)";
+         return false;
+@@ -1045,11 +1135,11 @@
+     if (p68_profile_main())
+         std::printf("[P68PROF] kv tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+                     "prologue_wi=%lld rope_wi=%lld opt_tile=%d slm_cap_hw=%lld slm_cap_used=%lld "
+-                    "slm_total=%lld\n", (int)R, (long long)rt,
++                    "slm_total=%lld opt_par=%d warmup=%d\n", (int)R, (long long)rt,
+                     (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
+-                    (long long)(rt * 256), (long long)(rt * H), (int)opt_tile,
++                    (long long)(rt * 256), (long long)(rt * p71_rope_wi_per_row), (int)opt_tile,
+                     (long long)slm_cap_hw, (long long)slm_cap,
+-                    (long long)(rt * slm_prologue_per_wg));
++                    (long long)(rt * slm_prologue_per_wg), (int)p71_opt_par(), (int)p68_warmup_enabled());
+     if (static_cast<int64_t>(row_offset) + R > Sp) {
+         if (result) result->err = "kv: row_offset + R exceeds Sp";
+         return false;
+@@ -1071,9 +1161,17 @@
+         return false;
+     }
+     p68_alloc_ms += p66_now_ms() - p68_a0;
+-    const int32_t rope_tile = static_cast<int32_t>(cap / H >= 1 ? cap / H : 1);
++    // PHASE71: rope tile = cap / WI-per-row (H default; H*256 with P71_OPT_PAR).
++    const int32_t rope_tile = static_cast<int32_t>(cap / p71_rope_wi_per_row >= 1 ? cap / p71_rope_wi_per_row : 1);
+     int64_t launches = 0;
+     const char* impl = nullptr;
++    // PHASE71 (P68_OPT_WARMUP=1, default OFF): warm up the oneDNN primitive for
++    // the first tile's GEMM shape BEFORE the timed tile loop (cold JIT is paid
++    // here, outside the profiled stage timers).  Not inside the timed loop.
++    if (cfg.use_xmx_gemm && p68_warmup_enabled()) {
++        const int64_t first_rows = (rt <= R) ? rt : R;
++        ensure_gemm_warmed(&q, first_rows, hidden, qkv_combined, 2);  // dst_dt=2=bf16
++    }
+     for (int64_t r0 = 0; r0 < R; r0 += rt) {
+         const int64_t rows = (r0 + rt <= R) ? rt : (R - r0);
+         // 1) prologue: RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant
+@@ -1313,12 +1411,13 @@
+     if (p68_profile_main())
+         std::printf("[P68PROF] mlp tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+                     "epilogue_slm=%lld B/row fc1_f32=%d opt_tile=%d opt_fast=%d slm_cap_hw=%lld slm_cap_used=%lld "
+-                    "slm_total=%lld\n", (int)R,
++                    "slm_total=%lld opt_par=%d warmup=%d\n", (int)R,
+                     (long long)rt, (long long)((R + rt - 1) / rt),
+                     (long long)slm_prologue_per_wg, (long long)slm_epilogue_per_wg,
+                     (int)fc1_f32, (int)opt_tile, (int)opt_fast,
+                     (long long)slm_cap_hw, (long long)slm_cap,
+-                    (long long)(rt * std::max(slm_prologue_per_wg, slm_epilogue_per_wg)));
++                    (long long)(rt * std::max(slm_prologue_per_wg, slm_epilogue_per_wg)),
++                    (int)p71_opt_par(), (int)p68_warmup_enabled());
+     int64_t p68_g_hits0 = 0, p68_g_misses0 = 0, p68_g_entries0 = 0;
+     if (p68v) xpu_i8_gemm_stats(&p68_g_hits0, &p68_g_misses0, &p68_g_entries0);
+ 
+@@ -1351,6 +1450,15 @@
+     p68_alloc_ms += p66_now_ms() - p68_a0;
+     int64_t launches = 0;
+     const char* impl = nullptr;
++    // PHASE71 (P68_OPT_WARMUP=1, default OFF): warm up the oneDNN primitives for
++    // the first tile's GEMM shapes BEFORE the timed tile loop (fc1 f32 out
++    // when fc1_f32, fc2 bf16 out); cold JIT is paid here, outside the timed
++    // stage timers.  Never inside the timed tile loop.
++    if (cfg.use_xmx_gemm && p68_warmup_enabled()) {
++        const int64_t first_rows = (rt <= R) ? rt : R;
++        ensure_gemm_warmed(&q, first_rows, hidden, fc1_combined, fc1_f32 ? 0 : 2);  // fc1
++        ensure_gemm_warmed(&q, first_rows, ffn, hidden, 2);                        // fc2 bf16
++    }
+     for (int64_t r0 = 0; r0 < R; r0 += rt) {
+         const int64_t rows = (r0 + rt <= R) ? rt : (R - r0);
+         // 1) prologue: RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant
+@@ -1686,6 +1794,51 @@
+ // other lanes get 0. Caller broadcasts if needed.
+ // slm must point to at least local_range elements of scratch.
+ // ---------------------------------------------------------------------------
++// PHASE71: ConvRot butterfly over SLM gbuf[0,gn) with every lane handling
++// assigned pairs per stage (log2(gn) stages, work-group barrier between
++// stages).  Same stage order and same (a+b)/(a-b) pairs as the lane0 serial
++// loop (stage len doubles; pairs (i+j, i+j+len)); a non-power-of-2 gn stops
++// at the same len < gn bound.  gbuf must hold gn floats; barriers included.
++static inline void p71_butterfly_wg(nd_item<1> item, float* gbuf, int32_t gn,
++                                    size_t lid, size_t wg_size) {
++    auto wg = item.get_group();
++    for (int32_t len = 1; len < gn; len *= 2) {
++        // flattened pair index: pair p belongs to block b = (p/len)*(2*len),
++        // offset j = p%len.  Stage len has (gn/(2*len))*len pairs (gn is a
++        // power of two at default dims, so / and % are shifts/masks).
++        const int32_t npairs = (gn / (2 * len)) * len;
++        for (int32_t p = static_cast<int32_t>(lid); p < npairs; p += static_cast<int32_t>(wg_size)) {
++            const int32_t b = (p / len) * (2 * len);
++            const int32_t j = p - (b / (2 * len)) * len;
++            const int32_t i0 = b + j;
++            const float a = gbuf[i0];
++            const float bb = gbuf[i0 + len];
++            gbuf[i0] = a + bb;
++            gbuf[i0 + len] = a - bb;
++        }
++        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++    }
++}
++
++// PHASE71: WG max-reduce of a partial max held per lane, using reduce[wg_size]
++// (caller-provided SLM scratch, wg_size == work-group local range, power of 2).
++// Returns the row max in lane 0 (all lanes also read reduce[0] after the
++// final barrier; caller broadcasts with reduce[0] as the p70 kernels do).
++static inline float p71_rowmax_reduce(nd_item<1> item, float* reduce, float partial,
++                                      size_t lid, size_t wg_size) {
++    auto wg = item.get_group();
++    reduce[lid] = partial;
++    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++    for (size_t stride = wg_size / 2; stride > 0; stride >>= 1) {
++        if (lid < stride) {
++            float o = reduce[lid + stride];
++            if (o > reduce[lid]) reduce[lid] = o;
++        }
++        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++    }
++    return reduce[0];
++}
++
+ template <typename T>
+ static inline T wg_sum_reduce(nd_item<1> item, T* s, T val) {
+     auto g = item.get_group();
+@@ -1731,6 +1884,7 @@
+     const size_t wg_size = 256;
+     // SLM layout per WG: reduce[wg_size] + rowbuf[K] + groupbuf[g] (all f32)
+     const size_t slm_per_wg = wg_size + static_cast<size_t>(K) + static_cast<size_t>(g);
++    const bool p71_par_arg = p71_opt_par();  // host-side flag (captured by value)
+     return q.submit([&](handler& h) {
+         local_accessor<float, 1> slm(range<1>(static_cast<size_t>(R) * slm_per_wg), h);
+         h.parallel_for(
+@@ -1782,6 +1936,7 @@
+ 
+                 // ---- pass 3: ConvRot per group on rowbuf (in SLM) ----
+                 const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                const bool p71_par = p71_par_arg;
+                 for (int32_t g0 = 0; g0 < K; g0 += g) {
+                     int32_t gn = std::min(g, K - g0);
+                     // each WI loads its chunk into gbuf
+@@ -1789,8 +1944,13 @@
+                         gbuf[j] = rowbuf[g0 + j];
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                    // butterfly (lane 0 does log2 stages; g<=256 is small)
+-                    if (lid == 0) {
++                    // PHASE71 (P71_OPT_PAR=1): WG-parallel butterfly; else p70 lane0.
++                    if (p71_par) {
++                        p71_butterfly_wg(item, gbuf, gn, lid, wg_size);
++                        for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                            rowbuf[g0 + j] = gbuf[j] * inv_sqrt_g;
++                        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    } else if (lid == 0) {
+                         for (int32_t len = 1; len < gn; len *= 2) {
+                             for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                 for (int32_t j = 0; j < len; ++j) {
+@@ -1805,8 +1965,17 @@
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 }
+ 
+-                // ---- pass 4: rowwise max |rowbuf| (lane 0 serial scan, K=5376) ----
+-                if (lid == 0) {
++                // ---- pass 4: rowwise max |rowbuf| ----
++                float row_max = 0.0f;
++                if (p71_par) {
++                    // PHASE71: WG tree reduce (partial max per lane over its chunk)
++                    float partial = 0.0f;
++                    for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                        float m = std::fabs(rowbuf[c]);
++                        if (m > partial) partial = m;
++                    }
++                    row_max = p71_rowmax_reduce(item, reduce, partial, lid, wg_size);
++                } else if (lid == 0) {
+                     float mmax = 0.0f;
+                     for (int32_t c = 0; c < K; ++c) {
+                         float m = std::fabs(rowbuf[c]);
+@@ -1815,7 +1984,7 @@
+                     reduce[0] = mmax;
+                 }
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                float row_max = reduce[0];
++                if (!p71_par) row_max = reduce[0];
+ 
+                 // ---- pass 5: rowwise int8 quant (round-half-EVEN) -> qi8 ----
+                 float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+@@ -1906,6 +2075,85 @@
+     const int32_t qkv_combined = 3 * inner;
+     const int32_t half_rot = kRotDim / 2;
+     const int64_t total = static_cast<int64_t>(R) * H;
++    if (p71_opt_par()) {
++        // PHASE71 (P71_OPT_PAR=1): one WG per (row, head) of 32 WIs (one
++        // B70 sub-group); lanes parallelize over the D=128 dims (4 dims/lane);
++        // WG tree reduce for qsq/ksq.  SLM per WG: reduce_q[32]+reduce_k[32]
++        // = 256 B.  WI per row = H*32 = 1,792 (rt_rope = 98304/1792 = 54, so
++        // the KV rt stays prologue-bound at 32; identical tile plan to p70).
++        // NOTE: bot-2 used wg_size=256 (= 98,304/(H*256) = 6 rows -> 11 KV
++        // tiles); 32 keeps KV rt=32 and is still fully lane-parallel.
++        const size_t wg_size = 32;
++        // SLM is per work-group: reduce_q[32]+reduce_k[32] = 64 floats = 256 B
++        // per WG (NOT total*per-wg: local_accessor range = per-WG SLM, so a
++        // total*per-wg range would blow the 131,072 B per-WG cap for R>1).
++        return q.submit([&](handler& h) {
++            local_accessor<float, 1> slm(range<1>(2 * wg_size), h);
++            h.parallel_for(
++                nd_range<1>(range<1>(static_cast<size_t>(total) * wg_size), range<1>(wg_size)),
++                [=](nd_item<1> item) {
++                    auto wg = item.get_group();
++                    const size_t lid = wg.get_local_id()[0];
++                    const size_t wid = wg.get_group_id()[0];  // (row,head) index [0,R*H)
++                    if (wid >= static_cast<size_t>(total)) return;
++                    const int32_t r = static_cast<int32_t>(wid / H);
++                    const int32_t hh = static_cast<int32_t>(wid % H);
++                    const T* qrow = qkv + static_cast<size_t>(r) * qkv_combined +
++                                    static_cast<size_t>(hh) * D;
++                    const T* krow = qrow + inner;
++                    const T* vrow = qrow + 2 * inner;
++                    const size_t orow = static_cast<size_t>(row_offset) + r;
++                    float* reduce_q = slm.get_multi_ptr<sycl::access::decorated::no>().get();
++                    float* reduce_k = reduce_q + wg_size;
++                    // ---- parallel rmsnorm sum-of-squares over D ----
++                    double qsq = 0.0, ksq = 0.0;
++                    for (int32_t d = static_cast<int32_t>(lid); d < D; d += static_cast<int32_t>(wg_size)) {
++                        qsq += static_cast<double>(qrow[d]) * qrow[d];
++                        ksq += static_cast<double>(krow[d]) * krow[d];
++                    }
++                    // WG tree sum reduce (qsq in reduce_q; ksq in reduce_k)
++                    reduce_q[lid] = static_cast<float>(qsq);
++                    reduce_k[lid] = static_cast<float>(ksq);
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    for (size_t stride = wg_size / 2; stride > 0; stride >>= 1) {
++                        if (lid < stride) {
++                            reduce_q[lid] += reduce_q[lid + stride];
++                            reduce_k[lid] += reduce_k[lid + stride];
++                        }
++                        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    }
++                    const double qsum = static_cast<double>(reduce_q[0]);
++                    const double ksum = static_cast<double>(reduce_k[0]);
++                    const float q_inv = static_cast<float>(
++                        1.0 / std::sqrt(qsum / static_cast<double>(D) + kRmsEps));
++                    const float k_inv = static_cast<float>(
++                        1.0 / std::sqrt(ksum / static_cast<double>(D) + kRmsEps));
++                    // ---- lanes over dims: rmsnorm + rope + gather ----
++                    for (int32_t d = static_cast<int32_t>(lid); d < D; d += static_cast<int32_t>(wg_size)) {
++                        const float qv0 = qrow[d] * q_inv * static_cast<float>(qn[d]);
++                        const float kv0 = krow[d] * k_inv * static_cast<float>(kn[d]);
++                        if (d < half_rot) {
++                            const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                            const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                            const float q1 = qrow[d + half_rot] * q_inv *
++                                             static_cast<float>(qn[d + half_rot]);
++                            const float k1 = krow[d + half_rot] * k_inv *
++                                             static_cast<float>(kn[d + half_rot]);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qv0 * c - q1 * sn);
++                            k_out[orow * inner + hh * D + d] = (__hip_half)(kv0 * c - k1 * sn);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] =
++                                (__hip_half)(qv0 * sn + q1 * c);
++                            k_out[orow * inner + hh * D + d + half_rot] =
++                                (__hip_half)(kv0 * sn + k1 * c);
++                        } else if (d >= kRotDim) {
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qv0;
++                            k_out[orow * inner + hh * D + d] = (__hip_half)kv0;
++                        }
++                        v_out[orow * inner + hh * D + d] = (__hip_half)(vrow[d] * vscale);
++                    }
++                });
++        });
++    }
+     return q.submit([&](handler& h) {
+         h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+             const int64_t t = id[0];
+@@ -2112,6 +2360,7 @@
+     const size_t wg_size = 256;
+     // SLM per WG: swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
+     const size_t slm_per_wg = static_cast<size_t>(ffn) * 2 + static_cast<size_t>(g);
++    const bool p71_par_arg = p71_opt_par();  // host-side flag
+     return q.submit([&](handler& h) {
+         local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * slm_per_wg), h);
+         h.parallel_for(
+@@ -2141,13 +2390,19 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 // ---- 2) ConvRot per group on sw -> sq (in SLM) ----
+                 const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                const bool p71_par = p71_par_arg;
+                 for (int32_t g0 = 0; g0 < ffn; g0 += g) {
+                     int32_t gn = std::min(g, ffn - g0);
+                     for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
+                         gbuf[j] = sw[g0 + j];
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                    if (lid == 0) {
++                    if (p71_par) {
++                        p71_butterfly_wg(item, gbuf, gn, lid, wg_size);
++                        for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                            sq[g0 + j] = gbuf[j] * inv_sqrt_g;
++                        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    } else if (lid == 0) {
+                         for (int32_t len = 1; len < gn; len *= 2) {
+                             for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                 for (int32_t j = 0; j < len; ++j) {
+@@ -2161,8 +2416,16 @@
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 }
+-                // ---- 3) rowwise max |sq| (lane 0 serial scan) ----
+-                if (lid == 0) {
++                // ---- 3) rowwise max |sq| ----
++                float row_max = 0.0f;
++                if (p71_par) {
++                    float partial = 0.0f;
++                    for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
++                        float m = std::fabs(sq[k]);
++                        if (m > partial) partial = m;
++                    }
++                    row_max = p71_rowmax_reduce(item, base, partial, lid, wg_size);
++                } else if (lid == 0) {
+                     float mmax = 0.0f;
+                     for (int32_t k = 0; k < ffn; ++k) {
+                         float m = std::fabs(sq[k]);
+@@ -2171,7 +2434,7 @@
+                     base[0] = mmax;
+                 }
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                float row_max = base[0];
++                if (!p71_par) row_max = base[0];
+                 // ---- 4) rowwise int8 quant -> sq8_out ----
+                 const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+@@ -2238,6 +2501,7 @@
+     const size_t wg_size = 256;
+     // SLM per WG: swbuf[ffn] f32 + groupbuf[g] f32  = (ffn+g)*4 = 58,368 B
+     const size_t slm_per_wg = static_cast<size_t>(ffn) + static_cast<size_t>(g);
++    const bool p71_par_arg = p71_opt_par();  // host-side flag
+     return q.submit([&](handler& h) {
+         local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * slm_per_wg), h);
+         h.parallel_for(
+@@ -2265,13 +2529,19 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 // ---- 2) ConvRot per group on sw, IN PLACE ----
+                 const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                const bool p71_par = p71_par_arg;
+                 for (int32_t g0 = 0; g0 < ffn; g0 += g) {
+                     int32_t gn = std::min(g, ffn - g0);
+                     for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
+                         gbuf[j] = sw[g0 + j];
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                    if (lid == 0) {
++                    if (p71_par) {
++                        p71_butterfly_wg(item, gbuf, gn, lid, wg_size);
++                        for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                            sw[g0 + j] = gbuf[j] * inv_sqrt_g;
++                        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    } else if (lid == 0) {
+                         for (int32_t len = 1; len < gn; len *= 2) {
+                             for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                 for (int32_t j = 0; j < len; ++j) {
+@@ -2285,8 +2555,16 @@
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 }
+-                // ---- 3) rowwise max |sw| (lane 0 serial scan) -> gbuf[0] ----
+-                if (lid == 0) {
++                // ---- 3) rowwise max |sw| ----
++                float row_max = 0.0f;
++                if (p71_par) {
++                    float partial = 0.0f;
++                    for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
++                        float m = std::fabs(sw[k]);
++                        if (m > partial) partial = m;
++                    }
++                    row_max = p71_rowmax_reduce(item, gbuf, partial, lid, wg_size);
++                } else if (lid == 0) {
+                     float mmax = 0.0f;
+                     for (int32_t k = 0; k < ffn; ++k) {
+                         float m = std::fabs(sw[k]);
+@@ -2295,7 +2573,7 @@
+                     gbuf[0] = mmax;
+                 }
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                float row_max = gbuf[0];
++                if (!p71_par) row_max = gbuf[0];
+                 // ---- 4) rowwise int8 quant from sw -> sq8_out ----
+                 const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+@@ -2351,6 +2629,7 @@
+     const size_t wg_size = 256;
+     // SLM per WG: reduce[wg_size] + gbuf[g] (f32) = (256 + g) * 4 = 2,048 B
+     const size_t slm_per_wg = wg_size + static_cast<size_t>(g);
++    const bool p71_par_arg = p71_opt_par();  // host-side flag (captured by value)
+     // rowwise max slot(s): one float per row, caller-provided?  No: use a
+     // local device scratch allocated per launch via malloc_device (tiny: R
+     // floats) and freed after the submit; R*4 B = 256 B at R=64.
+@@ -2419,7 +2698,12 @@
+                         gbuf[j] = rb;
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                    if (lid == 0) {
++                    if (p71_par_arg) {
++                        // PHASE71: WG-parallel butterfly (in place) + normalize
++                        p71_butterfly_wg(item, gbuf, gn, lid, wg_size);
++                        for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                            gbuf[j] *= inv_sqrt_g;
++                    } else if (lid == 0) {
+                         for (int32_t len = 1; len < gn; len *= 2) {
+                             for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                 for (int32_t j = 0; j < len; ++j) {
+@@ -2473,7 +2757,12 @@
+                         gbuf[j] = rb;
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                    if (lid == 0) {
++                    if (p71_par_arg) {
++                        // PHASE71: WG-parallel butterfly (in place) + normalize
++                        p71_butterfly_wg(item, gbuf, gn, lid, wg_size);
++                        for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                            gbuf[j] *= inv_sqrt_g;
++                    } else if (lid == 0) {
+                         for (int32_t len = 1; len < gn; len *= 2) {
+                             for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                 for (int32_t j = 0; j < len; ++j) {
+@@ -2527,6 +2816,7 @@
+     const size_t wg_size = 256;
+     // SLM per WG: groupbuf[g] f32 only (ConvRot butterfly scratch) = g*4
+     const size_t slm_per_wg = static_cast<size_t>(g);
++    const bool p71_par_arg = p71_opt_par();  // host-side flag
+     return q.submit([&](handler& h) {
+         local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * slm_per_wg), h);
+         h.parallel_for(
+@@ -2553,13 +2843,19 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 // ---- 2) ConvRot per group on swr (groupbuf[g] scratch, in place) ----
+                 const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                const bool p71_par = p71_par_arg;
+                 for (int32_t g0 = 0; g0 < ffn; g0 += g) {
+                     int32_t gn = std::min(g, ffn - g0);
+                     for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
+                         gbuf[j] = swr[g0 + j];
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                    if (lid == 0) {
++                    if (p71_par) {
++                        p71_butterfly_wg(item, gbuf, gn, lid, wg_size);
++                        for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                            swr[g0 + j] = gbuf[j] * inv_sqrt_g;
++                        sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    } else if (lid == 0) {
+                         for (int32_t len = 1; len < gn; len *= 2) {
+                             for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                 for (int32_t j = 0; j < len; ++j) {
+@@ -2573,8 +2869,16 @@
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 }
+-                // ---- 3) rowwise max |swr| (lane 0 serial scan) -> gbuf[0] ----
+-                if (lid == 0) {
++                // ---- 3) rowwise max |swr| ----
++                float row_max = 0.0f;
++                if (p71_par) {
++                    float partial = 0.0f;
++                    for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
++                        float m = std::fabs(swr[k]);
++                        if (m > partial) partial = m;
++                    }
++                    row_max = p71_rowmax_reduce(item, gbuf, partial, lid, wg_size);
++                } else if (lid == 0) {
+                     float mmax = 0.0f;
+                     for (int32_t k = 0; k < ffn; ++k) {
+                         float m = std::fabs(swr[k]);
+@@ -2583,7 +2887,7 @@
+                     gbuf[0] = mmax;
+                 }
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+-                float row_max = gbuf[0];
++                if (!p71_par) row_max = gbuf[0];
+                 // ---- 4) rowwise int8 quant from swr -> sq8_out ----
+                 const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;

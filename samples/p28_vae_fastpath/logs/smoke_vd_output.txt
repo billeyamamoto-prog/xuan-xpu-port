@@ -1,0 +1,1 @@
+RESULT t=2 h=4 w=4 n=98304 base_ms=58.0 fast_ms=14.2 relL2=1.469879e-04 maxabs=1.471e-05 nonfinite=0 ws_base=1122048 ws_fast=1122048 PASS

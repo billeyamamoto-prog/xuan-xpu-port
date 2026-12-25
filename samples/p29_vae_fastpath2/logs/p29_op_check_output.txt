@@ -1,0 +1,14 @@
+convT1d_bf16 ok=1 oL2=16 (expect 16) err=
+bridge(padded) vs scalar relL2=2.8764e-01 maxabs=5.015e-01
+no-crop vs scalar relL2=1.2894e+00 (expect large)
+perf-opt convT1d pad=0 WITH bias vs scalar relL2=3.1943e-01
+perf-opt convT1d pad=0 NO bias vs scalar relL2=3.1247e-03 maxabs=1.048e-02 (ok=1)
+===
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 91, min: 91, max: 92, current: 91                
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+ 01:23:12 up 1 day,  8:43,  3 users,  load average: 0.59, 0.42, 0.48
+zombie=0
+healthy=3
+reset_count=26
+oops_count=0

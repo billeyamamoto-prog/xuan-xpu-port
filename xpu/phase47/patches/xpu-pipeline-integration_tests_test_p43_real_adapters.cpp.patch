@@ -1,0 +1,70 @@
+--- a/xpu-pipeline-integration/tests/test_p43_real_adapters.cpp	2026-12-24 13:47:25.655315834 +0800
++++ b/xpu-pipeline-integration/tests/test_p43_real_adapters.cpp	2026-12-24 15:25:13.912749749 +0800
+@@ -105,6 +105,67 @@
+               "video adapter: stage without queue fails");
+     }
+ 
++    // ---- phase 47: HostVideoVaeDecoderAdapter (xpu-av-vd VideoVaeDecoderXpu)
++    // seam (IVideoVaeDecoder): probe-failure handling, before-probe plan 0,
++    // output_frames / stage fail-closed without queue.  No weights loaded
++    // (the probe of a missing file fails cleanly on the host, no GPU call).
++    {
++        HostVideoVaeDecoderAdapter d;
++        std::string err;
++        check(d.plan_device_bytes(1, 4, 4) == 0, "video decoder adapter: plan 0 before probe");
++        check(d.plan_workspace_bytes(1, 4, 4) == 0, "video decoder adapter: ws plan 0 before probe");
++        check(!d.probe("/tmp/p47_does_not_exist.safetensors", &err),
++              "video decoder adapter: probe without queue fails");
++        d.bind_queue(q);
++        check(!d.probe("/tmp/p47_does_not_exist.safetensors", &err),
++              "video decoder adapter: probe of missing file fails cleanly");
++        check(!err.empty(), "video decoder adapter: probe error message set");
++        check(!d.is_staged(), "video decoder adapter: not staged after failed probe");
++        float lat[8] = {0}, rgb[8] = {0};
++        check(!d.decode(lat, 1, 2, 2, nullptr, 0, rgb, &err),
++              "video decoder adapter: decode before stage fails closed");
++        d.release();
++        check(!d.is_staged(), "video decoder adapter: release resets");
++        HostVideoVaeDecoderAdapter d2;
++        check(!d2.probe("x", &err), "video decoder adapter: probe without queue fails");
++        check(err.find("queue") != std::string::npos,
++              "video decoder adapter: unbound-queue error message");
++        check(d2.output_frames(1) == 1, "video decoder adapter: output_frames before probe (t=1 => 1)");
++    }
++
++    // ---- phase 47: build_and_inject_real_modules with the real DiT switch:
++    // on the host build p6dit_runtime() is the weak nullptr => fail-closed with
++    // an explicit message (spec.use_real_dit default true).
++    {
++        xpu_pipeline::Pipeline pipeline;
++        xpu_pipeline::PipelineConfig cfg;
++        std::string err;
++        pipeline.configure(cfg, &err);
++        SyntheticModelSpec spec;
++        spec.tokenizer_vocab_json = "/tmp/p43_no_such_vocab.json";
++        RealModulesHandles h;
++        bool ok = build_and_inject_real_modules_ex(pipeline, q, spec, &h, &err);
++        check(!ok, "build_and_inject_real_modules_ex: fails on missing tokenizer (host)");
++        // with a stub-friendly spec (no tokenizer load needed: the empty tokenizer
++        // path loads nothing and succeeds), the real-DiT switch fails closed on
++        // the host build (p6dit_runtime weak nullptr) BEFORE the stubs.
++        SyntheticModelSpec spec2;
++        spec2.qwen_model_path = "/tmp/p43_no_such_qwen.safetensors";
++        spec2.video_vae_path = "/tmp/p43_no_such_vvae.safetensors";
++        spec2.audio_vae_path = "/tmp/p43_no_such_avae.safetensors";
++        spec2.dit_model_path = "/tmp/p43_no_such_dit.safetensors";
++        spec2.use_real_dit = true;
++        spec2.use_real_video_decoder = false;
++        xpu_pipeline::Pipeline p2;
++        p2.configure(cfg, &err);
++        RealModulesHandles dummy;
++        bool ok2 = build_and_inject_real_modules_ex(p2, q, spec2, &dummy, &err);
++        check(!ok2, "build_and_inject_real_modules_ex: host build fails closed on real DiT");
++        check(err.find("p6dit_runtime") != std::string::npos ||
++                  err.find("probe") != std::string::npos,
++              "build_and_inject_real_modules_ex: error names the failing path");
++    }
++
+     // ---- build_and_inject_real_modules: smoke the factory path -----------
+     // Missing model files => probes fail cleanly, pipeline not left half-set.
+     {

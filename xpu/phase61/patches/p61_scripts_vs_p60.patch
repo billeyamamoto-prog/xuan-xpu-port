@@ -1,0 +1,54 @@
+--- samples/p60_minharness/p60_run_minharness.sh	2026-12-25 04:13:49.100006436 +0000
++++ samples/p61_minharness/p61_run_minharness.sh	2026-12-25 04:27:45.724962517 +0000
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env bash
+-# Phase-60: THE single safe B70 test (Phase-60 parallel kernel chain, KV-only,
+-# R=1, native binary).  Adapted from the Phase-59 runner for /tmp/xuan-xpu-p60.
++# Phase-61: THE single safe B70 test (Phase-60 F8/F9 corrected parallel kernel
++# chain, KV-only, R=1, native binary).  Adapted from the Phase-60 runner for
++# /tmp/xuan-xpu-p61 (copy of the p60 final tree).
+ # Rules:
+ #   * NEVER run the ASan/-O0 binary on the GPU (harness also refuses, rc=6).
+ #   * External timeout is INT first, KILL only after a 45 s grace — the
+@@ -10,10 +11,10 @@
+ #   * STOP immediately on segfault / timeout / engine reset (3->4) / Oops /
+ #     SSH hang.  No reboot/poweroff.  Model weights are NOT loaded.
+ set -uo pipefail
+-R=/tmp/xuan-xpu-p60
+-TAG="${1:-minharness_kv_p60}"
++R=/tmp/xuan-xpu-p61
++TAG="${1:-minharness_kv_p61}"
+ TO="${2:-150}"
+-BIN_NATIVE="$R/bin/xpu_p60_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p61_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -33,8 +34,7 @@
+ }
+ snap before > "$GATE" 2>&1
+ RES0=$(sudo -n dmesg | grep -c "Engine reset")
+-# 0.5 s sampling (Phase 59 report suggested: the 0.74 s run only produced ONE
+-# 2 s sample).  Read-only xpu-smi; does not touch the GPU workload.
++# 0.5 s sampling; read-only xpu-smi, does not touch the GPU workload.
+ ( while true; do echo "RAW,$(date +%s.%N)"; sudo -n xpu-smi stats -d 0 2>&1 || true; echo "RAWEND"; sleep 0.5; done ) >>"$RUN/mon.log" 2>&1 &
+ MON_PID=$!
+ ( while true; do echo "$(date +%s.%N),avail_mib,$(awk "/MemAvailable/{print int(\$2/1024)}" /proc/meminfo)"; sleep 0.5; done ) >>"$RUN/host_mem.log" 2>&1 &
+@@ -42,7 +42,7 @@
+ cleanup() { set +e; kill "$MON_PID" "$MEM_PID" 2>/dev/null; wait 2>/dev/null; }
+ trap cleanup EXIT
+ {
+-  echo "=== p60 minimal-harness run $(date -Iseconds) ==="
++  echo "=== p61 minimal-harness run $(date -Iseconds) ==="
+   echo "bin=$BIN_NATIVE md5=$(md5sum $BIN_NATIVE)"
+   echo "src md5=$(md5sum $R/src/xpu_p57_fused_small_test.cpp)"
+   echo "module md5=$(md5sum $R/src/dit_perf_opt.cpp)"
+@@ -63,7 +63,7 @@
+ snap after >> "$GATE" 2>&1
+ RES1=$(sudo -n dmesg | grep -c "Engine reset")
+ echo "RESET_BEFORE=$RES0 RESET_AFTER=$RES1" >> "$GATE"
+-echo "---- p60 minharness result ----"
++echo "---- p61 minharness result ----"
+ echo "rc=$rc wall=$(cat "$RUN/wall.txt") (expected <= 5 s)"
+ echo "resets: before=$RES0 after=$RES1 (MUST be equal)"
+ echo "harness.log stage lines:"; grep -E "\[STAGE\]|\[ABORT\]|RESULT|relL2|FATAL|REFUSING|ok=|SUMMARY|pointer audit" "$RUN/harness.log" || true

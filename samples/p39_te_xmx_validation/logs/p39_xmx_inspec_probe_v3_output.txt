@@ -1,0 +1,3 @@
+terminate called after throwing an instance of 'sycl::_V1::exception'
+  what():  opencl backend failed with error: 68 (UR_RESULT_ERROR_IN_EVENT_LIST_EXEC_STATUS)
+timeout: the monitored command dumped core

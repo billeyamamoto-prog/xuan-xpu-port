@@ -1,0 +1,98 @@
+--- a/xpu-pipeline-integration/src/host_modules.cpp	2026-12-24 13:47:25.654466019 +0800
++++ b/xpu-pipeline-integration/src/host_modules.cpp	2026-12-24 15:48:45.106152703 +0800
+@@ -406,6 +406,12 @@
+ 
+ }  // namespace
+ 
++// phase 47: pipeline-owned real DiT backend + video decoder adapter (kept
++// alive for the pipeline's lifetime; the RealDiTAdapter holds a raw backend
++// pointer).
++static std::unique_ptr<xpu_pipeline::P6DiTBackend> g_real_dit_backend;
++static std::unique_ptr<xpu_pipeline::IVideoVaeDecoder> g_real_vdec;
++
+ bool build_and_inject_real_modules(xpu_pipeline::Pipeline& pipeline, sycl::queue& q,
+                                    const SyntheticModelSpec& spec,
+                                    std::string* err) {
+@@ -442,6 +448,8 @@
+     if (!te->probe(spec.qwen_model_path, err)) {
+         return fail("TE probe failed: " + *err);
+     }
++    // phase 47: TE workspace seq cap (spec hint; 0 = checkpoint default).
++    if (spec.te_max_seq_len > 0) te->set_max_seq_len(spec.te_max_seq_len);
+     if (!pipeline.set_text_encoder(std::move(te), true)) {
+         return fail("failed to inject text encoder");
+     }
+@@ -466,12 +474,44 @@
+         return fail("failed to inject audio VAE");
+     }
+ 
+-    // DiT / attention / fusion — device-only stubs remain (no host prototype
+-    // that matches the abstract interface; report "needs B70/SYCL" on use).
+-    auto dit = make_host_dit();
++    // DiT: phase 47 — real DiT (RealDiTAdapter over P6DiTBackend, p6/p13b via
++    // the weak p6dit_runtime()) when the runtime is linked (B70 SYCL TU), else
++    // fail closed with an explicit error (the caller can fall back to the host
++    // stub path or pass use_real_dit=false).  spec.use_real_dit default true.
++    std::unique_ptr<xpu_pipeline::IDiT> dit;
++    if (spec.use_real_dit) {
++        auto backend = std::make_unique<xpu_pipeline::P6DiTBackend>();
++        if (!backend->has_runtime()) {
++            return fail("P6DiTBackend: p6dit_runtime() is null (needs the B70 SYCL "
++                        "runtime TU + libp13bdit.so; set spec.use_real_dit=false "
++                        "to keep the HostDiT stub for host-only tests)");
++        }
++        auto adapter = std::make_unique<xpu_pipeline::RealDiTAdapter>(backend.get());
++        g_real_dit_backend = std::move(backend);
++        dit = std::move(adapter);
++    } else {
++        dit = make_host_dit();
++    }
+     if (!pipeline.set_dit(std::move(dit), true)) {
+         return fail("failed to inject DiT");
+     }
++    // phase 47: real video VAE decoder adapter (xpu-av-vd VideoVaeDecoderXpu)
++    // as the pipeline video decoder (IVideoVaeDecoder seam).  The decoder
++    // checkpoint defaults to the encoder path (video_vae_path) when the caller
++    // did not set a dedicated decoder path.
++    if (spec.use_real_video_decoder) {
++        auto vdec = std::make_unique<HostVideoVaeDecoderAdapter>();
++        vdec->bind_queue(q);
++        const std::string vdec_path = spec.video_vae_decoder_path.empty()
++                                          ? spec.video_vae_path
++                                          : spec.video_vae_decoder_path;
++        if (!vdec->probe(vdec_path, err)) {
++            return fail("video VAE decoder probe failed: " +
++                        (err ? *err : std::string("")));
++        }
++        g_real_vdec = std::move(vdec);
++        pipeline.set_video_vae_decoder(g_real_vdec.get());
++    }
+     auto attn = make_host_attention();
+     if (!pipeline.set_attention(std::move(attn), true)) {
+         return fail("failed to inject attention");
+@@ -484,6 +524,25 @@
+     return true;
+ }
+ 
++// phase 47 (item 134): extended real-module injection — additionally wires
++//   * the real DiT: P6DiTBackend (p6/p13b runtime via the weak p6dit_runtime()
++//     symbol; on the host build nullptr => probe fails closed; on B70 the
++//     SYCL runtime TU + libp13bdit.so) behind RealDiTAdapter
++//   * the real video VAE decoder adapter (xpu-av-vd VideoVaeDecoderXpu)
++// and returns the handles.  Fail-closed: any probe failure returns false.
++bool build_and_inject_real_modules_ex(xpu_pipeline::Pipeline& pipeline,
++                                      sycl::queue& q,
++                                      const SyntheticModelSpec& spec,
++                                      RealModulesHandles* handles,
++                                      std::string* err) {
++    if (!build_and_inject_real_modules(pipeline, q, spec, err)) return false;
++    if (handles) {
++        handles->dit_backend = g_real_dit_backend.get();
++        handles->video_decoder = g_real_vdec.get();
++    }
++    return true;
++}
++
+ #endif  // XPU_PIPELINE_USE_REAL_MODULES
+ 
+ 

@@ -1,0 +1,19 @@
+--- a/xpu-pipeline/src/stage_plan_manager.cpp	2026-12-24 13:55:19.055175368 +0800
++++ b/xpu-pipeline/src/stage_plan_manager.cpp	2026-12-24 16:06:00.580530899 +0800
+@@ -205,6 +205,16 @@
+     return fail(err, "stage not in plan");
+ }
+ 
++bool StagePlanManager::load_stage_without_buffer(StageKind kind,
++                                                 std::string* err) {
++    if (!installed_) return fail(err, "stage plan not installed");
++    for (const auto& s : plan_.stages) {
++        if (s.kind != kind) continue;
++        return log_.load_stage(s, err);
++    }
++    return fail(err, "stage not in plan");
++}
++
+ bool StagePlanManager::enter_stage(StageKind kind, std::string* err) {
+     return log_.enter_stage(kind, err);
+ }

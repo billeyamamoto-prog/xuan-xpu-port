@@ -1,0 +1,184 @@
+diff -ruN '--exclude=*.tar.gz' xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp /tmp/p17snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp
+--- a/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp	2026-12-23 02:51:39.000000000 +0000
++++ b/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp	2026-12-23 05:51:44.221575002 +0000
+@@ -60,6 +60,7 @@
+ 
+ class SafetensorsView {
+ public:
++    SafetensorsView() = default;  // phase 17: `SafetensorsView st;` needs a default ctor
+     ~SafetensorsView() { close(); }
+     SafetensorsView(const SafetensorsView&) = delete;
+     SafetensorsView& operator=(const SafetensorsView&) = delete;
+@@ -155,7 +156,9 @@
+                 if (!pstr(s, i, mk)) return false;
+                 i = ws(s, i + 1);
+                 if (i >= s.size() || s[i] != ':') return false;
+-                if (!pstr(s, i + 1, mv)) return false;
++                size_t vi = i + 1;  // phase 17: pstr takes size_t& (i + 1 is an rvalue)
++                if (!pstr(s, vi, mv)) return false;
++                i = vi;
+                 meta_.emplace_back(mk, mv);
+                 i = ws(s, i + 1);
+                 if (i < s.size() && s[i] == ',') ++i;
+@@ -385,7 +388,7 @@
+     std::sort(ranges.begin(), ranges.end());
+     for (size_t i = 1; i < ranges.size(); ++i) {
+         if (ranges[i].first < ranges[i - 1].second) {
+-            return fail(err, "workspace slices overlap: '" + ranges[i - 1].first +
++            return fail(err, "workspace slices overlap: '" + std::to_string(ranges[i - 1].first) +
+                                    "' and '" + std::to_string(ranges[i].first) + "'");
+         }
+     }
+@@ -416,7 +419,7 @@
+     auto require = [&](const std::string& k) -> bool {
+         if (!st.has(k)) return fail(err, "missing tensor: " + k);
+         return true;
+-    }
++    };
+ 
+     // Encoder weights (mirror of decode's dec_* but encoder-side):
+     // enc_conv_in.weight [enc_dim, in_ch=1, 7], enc_conv_in.bias [enc_dim]
+diff -ruN '--exclude=*.tar.gz' xpu-audio-vae-encode/src/sycl_kernels.cpp /tmp/p17snap/xpu-audio-vae-encode/src/sycl_kernels.cpp
+--- a/xpu-audio-vae-encode/src/sycl_kernels.cpp	2026-12-23 02:19:42.000000000 +0000
++++ b/xpu-audio-vae-encode/src/sycl_kernels.cpp	2026-12-23 07:13:15.661848859 +0000
+@@ -20,6 +20,14 @@
+ using namespace sycl;
+ 
+ namespace {
++// phase 17: fail() is used by launch_* above its original definition (line ~340)
++// — forward declare it here so the file compiles under icpx/clang too.
++inline bool fail(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
++}
++
++
+ // clamp helper
+ inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+     return v < lo ? lo : (v > hi ? hi : v);
+@@ -141,7 +149,7 @@
+         const int32_t c = static_cast<int32_t>(rem / L);
+         const float v = x[g];
+         const float a = exp_alpha[c];
+-        const float sinh_ax = (std::expf(a * v) - std::expf(-a * v)) * 0.5f;
++        const float sinh_ax = (std::exp(a * v) - std::exp(-a * v)) * 0.5f;
+         y[g] = (sinh_ax == 0.0f) ? v : (v / sinh_ax) * inv_exp_beta[c];
+     });
+ }
+@@ -165,10 +173,12 @@
+                      float* temp_conv2, std::string* err) {
+     if (!x || !y || !down_filter || !up_filter || !exp_alpha || !inv_exp_beta ||
+         !w1 || !w2 || !temp_down || !temp_up || !temp_conv1 || !temp_conv2) {
+-        return fail(err, "launch_ampblock: null pointer");
++        fail(err, "launch_ampblock: null pointer");
++        return;
+     }
+     if (B <= 0 || C <= 0 || L <= 0) {
+-        return fail(err, "launch_ampblock: invalid dims");
++        fail(err, "launch_ampblock: invalid dims");
++        return;
+     }
+     const int64_t n = static_cast<int64_t>(B) * C * L;
+ 
+@@ -210,18 +220,22 @@
+                           int32_t num_quantizers, int32_t codebook_size,
+                           int32_t codebook_dim, std::string* err) {
+     if (!quant_in || !codebook || !codes || !quant_out) {
+-        return fail(err, "launch_quantizer_rvq: null pointer");
++        fail(err, "launch_quantizer_rvq: null pointer");
++        return;
+     }
+     if (B <= 0 || latent_dim <= 0 || Ta <= 0 || num_quantizers <= 0 ||
+         codebook_size <= 0 || codebook_dim <= 0) {
+-        return fail(err, "launch_quantizer_rvq: invalid dims");
++        fail(err, "launch_quantizer_rvq: invalid dims");
++        return;
+     }
+     if (latent_dim % num_quantizers != 0) {
+-        return fail(err, "launch_quantizer_rvq: latent_dim not divisible by num_quantizers");
++        fail(err, "launch_quantizer_rvq: latent_dim not divisible by num_quantizers");
++        return;
+     }
+     const int32_t dim_per_q = latent_dim / num_quantizers;
+     if (dim_per_q != codebook_dim) {
+-        return fail(err, "launch_quantizer_rvq: dim_per_q != codebook_dim");
++        fail(err, "launch_quantizer_rvq: dim_per_q != codebook_dim");
++        return;
+     }
+ 
+     // One thread per (b, q, t): total = B * num_quantizers * Ta
+@@ -276,10 +290,12 @@
+                             int32_t B, int32_t latent_dim, int32_t latent_channels,
+                             int32_t Ta, std::string* err) {
+     if (!x || !weight || !y) {
+-        return fail(err, "launch_attn_projection: null pointer");
++        fail(err, "launch_attn_projection: null pointer");
++        return;
+     }
+     if (B <= 0 || latent_dim <= 0 || latent_channels <= 0 || Ta <= 0) {
+-        return fail(err, "launch_attn_projection: invalid dims");
++        fail(err, "launch_attn_projection: invalid dims");
++        return;
+     }
+     const int64_t total = static_cast<int64_t>(B) * latent_channels * Ta;
+     for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+@@ -303,10 +319,12 @@
+                         const float* std_dev, float* y,
+                         int32_t B, int32_t C, int32_t STa, std::string* err) {
+     if (!x || !mean || !std_dev || !y) {
+-        return fail(err, "launch_norm_latent: null pointer");
++        fail(err, "launch_norm_latent: null pointer");
++        return;
+     }
+     if (B <= 0 || C <= 0 || STa <= 0) {
+-        return fail(err, "launch_norm_latent: invalid dims");
++        fail(err, "launch_norm_latent: invalid dims");
++        return;
+     }
+     const int64_t total = static_cast<int64_t>(B) * C * STa;
+     for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
+@@ -337,10 +355,6 @@
+     });
+ }
+ 
+-inline bool fail(std::string* err, const std::string& msg) {
+-    if (err) *err = msg;
+-    return false;
+-}
+ 
+ }  // namespace kernels
+ }  // namespace xpu_audio_vae_encode
+diff -ruN '--exclude=*.tar.gz' xpu-audio-vae-encode/src/sycl_kernels.hpp /tmp/p17snap/xpu-audio-vae-encode/src/sycl_kernels.hpp
+--- a/xpu-audio-vae-encode/src/sycl_kernels.hpp	2026-12-23 02:18:19.000000000 +0000
++++ b/xpu-audio-vae-encode/src/sycl_kernels.hpp	2026-12-23 05:47:07.984934612 +0000
+@@ -15,6 +15,8 @@
+ // <= 98,304 work-items (enforced by batching the 1-D index space).
+ #pragma once
+ 
++#include <string>
++
+ #include <sycl/sycl.hpp>
+ 
+ #include <cstdint>
+diff -ruN '--exclude=*.tar.gz' xpu-audio-vae-encode/tests/test_audio_vae_encode.cpp /tmp/p17snap/xpu-audio-vae-encode/tests/test_audio_vae_encode.cpp
+--- a/xpu-audio-vae-encode/tests/test_audio_vae_encode.cpp	2026-12-23 02:30:09.000000000 +0000
++++ b/xpu-audio-vae-encode/tests/test_audio_vae_encode.cpp	2026-12-23 06:40:01.953984191 +0000
+@@ -21,6 +21,9 @@
+ 
+ using namespace xpu_audio_vae_encode;
+ 
++// phase 17: test referenced ceil_div_i32 (only defined in the driver's anon namespace)
++static int32_t ceil_div_i32(int32_t a, int32_t b) { return (a + b - 1) / b; }
++
+ static int passed = 0, failed = 0;
+ 
+ static void check(bool ok, const char* name) {
+@@ -78,7 +81,7 @@
+     for (int32_t i = 0; i < B * C * L; ++i) {
+         int32_t c = (i / L) % C;
+         float v = x[i], a = ea[c];
+-        float sinh_ax = (std::expf(a * v) - std::expf(-a * v)) * 0.5f;
++        float sinh_ax = (std::exp(a * v) - std::exp(-a * v)) * 0.5f;
+         y[i] = (sinh_ax == 0.0f) ? v : (v / sinh_ax) * ieb[c];
+     }
+ }

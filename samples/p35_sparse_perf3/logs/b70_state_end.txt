@@ -1,0 +1,32 @@
+2026-12-23T23:05:12Z
+ 07:05:12 up 1 day, 14:25,  2 users,  load average: 0.40, 0.49, 0.88
+zombie=0
+healthy=3
+reset=26
+fault=802
+oops=6
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 60, current: 59                
+  GPU Core Temperature         Tile 0: avg: 44, min: 44, max: 44, current: 44                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+attn_sparse_xpu-footer-1aa02d.h
+attn_sparse_xpu-footer-6fabbf.h
+attn_sparse_xpu-footer-95ad65.h
+attn_sparse_xpu-header-53ecf2.h
+attn_sparse_xpu-header-78b851.h
+attn_sparse_xpu-header-7aa683.h
+attn_sparse_xpu-host-x86_64-unknown-linux-gnu.ii
+attn_sparse_xpu-host-x86_64-unknown-linux-gnu.o
+attn_sparse_xpu-host-x86_64-unknown-linux-gnu.s
+attn_sparse_xpu-sycl-spir64-unknown-unknown.bc
+attn_sparse_xpu-sycl-spir64-unknown-unknown.ii
+bins
+data
+hostbuild
+hoststub
+hoststub_root_tmp
+logs
+p30src
+scripts
+work
+16M	/tmp/xuan-xpu-p35

@@ -1,0 +1,10 @@
+{
+  "note": "chunked libp10dit (long-seq path) vs dense libp6dit (P5_ATTN=f16 = p7 bridge sdp_fp16), same synthetic inputs (make_inputs.py, text|audio|video segs, t=0.5, M=1, seed 1234). Each mode is a separate process (one p6/p10 handle per process).",
+  "S=884 nlayers=1 chunk=S": {"hidden_after_L0": "relL2 0.0 neq 0", "video": "relL2 0.0 neq 0", "audio": "relL2 0.0 neq 0"},
+  "S=884 nlayers=2 chunk=512 vs dense f16": {"hidden_after_L1": "relL2 0.0 neq 0", "video": "relL2 0.0 neq 0 (73728 values)", "audio": "relL2 0.0 neq 0 (512 values)"},
+  "S=884 nlayers=2 chunk=512 vscale=2^-12 both paths": {"video": "relL2 0.0 neq 0", "audio": "relL2 0.0 neq 0"},
+  "S=4838 nlayers=2 chunk=1024 vs dense f16": {"video": "relL2 0.0 neq 0 (442368 values)", "audio": "relL2 0.0 neq 0 (4160 values)"},
+  "S=4838 nlayers=50 chunk=8192 vs dense f16": {"video": "relL2 0.0 neq 0", "audio": "relL2 0.0 neq 0"},
+  "sidecar_sdp_fp16_direct_test": {"Sq": 512, "Skv": 884, "relL2_vs_fp32_torch": 0.0574, "note": "random N(0,1) q/k/v fp16 (no V prescale in this direct test); fp16 accumulator class"},
+  "dense_vs_dense_stage_block_without_P5_ATTN_f16": {"note": "a dense run without P5_ATTN=f16 uses the omni bf16 sidecar (3.7e-2 relL2 class); that explains the earlier 0.5% 'parity gap' — with P5_ATTN=f16 the dense and chunked paths are bit-identical"}
+}

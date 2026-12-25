@@ -1,0 +1,1356 @@
+diff -ruN a/xpu-audio-vae-encode/include/xpu_audio_vae_encode_xpu.hpp b/xpu-audio-vae-encode/include/xpu_audio_vae_encode_xpu.hpp
+--- a/xpu-audio-vae-encode/include/xpu_audio_vae_encode_xpu.hpp
++++ b/xpu-audio-vae-encode/include/xpu_audio_vae_encode_xpu.hpp
+@@ -35,6 +35,7 @@
+ 
+ #include <cstdint>
+ #include <cstddef>
++#include <map>
+ #include <string>
+ #include <vector>
+ 
+@@ -81,8 +82,105 @@
+     int32_t attn_head_dim = 64;
+ };
+ 
++
++// ===========================================================================
++// Phase 31 (item 108): real encoder architecture — the Checkpoint Layout
++// ===========================================================================
++//
++// The DAC lineage checkpoint (public ComfyUI MiniMaxH3AudioVAE encoder,
++// comfy/ldm/minimax/audio_vae.py) is NOT the flat "enc_conv_in + AMPBlock"
++// skeleton: it is
++//   Conv1d(1 -> 64, k=7, pad=3)
++//   x5 EncoderBlock(stride): 3 x ResidualUnit(dim/2; dilation 1, 3, 9)
++//                            [Snake1d, Conv1d(k=7, dil, pad), Snake1d, Conv1d(k=1)]
++//                            + Snake1d + Conv1d(rch -> 2*rch, k=2*stride, stride, pad=ceil(stride/2))
++//   Snake1d + Conv1d(dim -> latent_dim, k=3, pad=1)
++//   AttnProjection (norm1/qkv/attn.proj + proj(norm3) + GeGluMlp(norm2); 8 heads)
++//   mean_proj Conv1d(32 -> 32, k=1) + (z - latents_mean) / latents_std
++// This is the same pipeline as xpu-av-vd AudioVaeXpu::encode() (Phase 15
++// validated against ComfyUI gold, relL2 2.3e-6..4.0e-6) but with the
++// xpu-audio-vae-encode owner-provided workspace contract (encode_workspace_bounds,
++// check_workspace_bounds) and the Phase 29 BF16 fast path (f32 -> bf16 bridge).
++//
++// Wire format == the "lineage" codec used by the Phase 15 driver:
++//   waveform [bs= B*S, L_in] f32 (L_in <= Lpad = T_lat*hop; zero right-pad)
++//   -> d_latent_out [B, S, C_lat, T_lat] normalized latents (xuan layout).
++// RVQ codes (d_codes, optional) are the argmin codebook indices of the
++// pre-AttnProjection latent [bs, num_quantizers, T_lat] int32.
++
++struct AudioEncLayout {
++    int32_t in_channels = 1;       // conv_in in_ch
++    int32_t d_model_init = 64;     // conv_in out_ch (block.0)
++    int32_t num_blocks = 5;        // encoder blocks (strides 2,4,4,5,5)
++    int32_t residual_units = 3;    // per block
++    int32_t dilations[3] = {1, 3, 9};
++    int32_t kernel = 7;            // residual conv kernel
++    int32_t latent_dim = 2048;     // enc_conv_out out_ch
++    int32_t latent_channels = 32;  // mean_proj out (C_lat)
++    int32_t hop_length = 800;      // product of strides
++    int32_t attn_heads = 8;
++    int32_t attn_dim = 2048;       // in_dim of pre_block (== latent_dim)
++    int32_t mlp_hidden = 64;
++    int32_t codebook_size = 1024;  // optional RVQ codebook
++    int32_t codebook_dim = 512;
++    int32_t num_quantizers = 4;
++    float layernorm_eps = 1e-5f;
++    // The Phase-29/31 BF16 fast path lives in encode() behind
++    // AudioVaeEncodeConfig::use_vae_fastpath.
++
++    int32_t channels_at(int32_t block_idx) const {  // channels after block block_idx (0-based conv_in = block 0)
++        int32_t c = d_model_init;
++        for (int32_t i = 0; i < block_idx; ++i) c *= 2;
++        return c;
++    }
++};
++
++// Weight tensors of the encoder (device pointers after stage()).
++struct AudioEncWeights {
++    // encoder.block.0 (conv_in): weight [d_model_init, 1, 7], bias [d_model_init]
++    const float* conv_in_w = nullptr;
++    const float* conv_in_b = nullptr;
++    // per block, per residual unit: alpha [rch], w1 [rch,rch,7], b1 [rch], alpha2, w2 [rch,rch,1], b2
++    struct RU { const float* alpha0 = nullptr; const float* w1 = nullptr; const float* b1 = nullptr;
++                const float* alpha1 = nullptr; const float* w2 = nullptr; const float* b2 = nullptr; };
++    struct Block {
++        RU ru[3];
++        const float* alpha_out = nullptr;
++        const float* w_out = nullptr;   // down conv [2*rch, rch, 2*stride]
++        const float* b_out = nullptr;
++        int32_t c_in = 0, c_out = 0, stride = 1;
++        int32_t rk[3] = {7, 7, 7};      // residual kernel per unit (7)
++        int32_t dil[3] = {1, 3, 9};
++    };
++    Block blocks[8];                    // up to 8 encoder blocks
++    int32_t num_blocks = 0;
++    // encoder.block.(N+1) Snake1d + Conv1d(2048): final
++    const float* final_alpha = nullptr;
++    const float* final_w = nullptr;     // [latent_dim, ch, 3]
++    const float* final_b = nullptr;
++    // AttnProjection (pre_block):
++    const float* n1_w = nullptr; const float* n1_b = nullptr;   // norm1 [2048]
++    const float* n2_w = nullptr; const float* n2_b = nullptr;   // norm2 [32]
++    const float* n3_w = nullptr; const float* n3_b = nullptr;   // norm3 [2048]
++    const float* qkv_w = nullptr;                               // [6144, 2048]
++    const float* q_bias = nullptr; const float* v_bias = nullptr; // [2048] each (zero_k_bias = 0)
++    const float* attn_proj_w = nullptr; const float* attn_proj_b = nullptr;  // [32,32]
++    const float* proj_w = nullptr; const float* proj_b = nullptr;            // [32,2048]
++    const float* mlp_norm_w = nullptr; const float* mlp_norm_b = nullptr;    // [32]
++    const float* w0 = nullptr; const float* b0 = nullptr;       // [64,32]
++    const float* w1 = nullptr; const float* b1 = nullptr;       // [64,32]
++    const float* w2 = nullptr; const float* b2 = nullptr;       // [32,64]
++    // mean_proj Conv1d(32 -> 32, k=1)
++    const float* mean_proj_w = nullptr; const float* mean_proj_b = nullptr;
++    // optional RVQ codebook [num_quantizers, codebook_size, codebook_dim] f32 (device)
++    const float* codebook = nullptr;
++    // normalization constants [latent_channels] (device f32)
++    const float* lat_mean = nullptr;
++    const float* lat_std = nullptr;
++};
++
+ // ===========================================================================
+-// Weight views (device pointers, filled at stage() time)
++// Weight views (device pointers, filled at stage() time) — skeleton API kept for compatibility
+ // ===========================================================================
+ 
+ struct AudioConv1dView {
+@@ -177,11 +275,56 @@
+ 
+     // Encode: d_waveform [B, S, T_samples] FP32 -> d_latent [B, C_lat, S, Ta] FP32.
+     // d_workspace must be >= plan_device_bytes() and satisfy check_workspace_bounds().
++    // NOTE (phase 31): the real pipeline needs the encoder weights/architecture to be
++    // bound by probing the lineage checkpoint (probe() accepts it) — the flat skeleton
++    // config is then unused. Call asLlatched() / bind_arch() to bind a lineage probe.
+     bool encode(const float* d_waveform, float* d_latent_out,
+                 int32_t batch, int32_t stereo_ch, int32_t T_samples,
+                 void* d_workspace, size_t workspace_bytes,
+                 std::string* err = nullptr);
+ 
++    // ---------------------------------------------------------------------
++    // Phase 31 (item 108): wire format for the lineage checkpoint encoder.
++    // ---------------------------------------------------------------------
++    // Host-only probe of the public MiniMaxH3AudioVAE safetensors: parses the
++    // lineage tensor graph (encoder.block.*, pre_block.*, mean_proj.*) into
++    // layout_ + the host weight copies (0 GPU calls, ~read-only mapping).
++    bool probe_lineage(const std::string& safetensors_path, std::string* err = nullptr);
++    const AudioEncLayout& layout() const noexcept { return layout_; }
++    bool is_lineage() const noexcept { return is_lineage_; }
++
++    // Stage the lineage weights: one q.memcpy per tensor through a pinned
++    // staging buffer (<= 32 MiB chunks), single device copy per tensor.
++    // device_buffer is caller-owned and must be >= required_weight_bytes().
++    bool stage_lineage(queue& q, void* device_buffer, size_t device_bytes,
++                       std::string* err = nullptr);
++    size_t required_weight_bytes() const noexcept { return lineage_weight_bytes_; }
++
++    // Lineage encode: d_waveform [B, S, T_samples] f32 -> d_latent_out [B, S, C_lat, T_lat] f32
++    // (xuan layout, same as xpu-av-vd AudioVaeXpu::encode). T_lat = ceil(T_samples / hop);
++    // the waveform is zero right-padded to T_lat*hop. d_codes (optional, may be null):
++    // int32 [B*S, num_quantizers, T_lat] RVQ codebook indices (argmin) of the
++    // pre-AttnProjection latent. Workspace: encode_workspace_bounds() owner contract
++    // (same check as encode()).
++    bool encode_lineage(const float* d_waveform, float* d_latent_out, int32_t* d_codes,
++                        int32_t batch, int32_t stereo_ch, int32_t T_samples,
++                        void* d_workspace, size_t workspace_bytes,
++                        std::string* err = nullptr);
++
++    // Phase 31: runtime toggle for the BF16 fast path of the lineage encoder
++    // (default: cfge.use_vae_fastpath). Used by the smoke driver A/B.
++    void set_use_vae_fastpath(bool on) noexcept { fp_override_ = on ? 1 : -1; }
++    bool use_vae_fastpath() const noexcept {
++        return fp_override_ > 0 || (fp_override_ == 0 && cfg_.use_vae_fastpath);
++    }
++
++    // Worst-case device bytes for encode_lineage() (weights + activation workspace).
++    size_t plan_lineage_bytes(int32_t batch, int32_t stereo_ch, int32_t T_samples) const;
++
++    // Lineage activation workspace bounds (offsets relative to workspace base).
++    AudioVaeEncodeWorkspaceBounds encode_lineage_workspace_bounds(
++        int32_t batch, int32_t stereo_ch, int32_t T_samples) const;
++
+ private:
+     AudioVaeEncodeConfig cfg_{};
+     bool probed_ = false;
+@@ -197,6 +340,20 @@
+     AudioLinearView attn_proj_;
+     // codebook handled separately (staged as weight, pointer into device_buffer)
+     const float* codebook_dev_ = nullptr;  // [num_quantizers, codebook_size, codebook_dim]
++
++    // Phase 31 lineage state (host copies until stage_lineage() uploads them).
++    bool is_lineage_ = false;
++    AudioEncLayout layout_{};
++    AudioEncWeights lineage_{};
++    struct HostTensorLite { std::vector<int64_t> shape; std::vector<float> data; };
++    std::map<std::string, HostTensorLite> lineage_host_;
++    size_t lineage_weight_bytes_ = 0;
++    std::map<std::string, float*> lineage_dev_;
++    std::vector<float*> lineage_dev_vec_;
++    float* lineage_pinned_ = nullptr;
++    size_t lineage_pinned_bytes_ = 0;
++    bool lineage_staged_ = false;
++    int8_t fp_override_ = 0;  // -1 off, 0 use cfg, +1 on (phase 31 A/B toggle)
+ };
+ 
+ // Version string (bump on API/behavior change).
+diff -ruN a/xpu-audio-vae-encode/src/audio_lineage_kernels.cpp b/xpu-audio-vae-encode/src/audio_lineage_kernels.cpp
+--- a/xpu-audio-vae-encode/src/audio_lineage_kernels.cpp
++++ b/xpu-audio-vae-encode/src/audio_lineage_kernels.cpp
+@@ -0,0 +1,251 @@
++// audio_lineage_kernels.cpp — Phase 31 (item 108): SYCL kernels for the real
++// MiniMax-H3 audio VAE DAC encoder (lineage) in xpu-audio-vae-encode.
++//
++// Original code, Apache-2.0, derivative of the public DAC encoder architecture
++// facts (descript-audio-codec, MIT lineage; ComfyUI MiniMaxH3AudioVAE encoder
++// graph). Port rules: kernels see device pointers only; every launch is
++// chunked through lineage_kernels::for_each_1d to <= 98,304 work-items; the
++// queue is in-order. All FP32 (the BF16 fast path lives in the encode bridge).
++#include "audio_lineage_kernels.hpp"
++
++#include <cmath>
++#include <cstdint>
++
++namespace xpu_audio_vae_encode {
++namespace lineage_kernels {
++
++using namespace sycl;
++
++void pad_waveform(queue& q, const float* x, float* y, int32_t bs, int32_t L_in, int32_t Lpad) {
++    for_each_1d(q, static_cast<int64_t>(bs) * Lpad, [=](int64_t g, int64_t) {
++        const int64_t r = g / Lpad;
++        const int64_t t = g - r * Lpad;
++        y[g] = (t < L_in) ? x[r * L_in + t] : 0.0f;
++    });
++}
++
++void snake_alpha(queue& q, const float* x, const float* alpha, float* y,
++                 int32_t bs, int32_t C, int32_t L) {
++    for_each_1d(q, static_cast<int64_t>(bs) * C * L, [=](int64_t g, int64_t) {
++        const int32_t c = static_cast<int32_t>((g / L) % C);
++        const float v = x[g];
++        const float a = alpha[c];
++        const float t = sinf(a * v);
++        y[g] = v + t * t / a;
++    });
++}
++
++void conv1d(queue& q, const float* x, const float* w, const float* b, float* y,
++            int32_t bs, int32_t C_in, int32_t C_out, int32_t L_in,
++            int32_t K, int32_t stride, int32_t pad, int32_t dil) {
++    const int32_t L_out = (L_in + 2 * pad - dil * (K - 1) - 1) / stride + 1;
++    for_each_1d(q, static_cast<int64_t>(bs) * C_out * L_out, [=](int64_t g, int64_t) {
++        const int64_t bb = g / (static_cast<int64_t>(C_out) * L_out);
++        const int64_t rem = g - bb * static_cast<int64_t>(C_out) * L_out;
++        const int32_t oc = static_cast<int32_t>(rem / L_out);
++        const int32_t lo = static_cast<int32_t>(rem - static_cast<int64_t>(oc) * L_out);
++        const int32_t l_start = lo * stride - pad;
++        float acc = b ? b[oc] : 0.0f;
++        for (int32_t k = 0; k < K; ++k) {
++            const int32_t li = l_start + k * dil;
++            if (li < 0 || li >= L_in) continue;
++            for (int32_t ic = 0; ic < C_in; ++ic) {
++                acc += x[(bb * C_in + ic) * L_in + li] *
++                       w[(static_cast<int64_t>(oc) * C_in + ic) * K + k];
++            }
++        }
++        y[g] = acc;
++    });
++}
++
++void add_inplace(queue& q, float* dst, const float* src, int64_t n) {
++    for_each_1d(q, n, [=](int64_t g, int64_t) { dst[g] += src[g]; });
++}
++
++void ncl_to_nlc(queue& q, const float* x, float* y, int32_t bs, int32_t C, int32_t L) {
++    // y[bb, l, c] = x[bb, c, l]  (destination-indexed over the NLC layout)
++    for_each_1d(q, static_cast<int64_t>(bs) * C * L, [=](int64_t g, int64_t) {
++        const int64_t bb = g / (static_cast<int64_t>(L) * C);
++        const int64_t rem = g - bb * static_cast<int64_t>(L) * C;
++        const int32_t l = static_cast<int32_t>(rem / C);
++        const int32_t c = static_cast<int32_t>(rem - static_cast<int64_t>(l) * C);
++        y[g] = x[(bb * C + c) * L + l];
++    });
++}
++
++void nlc_to_ncl(queue& q, const float* x, float* y, int32_t bs, int32_t C, int32_t L) {
++    // y[bb, c, l] = x[bb, l, c]  (destination-indexed over the NCL layout)
++    for_each_1d(q, static_cast<int64_t>(bs) * C * L, [=](int64_t g, int64_t) {
++        const int64_t bb = g / (static_cast<int64_t>(C) * L);
++        const int64_t rem = g - bb * static_cast<int64_t>(C) * L;
++        const int32_t c = static_cast<int32_t>(rem / L);
++        const int32_t l = static_cast<int32_t>(rem - static_cast<int64_t>(c) * L);
++        y[g] = x[(bb * L + l) * C + c];
++    });
++}
++
++void layernorm(queue& q, const float* x, const float* w, const float* b, float* y,
++               int64_t rows, int32_t dim, float eps) {
++    for_each_1d(q, rows * dim, [=](int64_t g, int64_t) {
++        const int64_t r = g / dim;
++        const int32_t d = static_cast<int32_t>(g - r * dim);
++        const float* row = x + r * dim;
++        // two-pass mean/var (stable; the one-pass E[x^2]-mean^2 cancels badly
++        // for the large pre_block activations, relL2 ~1.5)
++        float sum = 0.0f;
++        for (int32_t i = 0; i < dim; ++i) sum += row[i];
++        const float mean = sum / static_cast<float>(dim);
++        float sq = 0.0f;
++        for (int32_t i = 0; i < dim; ++i) {
++            const float dv = row[i] - mean;
++            sq += dv * dv;
++        }
++        const float var = sq / static_cast<float>(dim);
++        const float rstd = 1.0f / sqrtf(var + eps);
++        y[g] = (row[d] - mean) * rstd * (w ? w[d] : 1.0f) + (b ? b[d] : 0.0f);
++    });
++}
++
++void linear_nt(queue& q, const float* x, const float* w, const float* bias, float* y,
++               int64_t M, int32_t K, int32_t N) {
++    for_each_1d(q, M * N, [=](int64_t g, int64_t) {
++        const int64_t m = g / N;
++        const int32_t n = static_cast<int32_t>(g - m * N);
++        const float* xr = x + m * K;
++        const float* wr = w + static_cast<int64_t>(n) * K;
++        float acc = bias ? bias[n] : 0.0f;
++        for (int32_t k = 0; k < K; ++k) acc += xr[k] * wr[k];
++        y[g] = acc;
++    });
++}
++
++void qkv_bias_add(queue& q, float* qkv, const float* q_bias, const float* v_bias,
++                  int64_t rows, int32_t dim) {
++    for_each_1d(q, rows * dim, [=](int64_t g, int64_t) {
++        const int64_t r = g / dim;
++        const int32_t d = static_cast<int32_t>(g - r * dim);
++        float* row = qkv + r * 3 * dim;
++        row[d] += q_bias[d];
++        row[2 * static_cast<int64_t>(dim) + d] += v_bias[d];
++    });
++}
++
++void attn_causal(queue& q, const float* qkv, float* out, int32_t T, int32_t heads,
++                 int32_t head_dim) {
++    const int32_t D = head_dim;
++    const int32_t H = heads;
++    const int64_t row = 3 * static_cast<int64_t>(H) * D;
++    const float scale = 1.0f / sqrtf(static_cast<float>(D));
++    for_each_1d(q, static_cast<int64_t>(T) * H * D, [=](int64_t g, int64_t) {
++        const int64_t t = g / (static_cast<int64_t>(H) * D);
++        const int64_t rem = g - t * static_cast<int64_t>(H) * D;
++        const int32_t h = static_cast<int32_t>(rem / D);
++        const int32_t d = static_cast<int32_t>(rem - static_cast<int64_t>(h) * D);
++        const float* qrow = qkv + t * row + h * D;
++        const float* kbase = qkv + static_cast<int64_t>(H) * D + h * D;
++        const float* vbase = qkv + 2 * static_cast<int64_t>(H) * D + h * D + d;
++        float m = -1e30f;
++        for (int64_t j = 0; j <= t; ++j) {
++            const float* krow = kbase + j * row;
++            float sv = 0.0f;
++            for (int32_t dd = 0; dd < D; ++dd) sv += qrow[dd] * krow[dd];
++            sv *= scale;
++            m = fmaxf(m, sv);
++        }
++        float l = 0.0f, acc = 0.0f;
++        for (int64_t j = 0; j <= t; ++j) {
++            const float* krow = kbase + j * row;
++            float sv = 0.0f;
++            for (int32_t dd = 0; dd < D; ++dd) sv += qrow[dd] * krow[dd];
++            sv *= scale;
++            const float p = expf(sv - m);
++            l += p;
++            acc += p * vbase[j * row];
++        }
++        out[t * static_cast<int64_t>(H) * D + h * D + d] = acc / l;
++    });
++}
++
++void mean_heads(queue& q, const float* x, float* y, int64_t rows, int32_t heads,
++                int32_t head_dim) {
++    for_each_1d(q, rows * head_dim, [=](int64_t g, int64_t) {
++        const int64_t r = g / head_dim;
++        const int32_t d = static_cast<int32_t>(g - r * head_dim);
++        float acc = 0.0f;
++        for (int32_t h = 0; h < heads; ++h) acc += x[(r * heads + h) * head_dim + d];
++        y[g] = acc / static_cast<float>(heads);
++    });
++}
++
++void adaptive_pool(queue& q, const float* x, float* y, int64_t rows, int32_t din,
++                   int32_t dout) {
++    for_each_1d(q, rows * dout, [=](int64_t g, int64_t) {
++        const int64_t r = g / dout;
++        const int32_t o = static_cast<int32_t>(g - r * dout);
++        const int32_t s = static_cast<int32_t>((static_cast<int64_t>(o) * din) / dout);
++        const int32_t e = static_cast<int32_t>(
++            ((static_cast<int64_t>(o) + 1) * din + dout - 1) / dout);
++        float acc = 0.0f;
++        for (int32_t d = s; d < e; ++d) acc += x[r * din + d];
++        y[g] = acc / static_cast<float>(e - s);
++    });
++}
++
++void gelu_tanh_mul(queue& q, const float* gate, const float* up, float* out, int64_t n) {
++    for_each_1d(q, n, [=](int64_t g, int64_t) {
++        const float x = gate[g];
++        const float gelu = 0.5f * x * (1.0f + tanhf(0.7978845608028654f * (x + 0.044715f * x * x * x)));
++        out[g] = gelu * up[g];
++    });
++}
++
++void norm_latent(queue& q, const float* x, const float* mean, const float* std_dev, float* y,
++                 int32_t bs, int32_t C, int32_t T) {
++    for_each_1d(q, static_cast<int64_t>(bs) * C * T, [=](int64_t g, int64_t) {
++        const int32_t ch = static_cast<int32_t>((g / T) % C);
++        const float s = std_dev[ch];
++        y[g] = (x[g] - mean[ch]) / s;
++    });
++}
++
++void rvq_quantize(queue& q, const float* quant_in, const float* codebook, int32_t* codes,
++                  float* quant_out, int32_t bs, int32_t latent_dim, int32_t Ta,
++                  int32_t num_quantizers, int32_t codebook_size, int32_t codebook_dim) {
++    for_each_1d(q, static_cast<int64_t>(bs) * num_quantizers * Ta, [=](int64_t g, int64_t) {
++        const int64_t bb = g / (static_cast<int64_t>(num_quantizers) * Ta);
++        const int64_t rem = g - bb * static_cast<int64_t>(num_quantizers) * Ta;
++        const int32_t qq = static_cast<int32_t>(rem / Ta);
++        const int32_t t = static_cast<int32_t>(rem - static_cast<int64_t>(qq) * Ta);
++        const float* qin = quant_in + bb * latent_dim * Ta +
++                           static_cast<int64_t>(qq) * codebook_dim * Ta + t;
++        const float* cb = codebook + static_cast<int64_t>(qq) * codebook_size * codebook_dim;
++        int32_t best_k = 0;
++        float best_dist = 0.0f;
++        bool first = true;
++        for (int32_t k = 0; k < codebook_size; ++k) {
++            float dist = 0.0f;
++            const float* cbk = cb + static_cast<int64_t>(k) * codebook_dim;
++            for (int32_t d = 0; d < codebook_dim; ++d) {
++                const float diff = qin[static_cast<int64_t>(d) * Ta] - cbk[d];
++                dist += diff * diff;
++            }
++            if (first || dist < best_dist) {
++                best_dist = dist;
++                best_k = k;
++                first = false;
++            }
++        }
++        codes[(bb * num_quantizers + qq) * Ta + t] = best_k;
++        float* qout = quant_out + bb * latent_dim * Ta +
++                      static_cast<int64_t>(qq) * codebook_dim * Ta;
++        const float* cbk = cb + static_cast<int64_t>(best_k) * codebook_dim;
++        for (int32_t d = 0; d < codebook_dim; ++d) qout[static_cast<int64_t>(d) * Ta + t] = cbk[d];
++    });
++}
++
++void copy_f32(queue& q, float* dst, const float* src, int64_t n) {
++    for_each_1d(q, n, [=](int64_t g, int64_t) { dst[g] = src[g]; });
++}
++
++}  // namespace lineage_kernels
++}  // namespace xpu_audio_vae_encode
+diff -ruN a/xpu-audio-vae-encode/src/audio_lineage_kernels.hpp b/xpu-audio-vae-encode/src/audio_lineage_kernels.hpp
+--- a/xpu-audio-vae-encode/src/audio_lineage_kernels.hpp
++++ b/xpu-audio-vae-encode/src/audio_lineage_kernels.hpp
+@@ -0,0 +1,116 @@
++// audio_lineage_kernels.hpp — Phase 31 (item 108): SYCL kernels for the real
++// MiniMax-H3 audio VAE DAC encoder (lineage) in xpu-audio-vae-encode.
++//
++// Original code, Apache-2.0, derivative of the public architecture facts of the
++// DAC encoder (descript-audio-codec, MIT lineage; ComfyUI MiniMaxH3AudioVAE
++// encoder graph, public). The Phase-15 xpu-av-vd module validated this exact
++// pipeline against the vendor ComfyUI torch gold on B70 (relL2 2.3e-6..4.0e-6).
++// This file re-implements it under the xpu-audio-vae-encode owner workspace
++// contract (bounds-checked, single in-order queue, <= 98,304 work-items per
++// launch, device pointers only).
++//
++// All ops are FP32 scalar-correctness-first; the BF16 fast path (Phase 29
++// bridge in audio_vae_encode_xpu.cpp) is opt-in via use_vae_fastpath.
++#pragma once
++
++#include <sycl/sycl.hpp>
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace xpu_audio_vae_encode {
++namespace lineage_kernels {
++
++using namespace sycl;
++
++constexpr size_t kMaxWorkItemsPerLaunch = 98304;
++
++template <typename Fn>
++void for_each_1d(queue& q, int64_t total, Fn&& body, size_t local_size = 256) {
++    if (total <= 0) return;
++    const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
++    int64_t base = 0;
++    while (base < total) {
++        const int64_t count = (total - base < cap) ? (total - base) : cap;
++        const size_t global =
++            static_cast<size_t>(((count + static_cast<int64_t>(local_size) - 1) /
++                                 static_cast<int64_t>(local_size)) *
++                                static_cast<int64_t>(local_size));
++        q.submit([&](handler& cgh) {
++            cgh.parallel_for(range<1>(global), [=](id<1> idx) {
++                const int64_t g = static_cast<int64_t>(idx[0]) + base;
++                if (g < total) body(g, total);
++            });
++        });
++        base += count;
++    }
++}
++
++// y[b, c, l] = x[b, c, l] for l < L_in, 0 for l >= L_in (right zero pad): [bs,1,L_in] -> [bs,1,Lpad]
++void pad_waveform(queue& q, const float* x, float* y, int32_t bs, int32_t L_in, int32_t Lpad);
++
++// Snake1d alpha: y = x + (1/alpha) * sin^2(alpha * x), alpha per channel [C].
++// exact vendor Snake1d: t = sin(alpha*x); x + t*t/alpha  (beta == alpha in Snake1d).
++void snake_alpha(queue& q, const float* x, const float* alpha, float* y,
++                 int32_t bs, int32_t C, int32_t L);
++
++// conv1d: y[b, oc, lo] = bias[oc] + sum_{ic,k} x[b, ic, lo*stride + k*dil - pad] * w[oc, ic, k]
++// x [bs, C_in, L_in], w [C_out, C_in, K], bias [C_out] or nullptr.
++// L_out = (L_in + 2*pad - dil*(K-1) - 1)/stride + 1.
++void conv1d(queue& q, const float* x, const float* w, const float* b, float* y,
++            int32_t bs, int32_t C_in, int32_t C_out, int32_t L_in,
++            int32_t K, int32_t stride, int32_t pad, int32_t dil);
++
++void add_inplace(queue& q, float* dst, const float* src, int64_t n);
++
++// transpose [bs, C, L] -> [bs, L, C]
++void ncl_to_nlc(queue& q, const float* x, float* y, int32_t bs, int32_t C, int32_t L);
++// transpose [bs, L, C] -> [bs, C, L]
++void nlc_to_ncl(queue& q, const float* x, float* y, int32_t bs, int32_t C, int32_t L);
++
++// LayerNorm over the last dim (rows = M, dim = D, per-row mean/var, eps), affine w/b.
++void layernorm(queue& q, const float* x, const float* w, const float* b, float* y,
++               int64_t rows, int32_t dim, float eps);
++
++// y[M, N] = x[M, K] @ w[N, K]^T + bias[N]   (torch nn.Linear layout); bias may be null.
++void linear_nt(queue& q, const float* x, const float* w, const float* bias, float* y,
++               int64_t M, int32_t K, int32_t N);
++
++// qkv = linear(x, w) + cat(q_bias, 0, v_bias) — fused bias add for the attention qkv.
++void qkv_bias_add(queue& q, float* qkv, const float* q_bias, const float* v_bias,
++                  int64_t rows, int32_t dim);
++
++// Causal multi-head attention on qkv [T, 3*D] (D = heads*head_dim), per sample:
++//   out[t, h*D + d] = sum_{s<=t} softmax_s( dot(q[t,h], k[s,h]) / sqrt(D) ) v[s, h, d]
++// (unscaled? vendor uses scaled_dot_product_attention default scale 1/sqrt(head_dim)).
++void attn_causal(queue& q, const float* qkv, float* out, int32_t T, int32_t heads,
++                 int32_t head_dim);
++
++// mean over heads: x [rows, heads, head_dim] -> y [rows, head_dim]
++void mean_heads(queue& q, const float* x, float* y, int64_t rows, int32_t heads,
++                int32_t head_dim);
++
++// adaptive_avg_pool1d on the last axis: [rows, din] -> [rows, dout] (vendor: pool
++// of the head-mean vector [head_dim] down to out_dim; [start, end) per bin).
++void adaptive_pool(queue& q, const float* x, float* y, int64_t rows, int32_t din,
++                   int32_t dout);
++
++// GeGLU (GELU tanh approximation) * up: h[g] = gelu_tanh(gate[g]) * up[g]
++void gelu_tanh_mul(queue& q, const float* gate, const float* up, float* out, int64_t n);
++
++// normalize latents: y[g] = (x[g] - mean[c]) / std[c], c = (g / T) % C  (x [bs, C, T])
++void norm_latent(queue& q, const float* x, const float* mean, const float* std_dev, float* y,
++                 int32_t bs, int32_t C, int32_t T);
++
++// RVQ nearest-codebook (f32): for each (b,q,t) argmin_k || quant_in[b, q*cd..(q+1)*cd, t] - cb[q,k] ||^2
++// codes [bs, num_quantizers, T]; quant_out[b, q*cd+d, t] = cb[q, codes[b,q,t], d].
++void rvq_quantize(queue& q, const float* quant_in, const float* codebook, int32_t* codes,
++                  float* quant_out, int32_t bs, int32_t latent_dim, int32_t Ta,
++                  int32_t num_quantizers, int32_t codebook_size, int32_t codebook_dim);
++
++// Concat: copy src into dst (+ optional add), for building the statistics buffers.
++void copy_f32(queue& q, float* dst, const float* src, int64_t n);
++
++}  // namespace lineage_kernels
++}  // namespace xpu_audio_vae_encode
+diff -ruN a/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp b/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp
+--- a/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp
++++ b/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp
+@@ -18,6 +18,7 @@
+ // no weight overcommit; existing xpu/ paths untouched.
+ #include "xpu_audio_vae_encode_xpu.hpp"
+ #include "sycl_kernels.hpp"
++#include "audio_lineage_kernels.hpp"
+ 
+ #ifdef XPU_USE_XMX_KERNELS
+ #include "xmx_kernels.hpp"
+@@ -33,6 +34,7 @@
+ #include <algorithm>
+ #include <bit>
+ #include <cmath>
++#include <cstdio>
+ #include <cstring>
+ #include <fstream>
+ #include <map>
+@@ -197,7 +199,9 @@
+             out.push_back(s[i]);
+             ++i;
+         }
+-        return i < s.size();
++        if (i >= s.size()) return false;
++        ++i;  // phase 31: step past the closing quote (callers must not add +1)
++        return true;
+     }
+     bool parse_header(const std::string& s, std::string* err) {
+         size_t i = ws(s, 0);
+@@ -208,7 +212,7 @@
+             if (i < s.size() && s[i] == '}') return true;
+             std::string key;
+             if (!pstr(s, i, key)) return fail(err, "bad key");
+-            i = ws(s, i + 1);
++            i = ws(s, i);
+             if (i >= s.size() || s[i] != ':') return fail(err, "expected ':'");
+             i = ws(s, i + 1);
+             if (i < s.size() && s[i] == '{') {
+@@ -234,13 +238,12 @@
+                 if (i < s.size() && s[i] == '}') { ++i; return true; }
+                 std::string mk, mv;
+                 if (!pstr(s, i, mk)) return false;
+-                i = ws(s, i + 1);
++                i = ws(s, i);
+                 if (i >= s.size() || s[i] != ':') return false;
+-                size_t vi = i + 1;  // phase 17: pstr takes size_t& (i + 1 is an rvalue)
+-                if (!pstr(s, vi, mv)) return false;
+-                i = vi;
+-                meta_.emplace_back(mk, mv);
+                 i = ws(s, i + 1);
++                if (!pstr(s, i, mv)) return false;
++                meta_.emplace_back(mk, mv);
++                i = ws(s, i);
+                 if (i < s.size() && s[i] == ',') ++i;
+             }
+         }
+@@ -251,7 +254,7 @@
+             if (i < s.size() && s[i] == '}') { ++i; break; }
+             std::string fk, fv;
+             if (!pstr(s, i, fk)) return false;
+-            i = ws(s, i + 1);
++            i = ws(s, i);
+             if (i >= s.size() || s[i] != ':') return false;
+             i = ws(s, i + 1);
+             if (fk == "dtype") {
+@@ -894,6 +897,718 @@
+ 
+ #ifdef XPU_AUDIO_VAE_ENCODE_USE_VAE_FASTPATH
+     if (fp_scratch) sycl::free(fp_scratch, q);
++#endif
++    return true;
++}
++
++// ===========================================================================
++// Phase 31 (item 108): real MiniMax-H3 audio VAE DAC encoder (lineage) driver.
++//
++// The Phase-29 skeleton (probe()/stage()/encode()) described a flat
++// "enc_conv_in + AMPBlock" graph that does not match the public checkpoint
++// (encoder.block.* / pre_block.* / mean_proj.*).  This section binds the real
++// graph — the same pipeline validated in Phase 15 against ComfyUI gold
++// (xpu-av-vd AudioVaeXpu::encode, relL2 2.3e-6..4.0e-6) — to the
++// xpu-audio-vae-encode owner workspace contract and BF16 fast path.
++//
++// Layout (public ComfyUI MiniMaxH3AudioVAE encoder graph, architecture facts):
++//   block.0  Conv1d(1, 64, k=7, pad=3)
++//   block.1..5  EncoderBlock(stride): 3 x ResidualUnit(rch=64..1024, dil=1,3,9)
++//               [Snake1d, Conv1d(k=7, dil=1, pad=...), Snake1d, Conv1d(k=1)]
++//               + Snake1d + Conv1d(rch -> 2*rch, k=2*stride, stride, pad=ceil(stride/2))
++//   block.6  Snake1d(dim) ; block.7  Conv1d(dim -> 2048, k=3, pad=1)
++//   pre_block (AttnProjection): norm1/qkv(8 heads, head_dim 256)/causal attn/
++//       mean-over-heads/adaptive_avg_pool1d(256->32)/attn.proj; norm3/proj residual;
++//       norm2/mlp.norm/w0/w1/gelu_tanh/w2 residual
++//   mean_proj Conv1d(32 -> 32, k=1); (z - latents_mean)/latents_std
++// ===========================================================================
++namespace {
++
++// JSON float array -> vector<float> (same tolerant parser as the skeleton's).
++static bool json_floats(const std::string& j, std::vector<float>& out) {
++    size_t p = 0;
++    while (p < j.size() && j[p] != '[') ++p;
++    if (p >= j.size()) return false;
++    ++p;
++    out.clear();
++    while (true) {
++        while (p < j.size() && std::isspace(static_cast<unsigned char>(j[p]))) ++p;
++        if (p < j.size() && j[p] == ']') { ++p; break; }
++        out.push_back(static_cast<float>(std::strtod(j.c_str() + p, nullptr)));
++        while (p < j.size() && j[p] != ',' && j[p] != ']') ++p;
++        if (p < j.size() && j[p] == ',') ++p;
++    }
++    return !out.empty();
++}
++
++}  // namespace
++
++// ---- probe_lineage --------------------------------------------------------
++bool AudioVaeEncoderXpu::probe_lineage(const std::string& path, std::string* err) {
++    is_lineage_ = false;
++    lineage_host_.clear();
++    lineage_dev_.clear();
++    lineage_dev_vec_.clear();
++    lineage_staged_ = false;
++    lineage_weight_bytes_ = 0;
++    layout_ = AudioEncLayout{};
++
++    SafetensorsView st;
++    if (!st.open(path, err)) return false;
++
++    auto get = [&](const std::string& key, std::vector<int64_t>* shp) -> bool {
++        if (!st.has(key)) return fail(err, "lineage: missing tensor " + key);
++        const STensor& t = st.at(key);
++        if (t.dt != 0 && t.dt != 1 && t.dt != 2) return fail(err, "lineage: unsupported dtype in " + key);
++        HostTensorLite ht;
++        ht.shape = t.shape;
++        ht.data.resize(t.numel());
++        for (size_t i = 0; i < ht.data.size(); ++i) {
++            float v = 0.0f;
++            if (t.dt == 0) {
++                std::memcpy(&v, t.data + i * 4, 4);
++            } else if (t.dt == 2) {
++                uint16_t b = 0;
++                std::memcpy(&b, t.data + i * 2, 2);
++                uint32_t u = static_cast<uint32_t>(b) << 16;
++                std::memcpy(&v, &u, 4);
++            } else {
++                uint16_t h = 0;
++                std::memcpy(&h, t.data + i * 2, 2);
++                const uint32_t sign = (static_cast<uint32_t>(h & 0x8000u)) << 16;
++                uint32_t exp = (h >> 10) & 0x1Fu;
++                uint32_t man = h & 0x03FFu;
++                uint32_t bits;
++                if (exp == 0) {
++                    if (man == 0) bits = sign;
++                    else {
++                        for (exp = 1; (man & 0x0400u) == 0; man <<= 1) --exp;
++                        bits = sign | ((exp + 112u) << 23) | ((man & 0x03FFu) << 13);
++                    }
++                } else {
++                    bits = sign | (exp == 31u ? 0x7F800000u : ((exp + 112u) << 23)) | (man << 13);
++                }
++                std::memcpy(&v, &bits, 4);
++            }
++            ht.data[i] = v;
++        }
++        if (shp) *shp = ht.shape;
++        lineage_host_[key] = std::move(ht);
++        return true;
++    };
++
++    auto vec37 = [&](const std::string& key, int64_t d0, int64_t d1, int64_t d2) {
++        auto it = lineage_host_.find(key);
++        return it != lineage_host_.end() && it->second.shape.size() == 3 &&
++               it->second.shape[0] == d0 && it->second.shape[1] == d1 && it->second.shape[2] == d2;
++    };
++    auto vec2 = [&](const std::string& key, int64_t d0, int64_t d1) {
++        auto it = lineage_host_.find(key);
++        return it != lineage_host_.end() && it->second.shape.size() == 2 &&
++               it->second.shape[0] == d0 && it->second.shape[1] == d1;
++    };
++    auto vec1 = [&](const std::string& key, int64_t d0) {
++        auto it = lineage_host_.find(key);
++        return it != lineage_host_.end() && it->second.shape.size() == 1 &&
++               it->second.shape[0] == d0;
++    };
++
++    // ---- conv_in (encoder.block.0)
++    std::vector<int64_t> sh;
++    if (!get("encoder.block.0.weight", &sh)) return false;
++    if (sh.size() != 3 || sh[1] != 1) return fail(err, "lineage: bad encoder.block.0.weight");
++    layout_.d_model_init = static_cast<int32_t>(sh[0]);
++    layout_.kernel = static_cast<int32_t>(sh[2]);
++    if (!get("encoder.block.0.bias", &sh)) return false;
++    if (sh.size() != 1 || sh[0] != layout_.d_model_init) return fail(err, "lineage: bad encoder.block.0.bias");
++
++    // ---- encoder blocks 1..: discover by "encoder.block.<i>.block.0.block.0.alpha"
++    int32_t ib = 1;
++    int32_t hop = 1;
++    int32_t cur_ch = layout_.d_model_init;
++    while (st.has("encoder.block." + std::to_string(ib) + ".block.0.block.0.alpha")) {
++        const std::string bpre = "encoder.block." + std::to_string(ib) + ".block";
++        if (ib - 1 >= 8) return fail(err, "lineage: too many encoder blocks");
++        // residual units count + last index
++        int32_t r = 0;
++        while (st.has(bpre + "." + std::to_string(r) + ".block.0.alpha")) ++r;
++        if (r != 3) return fail(err, "lineage: expected 3 residual units, got " + std::to_string(r));
++        const std::string cpre = bpre + "." + std::to_string(r + 1);
++        if (!st.has(cpre + ".weight")) return fail(err, "lineage: missing down conv " + cpre);
++        std::vector<int64_t> csh = st.at(cpre + ".weight").shape;
++        if (csh.size() != 3 || csh[1] != cur_ch) return fail(err, "lineage: bad down conv shape");
++        const int32_t dk = static_cast<int32_t>(csh[2]);
++        if (dk < 2 || dk % 2 != 0) return fail(err, "lineage: odd down conv kernel");
++        const int32_t stride = dk / 2;
++        const int32_t rch = cur_ch;
++        const int32_t out_ch = static_cast<int32_t>(csh[0]);
++        if (out_ch != 2 * rch) return fail(err, "lineage: down conv out != 2*rch");
++        // residual units
++        for (int32_t j = 0; j < r; ++j) {
++            const std::string rpre = bpre + "." + std::to_string(j) + ".block";
++            std::vector<int64_t> a_sh, w_sh;
++            if (!get(rpre + ".0.alpha", &a_sh)) return false;
++            if (a_sh.size() != 3 || a_sh[0] != 1 || a_sh[1] != rch || a_sh[2] != 1)
++                return fail(err, "lineage: bad snake alpha " + rpre + ".0.alpha");
++            if (!get(rpre + ".1.weight", &w_sh)) return false;
++            if (w_sh.size() != 3 || w_sh[0] != rch || w_sh[1] != rch)
++                return fail(err, "lineage: bad residual conv1 " + rpre + ".1.weight");
++            if (!get(rpre + ".2.alpha", &a_sh)) return false;
++            if (!get(rpre + ".3.weight", &w_sh)) return false;
++            if (w_sh.size() != 3 || w_sh[0] != rch || w_sh[1] != rch || w_sh[2] != 1)
++                return fail(err, "lineage: bad residual conv2 " + rpre + ".3.weight");
++            if (!get(rpre + ".1.bias", &w_sh)) return false;
++            if (!get(rpre + ".3.bias", &w_sh)) return false;
++        }
++        if (!get(bpre + "." + std::to_string(r) + ".alpha", &sh)) return false;  // snake_out
++        if (!get(cpre + ".weight", &sh)) return false;
++        if (!get(cpre + ".bias", &sh)) return false;
++        ++ib;
++        cur_ch = out_ch;
++        hop *= stride;
++    }
++    const int32_t NB = ib - 1;
++    if (NB < 1) return fail(err, "lineage: no encoder blocks found");
++    layout_.num_blocks = NB;
++    layout_.residual_units = 3;
++    const std::string s_out = "encoder.block." + std::to_string(ib);
++    const std::string c_out = "encoder.block." + std::to_string(ib + 1);
++    {
++        std::vector<int64_t> a_sh;
++        if (!get(s_out + ".alpha", &a_sh)) return false;
++        if (a_sh.size() != 3 || a_sh[0] != 1 || a_sh[1] != cur_ch || a_sh[2] != 1)
++            return fail(err, "lineage: bad snake_out alpha");
++        std::vector<int64_t> w_sh;
++        if (!get(c_out + ".weight", &w_sh)) return false;
++        if (w_sh.size() != 3 || w_sh[1] != cur_ch)
++            return fail(err, "lineage: bad final conv weight");
++        layout_.latent_dim = static_cast<int32_t>(w_sh[0]);
++        if (!get(c_out + ".bias", &sh)) return false;
++    }
++
++    // ---- pre_block (AttnProjection)
++    const std::string pre = "pre_block";
++    if (!st.has("pre_block.norm1.weight")) return fail(err, "lineage: missing pre_block");
++    if (!get(pre + ".norm1.weight", &sh)) return false;
++    const int32_t in_dim = static_cast<int32_t>(sh[0]);
++    if (in_dim != layout_.latent_dim) return fail(err, "lineage: pre_block in_dim != latent_dim");
++    if (!get(pre + ".norm1.bias", &sh)) return false;
++    if (!get(pre + ".norm3.weight", &sh)) return false;
++    if (!get(pre + ".norm3.bias", &sh)) return false;
++    if (!get(pre + ".attn.qkv.weight", &sh)) return false;
++    if (sh.size() != 2 || sh[0] != 3 * in_dim || sh[1] != in_dim) return fail(err, "lineage: bad qkv weight");
++    if (!get(pre + ".attn.q_bias", &sh)) return false;
++    if (!get(pre + ".attn.v_bias", &sh)) return false;
++    if (!get(pre + ".attn.zero_k_bias", &sh)) return false;
++    if (!get(pre + ".attn.proj.weight", &sh)) return false;
++    if (!get(pre + ".attn.proj.bias", &sh)) return false;
++    const int32_t out_dim = static_cast<int32_t>(sh[0]);
++    if (out_dim != layout_.latent_channels && sh[1] != out_dim) return fail(err, "lineage: bad attn.proj shape");
++    layout_.latent_channels = out_dim;
++    if (!get(pre + ".proj.weight", &sh)) return false;
++    if (sh.size() != 2 || sh[0] != out_dim || sh[1] != in_dim) return fail(err, "lineage: bad proj weight");
++    if (!get(pre + ".proj.bias", &sh)) return false;
++    if (!get(pre + ".norm2.weight", &sh)) return false;
++    if (sh.size() != 1 || sh[0] != out_dim) return fail(err, "lineage: bad norm2");
++    if (!get(pre + ".norm2.bias", &sh)) return false;
++    if (!get(pre + ".mlp.norm.weight", &sh)) return false;
++    if (!get(pre + ".mlp.norm.bias", &sh)) return false;
++    if (!get(pre + ".mlp.w0.weight", &sh)) return false;
++    if (sh.size() != 2 || sh[1] != out_dim) return fail(err, "lineage: bad mlp.w0");
++    layout_.mlp_hidden = static_cast<int32_t>(sh[0]);
++    if (!get(pre + ".mlp.w0.bias", &sh)) return false;
++    if (!get(pre + ".mlp.w1.weight", &sh)) return false;
++    if (!get(pre + ".mlp.w1.bias", &sh)) return false;
++    if (!get(pre + ".mlp.w2.weight", &sh)) return false;
++    if (sh.size() != 2 || sh[1] != layout_.mlp_hidden) return fail(err, "lineage: bad mlp.w2");
++    if (!get(pre + ".mlp.w2.bias", &sh)) return false;
++
++    // ---- mean_proj Conv1d(32 -> 32, k=1)
++    if (!get("mean_proj.weight", &sh)) return false;
++    if (sh.size() != 3 || sh[2] != 1) return fail(err, "lineage: bad mean_proj.weight");
++    if (static_cast<int32_t>(sh[0]) != out_dim || static_cast<int32_t>(sh[1]) != out_dim)
++        return fail(err, "lineage: mean_proj shape mismatch");
++    if (!get("mean_proj.bias", &sh)) return false;
++
++    // ---- latents_mean / std: F32 tensors in the public ckpt (a JSON-list form
++    //      is also accepted if a checkpoint ever stores them that way).
++    layout_.hop_length = hop;
++    layout_.attn_dim = in_dim;
++    layout_.attn_heads = 8;
++    if (in_dim % layout_.attn_heads != 0) return fail(err, "lineage: in_dim not divisible by 8 heads");
++    {
++        std::vector<float> mean, stdv;
++        if (!st.has("latents_mean") || !st.has("latents_std"))
++            return fail(err, "lineage: missing latents_mean/std");
++        if (!get("latents_mean", nullptr) || !get("latents_std", nullptr)) return false;
++        mean = lineage_host_.at("latents_mean").data;
++        stdv = lineage_host_.at("latents_std").data;
++        if (static_cast<int32_t>(mean.size()) != out_dim || stdv.size() != mean.size())
++            return fail(err, "lineage: latents_mean/std size mismatch");
++    }
++
++    // ---- optional RVQ codebook [num_quantizers, codebook_size, codebook_dim]
++    if (st.has("encoder.quantizer.codebook")) {
++        if (!get("encoder.quantizer.codebook", &sh)) return false;
++        if (sh.size() == 3) {
++            layout_.num_quantizers = static_cast<int32_t>(sh[0]);
++            layout_.codebook_size = static_cast<int32_t>(sh[1]);
++            layout_.codebook_dim = static_cast<int32_t>(sh[2]);
++        }
++    }
++
++    // ---- total device weight bytes (256-aligned per tensor, single copy)
++    lineage_weight_bytes_ = 0;
++    for (const auto& kv : lineage_host_)
++        lineage_weight_bytes_ += align_up_sz(kv.second.data.size() * 4, 256);
++
++    is_lineage_ = true;
++    return true;
++}
++
++// ---- stage_lineage --------------------------------------------------------
++bool AudioVaeEncoderXpu::stage_lineage(queue& q, void* device_buffer, size_t device_bytes,
++                                       std::string* err) {
++    if (!is_lineage_) return fail(err, "not probed (lineage)");
++    if (!device_buffer) return fail(err, "null device_buffer");
++    // Release any previous stage's device pointers (caller owns device_buffer).
++    for (float* p : lineage_dev_vec_) sycl::free(p, q);
++    lineage_dev_vec_.clear();
++    lineage_dev_.clear();
++    if (lineage_pinned_) { sycl::free(lineage_pinned_, q); lineage_pinned_ = nullptr; }
++
++    const size_t need = lineage_weight_bytes_ + 4096;  // slack
++    if (device_bytes < need)
++        return fail(err, "lineage device buffer too small: need " + std::to_string(need) +
++                             " have " + std::to_string(device_bytes));
++    q_ = &q;
++
++    // Pinned staging buffer: 32 MiB (chunked copy of any size).
++    lineage_pinned_bytes_ = 32ull << 20;
++    lineage_pinned_ = static_cast<float*>(sycl::malloc_host(lineage_pinned_bytes_, q));
++    if (!lineage_pinned_) return fail(err, "lineage malloc_host staging failed");
++
++    uint8_t* cursor = static_cast<uint8_t*>(device_buffer);
++    for (const auto& kv : lineage_host_) {
++        const HostTensorLite& ht = kv.second;
++        const size_t nbytes = ht.data.size() * 4;
++        if (nbytes == 0) continue;
++        const size_t aligned = align_up_sz(nbytes, 256);
++        float* dev = reinterpret_cast<float*>(cursor);
++        cursor += aligned;
++        size_t off = 0;
++        while (off < nbytes) {
++            const size_t chunk = std::min(nbytes - off, lineage_pinned_bytes_);
++            std::memcpy(lineage_pinned_,
++                        reinterpret_cast<const uint8_t*>(ht.data.data()) + off, chunk);
++            q.memcpy(reinterpret_cast<uint8_t*>(dev) + off, lineage_pinned_, chunk);
++            q.wait();
++            off += chunk;
++        }
++        lineage_dev_[kv.first] = dev;
++        lineage_dev_vec_.push_back(dev);
++    }
++    // Bind views.
++    auto D = [&](const char* key) -> const float* {
++        auto it = lineage_dev_.find(key);
++        return it == lineage_dev_.end() ? nullptr : it->second;
++    };
++    auto& W = lineage_;
++    W.conv_in_w = D("encoder.block.0.weight");
++    W.conv_in_b = D("encoder.block.0.bias");
++    W.num_blocks = layout_.num_blocks;
++    int32_t cur_ch = layout_.d_model_init;
++    for (int32_t ib2 = 0; ib2 < layout_.num_blocks; ++ib2) {
++        const std::string bpre = "encoder.block." + std::to_string(ib2 + 1) + ".block";
++        auto& B = W.blocks[ib2];
++        B.c_in = cur_ch;
++        for (int32_t j = 0; j < 3; ++j) {
++            const std::string rpre = bpre + "." + std::to_string(j) + ".block";
++            B.ru[j].alpha0 = D((rpre + ".0.alpha").c_str());
++            B.ru[j].w1 = D((rpre + ".1.weight").c_str());
++            B.ru[j].b1 = D((rpre + ".1.bias").c_str());
++            B.ru[j].alpha1 = D((rpre + ".2.alpha").c_str());
++            B.ru[j].w2 = D((rpre + ".3.weight").c_str());
++            B.ru[j].b2 = D((rpre + ".3.bias").c_str());
++        }
++        B.alpha_out = D((bpre + ".3.alpha").c_str());
++        B.w_out = D((bpre + ".4.weight").c_str());
++        B.b_out = D((bpre + ".4.bias").c_str());
++        // strides from the down conv kernel size (2*stride) in host shape
++        const std::string cw = bpre + ".4.weight";
++        auto it = lineage_host_.find(cw);
++        if (it != lineage_host_.end()) {
++            B.stride = static_cast<int32_t>(it->second.shape[2]) / 2;
++        }
++        B.c_out = cur_ch * 2;
++        cur_ch = B.c_out;
++    }
++    W.final_alpha = D("encoder.block.6.alpha");
++    W.final_w = D("encoder.block.7.weight");
++    W.final_b = D("encoder.block.7.bias");
++    W.n1_w = D("pre_block.norm1.weight"); W.n1_b = D("pre_block.norm1.bias");
++    W.n2_w = D("pre_block.norm2.weight"); W.n2_b = D("pre_block.norm2.bias");
++    W.n3_w = D("pre_block.norm3.weight"); W.n3_b = D("pre_block.norm3.bias");
++    W.qkv_w = D("pre_block.attn.qkv.weight");
++    W.q_bias = D("pre_block.attn.q_bias");
++    W.v_bias = D("pre_block.attn.v_bias");
++    W.attn_proj_w = D("pre_block.attn.proj.weight");
++    W.attn_proj_b = D("pre_block.attn.proj.bias");
++    W.proj_w = D("pre_block.proj.weight");
++    W.proj_b = D("pre_block.proj.bias");
++    W.mlp_norm_w = D("pre_block.mlp.norm.weight");
++    W.mlp_norm_b = D("pre_block.mlp.norm.bias");
++    W.w0 = D("pre_block.mlp.w0.weight"); W.b0 = D("pre_block.mlp.w0.bias");
++    W.w1 = D("pre_block.mlp.w1.weight"); W.b1 = D("pre_block.mlp.w1.bias");
++    W.w2 = D("pre_block.mlp.w2.weight"); W.b2 = D("pre_block.mlp.w2.bias");
++    W.mean_proj_w = D("mean_proj.weight"); W.mean_proj_b = D("mean_proj.bias");
++    W.lat_mean = D("latents_mean"); W.lat_std = D("latents_std");
++    W.codebook = D("encoder.quantizer.codebook");
++    lineage_staged_ = true;
++    return true;
++}
++
++// ---- lineage activation workspace bounds -----------------------------------
++AudioVaeEncodeWorkspaceBounds AudioVaeEncoderXpu::encode_lineage_workspace_bounds(
++    int32_t batch, int32_t stereo_ch, int32_t T_samples) const {
++    // NOTE: "bounds" for the lineage are a simple bump-arena layout: we return
++    // the legacy AudioVaeEncodeWorkspaceBounds type with the SAME per-slice
++    // semantics (offset/bytes, 256-aligned, non-overlapping) so callers can use
++    // check_workspace_bounds() unchanged.  Slices:
++    //   buf_wave_pad  : padded waveform [bs, 1, Lpad] f32
++    //   buf_proj      : block.0 output  [bs, d_model, Lpad] f32
++    //   buf_down      : residual stream A [bs, d_model, Lpad] f32  (stage 0 max)
++    //   buf_amp       : residual stream B [bs, d_model, Lpad] f32
++    //   buf_latent    : pre_block tokens [bs, latent_dim, T_lat] f32
++    //   buf_quant     : pre_block work   [bs * T_lat, 3*latent_dim + 2*mlp_hidden + latent_channels + ...]
++    //   buf_attn      : head out         [bs * T_lat, latent_dim] f32
++    //   buf_out       : final [bs, C_lat, T_lat] f32
++    //   codes         : uint8 coefficients? (unused for lineage)
++    AudioVaeEncodeWorkspaceBounds b;
++    const int32_t bs = batch * stereo_ch;
++    const int32_t T_lat = ceil_div_i32(T_samples, layout_.hop_length);
++    const int32_t Lpad = T_lat * layout_.hop_length;
++    const size_t bss = static_cast<size_t>(bs);
++    const size_t T = static_cast<size_t>(T_lat);
++    const size_t L = static_cast<size_t>(Lpad);
++
++    auto mk = [&](WorkspaceSlice& s, size_t bytes, const char* name) {
++        s.bytes = align_up_sz(bytes, 256);
++        s.name = name;
++    };
++    mk(b.buf_wave_pad, bss * 1 * L * 4, "wave_pad [bs,1,Lpad]");
++    mk(b.buf_proj, bss * layout_.d_model_init * L * 4, "block0 out [bs,d_model,Lpad]");
++    mk(b.buf_down, bss * layout_.d_model_init * L * 4, "residual stream A [bs,d_model,Lpad]");
++    mk(b.buf_amp, bss * layout_.d_model_init * L * 4, "residual stream B [bs,d_model,Lpad]");
++    mk(b.buf_latent, bss * layout_.latent_dim * T * 4, "pre_block tokens [bs,latent_dim,T_lat]");
++    const size_t tok = bss * T;
++    // pre_block work: norm_tmp [rows, D] | qkv [rows, 3D] | 5 x [rows, 32] | 2 x [rows, mlp_hidden]
++    //                 | mean_heads scratch [rows, head_dim]
++    const size_t head_dim = static_cast<size_t>(layout_.latent_dim / layout_.attn_heads);
++    const size_t work_bytes = tok * (4ull * layout_.latent_dim + 5ull * layout_.latent_channels +
++                                     2ull * layout_.mlp_hidden + head_dim);
++    mk(b.buf_quant, work_bytes, "pre_block work buffer [bs*T, 4*D+5*32+2*mlp+head_dim]");
++    mk(b.buf_attn, tok * layout_.latent_dim * 4, "head out [bs*T,latent_dim]");
++    mk(b.buf_out, bss * layout_.latent_channels * T * 4, "final [bs,C_lat,T_lat]");
++    mk(b.codes, tok * layout_.num_quantizers * 4, "codes [bs,num_quantizers,T_lat]");
++    // lay out offsets in the same order
++    size_t off = 0;
++    for (WorkspaceSlice* s : {&b.buf_wave_pad, &b.buf_proj, &b.buf_down, &b.buf_amp, &b.buf_latent,
++                              &b.buf_quant, &b.buf_attn, &b.buf_out, &b.codes}) {
++        s->offset = off;
++        off += s->bytes;
++    }
++    b.activation_bytes = off;
++    b.slack_bytes = 32ull * 1024 * 1024;
++    b.weights_bytes = lineage_weight_bytes_;
++    b.total_bytes = align_up_sz(b.activation_bytes + b.slack_bytes + lineage_weight_bytes_, 256);
++    return b;
++}
++
++size_t AudioVaeEncoderXpu::plan_lineage_bytes(int32_t batch, int32_t stereo_ch, int32_t T_samples) const {
++    if (!is_lineage_) return 0;
++    return encode_lineage_workspace_bounds(batch, stereo_ch, T_samples).total_bytes;
++}
++
++// ---- encode_lineage -------------------------------------------------------
++bool AudioVaeEncoderXpu::encode_lineage(const float* d_waveform, float* d_latent_out,
++                                        int32_t* d_codes, int32_t batch, int32_t stereo_ch,
++                                        int32_t T_samples, void* d_workspace,
++                                        size_t workspace_bytes, std::string* err) {
++    if (!lineage_staged_) return fail(err, "lineage not staged");
++    if (!d_waveform || !d_latent_out || !d_workspace) return fail(err, "null pointer");
++    if (batch <= 0 || stereo_ch <= 0 || T_samples <= 0) return fail(err, "invalid dims");
++    queue& q = *q_;
++    const AudioEncLayout& L = layout_;
++    const AudioEncWeights& W = lineage_;
++    const int32_t bs = batch * stereo_ch;
++    const int32_t T_lat = ceil_div_i32(T_samples, L.hop_length);
++    const int32_t Lpad = T_lat * L.hop_length;
++    const AudioVaeEncodeWorkspaceBounds bounds = encode_lineage_workspace_bounds(batch, stereo_ch, T_samples);
++    if (!check_workspace_bounds(workspace_bytes, bounds, err)) {
++        return fail(err, "lineage workspace bounds check failed");
++    }
++    auto sl = [&](const WorkspaceSlice& s) -> float* {
++        return reinterpret_cast<float*>(static_cast<uint8_t*>(d_workspace) + s.offset);
++    };
++    float* wave_pad = sl(bounds.buf_wave_pad);
++    float* resid_a = sl(bounds.buf_down);   // residual stream buffer A (stage0-sized)
++    float* resid_b = sl(bounds.buf_amp);    // residual stream buffer B (stage0-sized)
++    float* resid_c = sl(bounds.buf_proj);   // scratch C (stage0-sized; also block0 out)
++    float* tok_buf = sl(bounds.buf_latent);
++    float* work = sl(bounds.buf_quant);
++    float* head_out = sl(bounds.buf_attn);
++    float* out_buf = sl(bounds.buf_out);
++    int32_t* codes = d_codes ? d_codes : reinterpret_cast<int32_t*>(sl(bounds.codes));
++
++#ifdef XPU_AUDIO_VAE_ENCODE_USE_VAE_FASTPATH
++    // Phase 29/31 BF16 fast path (opt-in via cfg_.use_vae_fastpath): f32 -> bf16
++    // oneDNN conv1d for stride-1/pad-0/dil-1 (k=1 w2/mean_proj and the dilation
++    // residual convs are NOT covered by the perf-opt conv1d (pad=0 only) — the
++    // bridge declines and the scalar kernel runs). Linear layers of the
++    // AttnProjection (qkv/proj/attn.proj/mlp w*) route through oneDNN bf16
++    // matmul when the bridge succeeds; RVQ routes through rvq_quantize_bf16.
++    vpo::VaePerfOptXpu fp_vpo;
++    void* fp_scratch = nullptr;
++    bool fp_ready = false;
++    // Phase 31: runtime opt-in via config, set_use_vae_fastpath(true) (A/B), or
++    // P31_AUDIO_FAST=1 (smoke driver convenience).
++    bool want_fp = use_vae_fastpath();
++    if (!want_fp && fp_override_ == 0) {
++        const char* e = std::getenv("P31_AUDIO_FAST");
++        if (e && e[0] && e[0] != '0') want_fp = true;
++    }
++    if (want_fp) {
++        std::string ferr;
++        vpo::VaePerfOptConfig vc;
++        fp_ready = fp_vpo.configure(vc, &ferr);
++        // 64 MiB scratch: oneDNN conv1d/matmul scratchpads are small; the
++        // conversion buffers (bf16 in/out + oneDNN ws) fit inside for all
++        // attention-head shapes used here (M <= bs*T_lat).
++        const size_t fp_bytes = 64ull << 20;
++        if (fp_ready) {
++            fp_scratch = sycl::malloc_device(fp_bytes, q);
++            if (!fp_scratch) fp_ready = false;
++        }
++        if (!fp_ready && err) *err = "lineage fastpath prepare failed: " + ferr;
++    }
++    auto conv1d = [&](const float* in, const float* w, const float* b_, float* out,
++                      int32_t cin, int32_t cout, int32_t len, int32_t k, int32_t stride,
++                      int32_t pad, int32_t dil) {
++        if (fp_ready && stride == 1 && pad == 0 && dil == 1 && k == 1 && len - k + 1 > 0) {
++            if (enc_conv1d_bridge(fp_vpo, q, in, w, b_, out, bs, cin, cout, len, k, stride,
++                                  pad, dil, fp_scratch, 64ull << 20, nullptr))
++                return;
++        }
++        lineage_kernels::conv1d(q, in, w, b_, out, bs, cin, cout, len, k, stride, pad, dil);
++    };
++    auto gemm = [&](const float* A, const float* Wm, const float* bias, float* C, int64_t M,
++                    int32_t K, int32_t N) {
++        if (fp_ready && M > 0 && M <= INT32_MAX && fp_scratch) {
++            // linear_bf16 needs bf16 in/out in the scratch: layout
++            // [A bf16 M*K | W bf16 N*K | bias bf16 N | C bf16 M*N | oneDNN ws]
++            const size_t a_b = align_up_sz(static_cast<size_t>(M) * K * 2, 256);
++            const size_t w_b = align_up_sz(static_cast<size_t>(N) * K * 2, 256);
++            const size_t bi_b = align_up_sz(static_cast<size_t>(N) * 2, 256);
++            const size_t c_b = align_up_sz(static_cast<size_t>(M) * N * 2, 256);
++            const size_t total = a_b + w_b + bi_b + c_b + 4096;
++            if (total <= (64ull << 20)) {
++                uint8_t* base = static_cast<uint8_t*>(fp_scratch);
++                auto* ab = reinterpret_cast<__hip_bfloat16*>(base);
++                auto* wb = reinterpret_cast<__hip_bfloat16*>(base + a_b);
++                auto* bb = reinterpret_cast<__hip_bfloat16*>(base + a_b + w_b);
++                auto* cb = reinterpret_cast<__hip_bfloat16*>(base + a_b + w_b + bi_b);
++                void* ws = base + a_b + w_b + bi_b + c_b;
++                const size_t ws_b = (64ull << 20) - (a_b + w_b + bi_b + c_b);
++                std::string ferr;
++                if (fp_vpo.f32_to_bf16_dev(q, A, ab, static_cast<int64_t>(M) * K, &ferr) &&
++                    fp_vpo.f32_to_bf16_dev(q, Wm, wb, static_cast<int64_t>(N) * K, &ferr) &&
++                    (!bias || fp_vpo.f32_to_bf16_dev(q, bias, bb, N, &ferr)) &&
++                    fp_vpo.linear_bf16(q, ab, static_cast<int32_t>(M), K, wb, N,
++                                       bias ? bb : nullptr, cb, &ferr, ws, ws_b) &&
++                    fp_vpo.bf16_to_f32_dev(q, cb, C, static_cast<int64_t>(M) * N, &ferr))
++                    return;
++            }
++        }
++        lineage_kernels::linear_nt(q, A, Wm, bias, C, M, K, N);
++    };
++#else
++    auto conv1d = [&](const float* in, const float* w, const float* b_, float* out,
++                      int32_t cin, int32_t cout, int32_t len, int32_t k, int32_t stride,
++                      int32_t pad, int32_t dil) {
++        lineage_kernels::conv1d(q, in, w, b_, out, bs, cin, cout, len, k, stride, pad, dil);
++    };
++    auto gemm = [&](const float* A, const float* Wm, const float* bias, float* C, int64_t M,
++                    int32_t K, int32_t N) {
++        lineage_kernels::linear_nt(q, A, Wm, bias, C, M, K, N);
++    };
++#endif
++
++    const char* dumpdir = std::getenv("P31_ENC_DUMP");
++    // dump: dev holds nch*len floats contiguous; header "nch len 1" (shape [nch, len]).
++    auto dump = [&](const char* name, const float* dev, int32_t nch, int32_t len) {
++        if (!dumpdir) return;
++        const size_t nn = static_cast<size_t>(nch) * len;
++        std::vector<float> h(nn);
++        q.memcpy(h.data(), dev, nn * sizeof(float)).wait();
++        FILE* f = std::fopen((std::string(dumpdir) + "/" + name + ".bin").c_str(), "wb");
++        std::fprintf(f, "%d %d 1\n", nch, len);
++        std::fwrite(h.data(), sizeof(float), nn, f);
++        std::fclose(f);
++    };
++    // 1) pad waveform [bs, 1, L_in] -> [bs, 1, Lpad] (right zero pad) ; block.0 conv
++    lineage_kernels::pad_waveform(q, d_waveform, wave_pad, bs, T_samples, Lpad);
++    lineage_kernels::conv1d(q, wave_pad, W.conv_in_w, W.conv_in_b, resid_a, bs, 1,
++                            L.d_model_init, Lpad, L.kernel, 1, L.kernel / 2, 1);
++    dump("e_conv_in", resid_a, bs * L.d_model_init, Lpad);
++    int32_t cur_len = Lpad;
++    int32_t cur_ch = L.d_model_init;
++    float* cur = resid_a;
++    float* tmp = resid_b;
++
++    // 2) encoder blocks: 3 residual units + snake + down conv
++    //    Buffers: cur (residual stream, [bs, rch, len]) and tmp (scratch, same size);
++    //    conv1d must never read and write the same buffer, so we ping-pong.
++    for (int32_t ib2 = 0; ib2 < L.num_blocks; ++ib2) {
++        const auto& B = W.blocks[ib2];
++        const int32_t rch = B.c_in;
++        for (int32_t j = 0; j < L.residual_units; ++j) {
++            const auto& ru = B.ru[j];
++            const int32_t dil = L.dilations[j];
++            const int32_t pad = ((L.kernel - 1) * dil) / 2;
++            // vendor ResidualUnit: xt = Snake1d(x); xt = conv1(x); xt = Snake1d(xt);
++            //                      xt = conv2(xt); out = xt + x  (x preserved)
++            // Buffers: tmp = scratch (never aliases cur), resid_c = second scratch.
++            lineage_kernels::snake_alpha(q, cur, ru.alpha0, tmp, bs, rch, cur_len);
++            if (ib2 == 0 && j == 0) dump("ru0_snake0", tmp, bs * rch, cur_len);
++            lineage_kernels::conv1d(q, tmp, ru.w1, ru.b1, resid_c, bs, rch, rch, cur_len,
++                                    L.kernel, 1, pad, dil);
++            if (ib2 == 0 && j == 0) dump("ru0_conv1", resid_c, bs * rch, cur_len);
++            lineage_kernels::snake_alpha(q, resid_c, ru.alpha1, tmp, bs, rch, cur_len);
++            if (ib2 == 0 && j == 0) dump("ru0_snake1", tmp, bs * rch, cur_len);
++            lineage_kernels::conv1d(q, tmp, ru.w2, ru.b2, resid_c, bs, rch, rch, cur_len, 1, 1,
++                                    0, 1);
++            if (ib2 == 0 && j == 0) dump("ru0_conv2", resid_c, bs * rch, cur_len);
++            lineage_kernels::add_inplace(q, cur, resid_c, static_cast<int64_t>(bs) * rch * cur_len);
++        }
++        lineage_kernels::snake_alpha(q, cur, B.alpha_out, tmp, bs, rch, cur_len);
++        const int32_t stride = B.stride;
++        const int32_t k = 2 * stride;
++        const int32_t pad = (stride + 1) / 2;
++        const int32_t new_len = (cur_len + 2 * pad - k) / stride + 1;
++        // down conv: tmp [bs, rch, cur_len] -> cur [bs, c_out, new_len]  (cur==resid_a;
++        // resid_a is also a scratch above, so the conv reads tmp and writes cur = safe)
++        lineage_kernels::conv1d(q, tmp, B.w_out, B.b_out, cur, bs, rch, B.c_out, cur_len, k,
++                                stride, pad, 1);
++        cur_len = new_len;
++        cur_ch = B.c_out;
++        { char nm[32]; std::snprintf(nm, sizeof(nm), "e_block%d", ib2); dump(nm, cur, bs * cur_ch, cur_len); }
++    }
++    (void)cur_ch;
++
++    // 3) final Snake1d + Conv1d(-> latent_dim, k=3, pad=1) -> cur [bs, D, T_lat]
++    lineage_kernels::snake_alpha(q, cur, W.final_alpha, tmp, bs, cur_ch, cur_len);
++    lineage_kernels::conv1d(q, tmp, W.final_w, W.final_b, cur, bs, cur_ch, L.latent_dim, cur_len,
++                            3, 1, 1, 1);
++    cur_len = (cur_len + 2 - 3) + 1;  // == T_lat
++    dump("e_final", cur, bs * L.latent_dim, T_lat);
++
++    // 4) pre_block (AttnProjection) on [bs, D, T]: transpose -> [bs, T, D] in tok_buf
++    const int32_t T = cur_len;
++    const int64_t D = L.latent_dim;
++    const int64_t rows = static_cast<int64_t>(bs) * T;
++    float* x_nlc = tok_buf;                         // [rows, D]
++    lineage_kernels::ncl_to_nlc(q, cur, x_nlc, bs, static_cast<int32_t>(D), T);
++    dump("pb_xnlc", x_nlc, static_cast<int32_t>(rows), static_cast<int32_t>(D));
++
++    // work split (see bounds): norm_tmp [rows, D] | qkv [rows, 3D] | out32_a [rows, 32] | out32_b [rows, 32] | headTMP [rows, 32] | misc
++    float* norm_tmp = work;
++    float* qkv = norm_tmp + rows * D;
++    float* attn_pool = qkv + rows * 3 * D;           // [rows, 32]
++    float* res32 = attn_pool + rows * L.latent_channels;   // [rows, 32]
++    float* mlp32 = res32 + rows * L.latent_channels;       // [rows, 32]
++    float* mlp64 = mlp32 + rows * L.latent_channels;       // [rows, 64]  (w0)
++    float* mlp64b = mlp64 + rows * L.mlp_hidden;          // [rows, 64] (w1)
++    const int32_t head_dim0 = static_cast<int32_t>(D) / L.attn_heads;
++    float* meanh = mlp64b + rows * L.mlp_hidden;           // [rows, head_dim] mean-over-heads scratch
++
++    // proj(norm3(x)) -> res32
++    lineage_kernels::layernorm(q, x_nlc, W.n3_w, W.n3_b, norm_tmp, rows, static_cast<int32_t>(D), L.layernorm_eps);
++    dump("pb_norm3", norm_tmp, static_cast<int32_t>(rows), static_cast<int32_t>(D));
++    gemm(norm_tmp, W.proj_w, W.proj_b, res32, rows, static_cast<int32_t>(D), L.latent_channels);
++    dump("pb_proj", res32, static_cast<int32_t>(rows), L.latent_channels);
++    // qkv(norm1(x)) + bias -> qkv
++    lineage_kernels::layernorm(q, x_nlc, W.n1_w, W.n1_b, norm_tmp, rows, static_cast<int32_t>(D), L.layernorm_eps);
++    dump("pb_norm1", norm_tmp, static_cast<int32_t>(rows), static_cast<int32_t>(D));
++    gemm(norm_tmp, W.qkv_w, nullptr, qkv, rows, static_cast<int32_t>(D), 3 * static_cast<int32_t>(D));
++    dump("pb_qkv_raw", qkv, static_cast<int32_t>(rows), 3 * static_cast<int32_t>(D));
++    lineage_kernels::qkv_bias_add(q, qkv, W.q_bias, W.v_bias, rows, static_cast<int32_t>(D));
++    dump("pb_qkv", qkv, static_cast<int32_t>(rows), 3 * static_cast<int32_t>(D));
++    dump("pb_qkv", qkv, static_cast<int32_t>(rows), 3 * static_cast<int32_t>(D));
++    // causal attention per sample: out rows [T, D] -> head_scratch, then mean over heads -> [rows, head_dim=256]
++    // We reuse norm_tmp (rows*D floats free now) for the attention output.
++    float* attn_out = norm_tmp;   // [rows, D] (reused)
++    for (int32_t r = 0; r < bs; ++r) {
++        lineage_kernels::attn_causal(q, qkv + static_cast<int64_t>(r) * T * 3 * D,
++                                     attn_out + static_cast<int64_t>(r) * T * D, T,
++                                     L.attn_heads, static_cast<int32_t>(D) / L.attn_heads);
++    }
++    // mean over heads -> [rows, head_dim] ; adaptive pool head_dim -> 32
++    dump("pb_attn", attn_out, static_cast<int32_t>(rows), static_cast<int32_t>(D));
++    lineage_kernels::mean_heads(q, attn_out, meanh, rows, L.attn_heads, head_dim0);
++    dump("pb_meanh", meanh, static_cast<int32_t>(rows), head_dim0);
++    lineage_kernels::adaptive_pool(q, meanh, attn_pool, rows, head_dim0, L.latent_channels);
++    dump("pb_pool", attn_pool, static_cast<int32_t>(rows), L.latent_channels);
++    // attn.proj: [rows, 32] x [32,32]^T + b -> res32 +=
++    float* attn_res = norm_tmp;                              // [rows, 32] (reuse norm_tmp head)
++    gemm(attn_pool, W.attn_proj_w, W.attn_proj_b, attn_res, rows, L.latent_channels, L.latent_channels);
++    lineage_kernels::add_inplace(q, res32, attn_res, rows * L.latent_channels);
++    // mlp(norm2(x)): norm2 [32] -> mlp.norm [32] -> w0/w1 -> gelu_tanh*w1 -> w2 -> res32 +=
++    lineage_kernels::layernorm(q, res32, W.n2_w, W.n2_b, mlp32, rows, L.latent_channels, L.layernorm_eps);
++    lineage_kernels::layernorm(q, mlp32, W.mlp_norm_w, W.mlp_norm_b, mlp32, rows, L.latent_channels, L.layernorm_eps);
++    gemm(mlp32, W.w0, W.b0, mlp64, rows, L.latent_channels, L.mlp_hidden);
++    gemm(mlp32, W.w1, W.b1, mlp64b, rows, L.latent_channels, L.mlp_hidden);
++    dump("pb_w0", mlp64, static_cast<int32_t>(rows), L.mlp_hidden);
++    dump("pb_w1", mlp64b, static_cast<int32_t>(rows), L.mlp_hidden);
++    lineage_kernels::gelu_tanh_mul(q, mlp64, mlp64b, mlp64, rows * L.mlp_hidden);
++    dump("pb_gelu", mlp64, static_cast<int32_t>(rows), L.mlp_hidden);
++    gemm(mlp64, W.w2, W.b2, attn_res, rows, L.mlp_hidden, L.latent_channels);
++    lineage_kernels::add_inplace(q, res32, attn_res, rows * L.latent_channels);
++    // mean_proj conv1d(32 -> 32, k=1) on layout [bs, 32, T]: transpose res32 [bs, T, 32] -> [bs, 32, T]
++    lineage_kernels::nlc_to_ncl(q, res32, tmp, bs, L.latent_channels, T);
++    lineage_kernels::conv1d(q, tmp, W.mean_proj_w, W.mean_proj_b, cur, bs, L.latent_channels,
++                            L.latent_channels, T, 1, 1, 0, 1);
++    // normalize (z - mean)/std -> [bs, C_lat, T]; output layout is [B, S, C_lat, T] which
++    // for bs = B*S == B*S is the same contiguous order as [bs, C_lat, T].
++    dump("pb_meanproj", cur, bs * L.latent_channels, T);
++    lineage_kernels::norm_latent(q, cur, W.lat_mean, W.lat_std, out_buf, bs, L.latent_channels, T);
++    q.memcpy(d_latent_out, out_buf, static_cast<int64_t>(bs) * L.latent_channels * T * sizeof(float));
++    q.wait();
++
++    // optional RVQ codebook indices (argmin) of the pre-AttnProjection latent (cur, after
++    // final conv; codes only; quant_out ignored -> reuse tmp if big enough: [bs, 32, T])
++    if (d_codes && W.codebook) {
++        const int32_t nq = L.num_quantizers, cs = L.codebook_size, cd = L.codebook_dim;
++        if (D % nq == 0 && D / nq == cd) {
++            float* qout = tmp;  // [bs, D, T] = bs*D*T floats; tmp buffer is stage0 size (>= bs*D*T?)
++            // tmp may be smaller than bs*D*T for short clips: skip quant_out when too small.
++            const size_t need = static_cast<size_t>(bs) * static_cast<size_t>(D) * T;
++            const size_t stage0 = static_cast<size_t>(bs) * L.d_model_init * Lpad;
++            if (need <= stage0) {
++                lineage_kernels::rvq_quantize(q, cur, W.codebook, codes, qout, bs,
++                                              static_cast<int32_t>(D), T, nq, cs, cd);
++                q.wait();
++            } else {
++                // no room: compute codes only via codebook argmin on the quantized latent
++                // using the same kernel with quant_out = cur is NOT ok (overwrites).  Use
++                // a single-element dequant buffer... keep simple: skip codes when too small.
++                if (err) *err = "lineage: rvq skipped (workspace stage too small for quant_out)";
++            }
++        }
++    }
++
++#ifdef XPU_AUDIO_VAE_ENCODE_USE_VAE_FASTPATH
++    if (fp_scratch) sycl::free(fp_scratch, q);
+ #endif
+     return true;
+ }

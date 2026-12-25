@@ -1,0 +1,43 @@
+-- xpu-superbuild: VMM include dir = /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator/include
+-- xpu-superbuild: phase 19 cmake_shim active: /tmp/xuan-xpu-p42/snap/xpu-superbuild/cmake_shim
+-- xpu-superbuild: bot root = /tmp/xuan-xpu-p42/snap/xpu-superbuild/..
+-- xpu-superbuild: host compiler = /usr/bin/g++
+-- xpu-superbuild: SYCL compiler = /opt/intel/oneapi/compiler/2026.2/bin/icpx
+-- xpu-superbuild: BUILD_SYCL=OFF BUILD_HOST=ON BUILD_PYTHON=ON
+-- xpu-superbuild: add_subdirectory xpu_vmm_staging_allocator -> /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator
+-- xpu-superbuild: add_subdirectory xpu_te_vae_stage_runtime -> /tmp/xuan-xpu-p42/snap/xpu-te-vae-stage-runtime
+-- xpu-superbuild: add_subdirectory xpu_video_vae_encode -> /tmp/xuan-xpu-p42/snap/xpu-video-vae-encode
+-- Setting SYCL Compiler to default /opt/intel/oneapi/compiler/2026.2/bin/icpx;.
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- video-vae-encode: SYCL found (/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so)
+-- xpu-superbuild: add_subdirectory xpu_av_vd -> /tmp/xuan-xpu-p42/snap/xpu-av-vd
+-- xpu-superbuild: add_subdirectory xpu_qwen3vl_encoder -> /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder
+-- xpu-superbuild: add_subdirectory xpu_addguide_multiref -> /tmp/xuan-xpu-p42/snap/xpu-addguide-multiref
+-- xpu-superbuild: add_subdirectory xpu_bf16_attn -> /tmp/xuan-xpu-p42/snap/xpu-bf16-attn
+-- xpu-superbuild: add_subdirectory xpu_longctx -> /tmp/xuan-xpu-p42/snap/xpu-longctx
+-- xpu-superbuild: add_subdirectory xpu_fusion -> /tmp/xuan-xpu-p42/snap/xpu-fusion
+-- xpu-superbuild: add_subdirectory xpu_pipeline -> /tmp/xuan-xpu-p42/snap/xpu-pipeline
+-- xpu_pipeline: VMM include dir = /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator/include
+-- xpu-superbuild: add_subdirectory xpu_missing_modules -> /tmp/xuan-xpu-p42/snap/xpu-missing-modules
+-- xpu-superbuild: add_subdirectory xpu_lora_upscale -> /tmp/xuan-xpu-p42/snap/xpu-lora-upscale
+-- xpu-superbuild: add_subdirectory xpu_conditioning -> /tmp/xuan-xpu-p42/snap/xpu-conditioning
+-- xpu-superbuild: add_subdirectory xpu_preprocess -> /tmp/xuan-xpu-p42/snap/xpu-preprocess
+-- xpu-superbuild: add_subdirectory xpu_elementwise -> /tmp/xuan-xpu-p42/snap/xpu-elementwise
+-- xpu-superbuild: add_subdirectory xpu_pipeline_integration -> /tmp/xuan-xpu-p42/snap/xpu-pipeline-integration
+-- xpu-superbuild: add_subdirectory xpu_cli_runner -> /tmp/xuan-xpu-p42/snap/xpu-cli-runner
+-- xpu-superbuild: add_subdirectory xpu_audio_vae_encode -> /tmp/xuan-xpu-p42/snap/xpu-audio-vae-encode
+-- xpu-superbuild: add_subdirectory xpu_cross_attn_grounding -> /tmp/xuan-xpu-p42/snap/xpu-cross-attn-grounding
+-- xpu-superbuild: add_subdirectory xpu_xmx_kernels -> /tmp/xuan-xpu-p42/snap/xpu-xmx-kernels
+-- xpu-superbuild: add_subdirectory xpu_lora_upscale_sycl_kernels -> /tmp/xuan-xpu-p42/snap/xpu-lora-upscale-sycl-kernels
+-- xpu-superbuild: add_subdirectory xpu_conditioning_elementwise_sycl_kernels -> /tmp/xuan-xpu-p42/snap/xpu-conditioning-elementwise-sycl-kernels
+-- xpu-superbuild: add_subdirectory xpu_addguide_reinject_sycl_kernels -> /tmp/xuan-xpu-p42/snap/xpu-addguide-reinject-sycl-kernels
+-- xpu-superbuild: add_subdirectory xpu_controlnet -> /tmp/xuan-xpu-p42/snap/xpu-controlnet
+-- xpu-superbuild: inline build for xpu_validation_harness (/tmp/xuan-xpu-p42/snap/xpu-validation-harness)
+-- xpu-superbuild: inline build for xpu_comfyui_gold_probe (/tmp/xuan-xpu-p42/snap/xpu-comfyui-gold-probe)
+-- xpu-superbuild: add_subdirectory xpu_sparse_attn -> /tmp/xuan-xpu-p42/snap/xpu-sparse-attn
+-- xpu-superbuild: add_subdirectory xpu_vae_perf_opt -> /tmp/xuan-xpu-p42/snap/xpu-vae-perf-opt
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/xuan-xpu-p42/snap/xpu-superbuild/build_host

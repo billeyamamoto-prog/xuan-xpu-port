@@ -1,0 +1,16 @@
+c062ea22880d2b5f66976764067a1a2b  xpu-cli-runner/tests/test_cli_runner.cpp
+f53587276958e5c53e773c5ebfb5672e  xpu-cli-runner/src/cli_runner.cpp
+82df988e037400508080de67f5c6d1a4  xpu-cli-runner/CMakeLists.txt
+573c4984c7e0ae158931bfc29b44c5d9  xpu-cli-runner/include/cli_runner.hpp
+e148ca78e4a2195879fb45f681d28c73  xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp
+1e932693fb7ba119c616b38886bb4cd3  xpu-pipeline-integration/src/pipeline_integration_main.cpp
+6a915ccc256c3f03c469a0de4f1331e5  xpu-pipeline-integration/tests/p48_cond_ref_data.hpp
+750e1648bffbf961a7096e74db023974  xpu-pipeline-integration/CMakeLists.txt
+094463e49623407d7eccfe7b42963fc4  xpu-pipeline-integration/include/pipeline_integration.hpp
+10d47c2952ece875b4f4059e9f5cb02a  xpu-pipeline/src/dit_adapter.cpp
+bd9f917e42d8b7c6b867a0ef5c850218  xpu-pipeline/src/xpu_pipeline.cpp
+daa23ccd69a50f6bacce3a50737c79b4  xpu-pipeline/CMakeLists.txt
+630a7a7ba490f46c100cc9a639baec4c  xpu-pipeline/include/module_interfaces.hpp
+2586ae01d763de9467ac916aa44ccda0  xpu-pipeline/include/xpu_pipeline.hpp
+f7e7903e59043ffa088decf013ac64b8  xpu-vmm-staging-allocator/CMakeLists.txt
+245e3002d6ae526e4ce6b3b8a7b7503e  xpu-superbuild/build_sycl48/xpu_cli_runner/xpu_cli_runner

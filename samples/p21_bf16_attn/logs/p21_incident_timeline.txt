@@ -1,0 +1,7 @@
+[94019.319461] smoke_attn[4166470]: segfault at 3b8e0000 ip 0000000000407a00 sp 00007fff9afe95f0 error 4 in smoke_attn[7a00,403000+14000] likely on CPU 3 (core 4, socket 0)
+[94077.031951] dbg_ref[4169336]: segfault at 10ece000 ip 0000000000403200 sp 00007ffd68373130 error 4 in dbg_ref[3200,402000+11000] likely on CPU 18 (core 30, socket 0)
+---
+[94019.319461] smoke_attn[4166470]: segfault at 3b8e0000 ip 0000000000407a00 sp 00007fff9afe95f0 error 4 in smoke_attn[7a00,403000+14000] likely on CPU 3 (core 4, socket 0)
+[94019.319473] Code: 7c 24 20 8b 94 24 00 03 00 00 83 fa 08 0f 82 1a ff ff ff 0f 28 c8 0f c6 c8 00 31 c0 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 <f3> 41 0f 6f 14 47 0f 57 db 66 0f 69 da 66 0f ef e4 66 0f 61 e2 0f
+[94077.031951] dbg_ref[4169336]: segfault at 10ece000 ip 0000000000403200 sp 00007ffd68373130 error 4 in dbg_ref[3200,402000+11000] likely on CPU 18 (core 30, socket 0)
+[94077.031978] Code: 7c 24 20 8b 94 24 00 03 00 00 83 fa 08 0f 82 1a ff ff ff 0f 28 c8 0f c6 c8 00 31 c0 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 <f3> 41 0f 6f 14 47 0f 57 db 66 0f 69 da 66 0f ef e4 66 0f 61 e2 0f

@@ -1,0 +1,378 @@
+-- xpu-superbuild: VMM include dir = /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator/include
+-- xpu-superbuild: phase 19 cmake_shim active: /tmp/xuan-xpu-p42/snap/xpu-superbuild/cmake_shim
+-- xpu-superbuild: bot root = /tmp/xuan-xpu-p42/snap/xpu-superbuild/..
+-- xpu-superbuild: host compiler = /usr/bin/g++
+-- xpu-superbuild: SYCL compiler = /opt/intel/oneapi/compiler/2026.2/bin/icpx
+-- xpu-superbuild: BUILD_SYCL=OFF BUILD_HOST=ON BUILD_PYTHON=ON
+-- xpu-superbuild: add_subdirectory xpu_vmm_staging_allocator -> /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator
+-- xpu-superbuild: add_subdirectory xpu_te_vae_stage_runtime -> /tmp/xuan-xpu-p42/snap/xpu-te-vae-stage-runtime
+-- xpu-superbuild: add_subdirectory xpu_video_vae_encode -> /tmp/xuan-xpu-p42/snap/xpu-video-vae-encode
+-- Setting SYCL Compiler to default /opt/intel/oneapi/compiler/2026.2/bin/icpx;.
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- video-vae-encode: SYCL found (/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so)
+-- xpu-superbuild: add_subdirectory xpu_av_vd -> /tmp/xuan-xpu-p42/snap/xpu-av-vd
+-- xpu-superbuild: add_subdirectory xpu_qwen3vl_encoder -> /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder
+-- xpu-superbuild: add_subdirectory xpu_addguide_multiref -> /tmp/xuan-xpu-p42/snap/xpu-addguide-multiref
+-- xpu-superbuild: add_subdirectory xpu_bf16_attn -> /tmp/xuan-xpu-p42/snap/xpu-bf16-attn
+-- xpu-superbuild: add_subdirectory xpu_longctx -> /tmp/xuan-xpu-p42/snap/xpu-longctx
+-- xpu-superbuild: add_subdirectory xpu_fusion -> /tmp/xuan-xpu-p42/snap/xpu-fusion
+-- xpu-superbuild: add_subdirectory xpu_pipeline -> /tmp/xuan-xpu-p42/snap/xpu-pipeline
+-- xpu_pipeline: VMM include dir = /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator/include
+-- xpu_pipeline: linking real module xpu-qwen3vl-encoder
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:37 (add_library):
+  add_library cannot create target "xpu_qwen3vl_encoder_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:69 (add_executable):
+  add_executable cannot create target "test_kernels_oracle" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:73 (add_executable):
+  add_executable cannot create target "test_xmx_tiling" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:75 (add_executable):
+  add_executable cannot create target "test_xmx_emulation" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:79 (add_executable):
+  add_executable cannot create target "test_end_to_end" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:92 (add_executable):
+  add_executable cannot create target "xpu_qwen3vl_encoder_host_gemm_test"
+  because another target with the same name already exists.  The existing
+  target is an executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder/CMakeLists.txt:98 (add_executable):
+  add_executable cannot create target "xpu_qwen3vl_encoder_host_mmap_test"
+  because another target with the same name already exists.  The existing
+  target is an executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-qwen3vl-encoder".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu_pipeline: linking real module xpu-video-vae-encode
+-- Setting SYCL Compiler to default /opt/intel/oneapi/compiler/2026.2/bin/icpx;.
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- video-vae-encode: SYCL found (/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so)
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-video-vae-encode/CMakeLists.txt:64 (add_library):
+  add_library cannot create target "xpu_video_vae_encode" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-video-vae-encode".  See documentation for
+  policy CMP0002 for more details.
+
+
+-- xpu_pipeline: linking real module xpu-av-vd
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-av-vd/CMakeLists.txt:21 (add_library):
+  add_library cannot create target "xpu_av_vd" because another target with
+  the same name already exists.  The existing target is a static library
+  created in source directory "/tmp/xuan-xpu-p42/snap/xpu-av-vd".  See
+  documentation for policy CMP0002 for more details.
+
+
+-- xpu_pipeline: linking real module xpu-elementwise
+-- xpu_pipeline: linking real module xpu-conditioning
+-- xpu_pipeline: linking real module xpu-preprocess
+-- xpu_pipeline: linking real module xpu-missing-modules
+-- xpu_pipeline: linking real module xpu-lora-upscale
+-- xpu_pipeline: linking real module xpu-xmx-kernels
+-- xpu_pipeline: linking real module xpu-lora-upscale-sycl-kernels
+-- xpu_pipeline: linking real module xpu-conditioning-elementwise-sycl-kernels
+-- xpu_pipeline: linking real module xpu-addguide-reinject-sycl-kernels
+-- xpu_pipeline: linking real module xpu-sparse-attn
+-- xpu_pipeline: linking real module xpu-bf16-attn
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-bf16-attn/CMakeLists.txt:32 (add_library):
+  add_library cannot create target "xpu_bf16_attn_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory "/tmp/xuan-xpu-p42/snap/xpu-bf16-attn".
+  See documentation for policy CMP0002 for more details.
+
+
+-- xpu_pipeline: linking real module xpu-addguide-multiref
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-addguide-multiref/CMakeLists.txt:12 (add_library):
+  add_library cannot create target "xpu_addguide_multiref_host" because
+  another target with the same name already exists.  The existing target is a
+  static library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-addguide-multiref".  See documentation for
+  policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-addguide-multiref/CMakeLists.txt:30 (add_custom_target):
+  add_custom_target cannot create target "xpu_addguide_multiref_python"
+  because another target with the same name already exists.  The existing
+  target is a custom target created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-addguide-multiref".  See documentation for
+  policy CMP0002 for more details.
+
+
+-- xpu_pipeline: linking real module xpu-vmm-staging-allocator
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator/CMakeLists.txt:10 (add_library):
+  add_library cannot create target "xpu_vmm_staging_allocator_host" because
+  another target with the same name already exists.  The existing target is a
+  static library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator".  See documentation for
+  policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator/CMakeLists.txt:16 (add_executable):
+  add_executable cannot create target "test_vmm_staging_allocator" because
+  another target with the same name already exists.  The existing target is
+  an executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-vmm-staging-allocator".  See documentation for
+  policy CMP0002 for more details.
+
+
+-- xpu_pipeline: linking real module xpu-te-vae-stage-runtime
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-te-vae-stage-runtime/CMakeLists.txt:10 (add_library):
+  add_library cannot create target "xpu_te_vae_stage_runtime_host" because
+  another target with the same name already exists.  The existing target is a
+  static library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-te-vae-stage-runtime".  See documentation for
+  policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-te-vae-stage-runtime/CMakeLists.txt:16 (add_executable):
+  add_executable cannot create target "test_stage_runtime" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-te-vae-stage-runtime".  See documentation for
+  policy CMP0002 for more details.
+
+
+-- xpu_pipeline: XPU_PIPELINE_USE_REAL_MODULES=ON — wire real module wrappers into host_modules.cpp / module_stubs.cpp adapters
+-- xpu-superbuild: add_subdirectory xpu_missing_modules -> /tmp/xuan-xpu-p42/snap/xpu-missing-modules
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-missing-modules/CMakeLists.txt:14 (add_library):
+  add_library cannot create target "xpu_missing_modules_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-missing-modules".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-missing-modules/CMakeLists.txt:21 (add_executable):
+  add_executable cannot create target "tokenize" because another target with
+  the same name already exists.  The existing target is an executable created
+  in source directory "/tmp/xuan-xpu-p42/snap/xpu-missing-modules".  See
+  documentation for policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-missing-modules/CMakeLists.txt:22 (add_executable):
+  add_executable cannot create target "sample_schedule" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-missing-modules".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-missing-modules/CMakeLists.txt:23 (add_executable):
+  add_executable cannot create target "muxer" because another target with the
+  same name already exists.  The existing target is an executable created in
+  source directory "/tmp/xuan-xpu-p42/snap/xpu-missing-modules".  See
+  documentation for policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-missing-modules/CMakeLists.txt:24 (add_executable):
+  add_executable cannot create target "convert_weights" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-missing-modules".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_lora_upscale -> /tmp/xuan-xpu-p42/snap/xpu-lora-upscale
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-lora-upscale/CMakeLists.txt:11 (add_library):
+  add_library cannot create target "xpu_lora_upscale" because another target
+  with the same name already exists.  The existing target is a static library
+  created in source directory "/tmp/xuan-xpu-p42/snap/xpu-lora-upscale".  See
+  documentation for policy CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_conditioning -> /tmp/xuan-xpu-p42/snap/xpu-conditioning
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-conditioning/CMakeLists.txt:14 (add_library):
+  add_library cannot create target "xpu_conditioning_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-conditioning".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-conditioning/CMakeLists.txt:23 (add_executable):
+  add_executable cannot create target "xpu_conditioning_test" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-conditioning".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_preprocess -> /tmp/xuan-xpu-p42/snap/xpu-preprocess
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-preprocess/CMakeLists.txt:10 (add_library):
+  add_library cannot create target "xpu_preprocess_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-preprocess".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-preprocess/CMakeLists.txt:16 (add_executable):
+  add_executable cannot create target "xpu_preprocess_test" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-preprocess".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_elementwise -> /tmp/xuan-xpu-p42/snap/xpu-elementwise
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-elementwise/CMakeLists.txt:10 (add_library):
+  add_library cannot create target "xpu_elementwise_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-elementwise".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-elementwise/CMakeLists.txt:17 (add_executable):
+  add_executable cannot create target "xpu_elementwise_test" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-elementwise".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_pipeline_integration -> /tmp/xuan-xpu-p42/snap/xpu-pipeline-integration
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-pipeline-integration/CMakeLists.txt:46 (target_compile_definitions):
+  Cannot specify compile definitions for target
+  "xpu_pipeline_integration_host" which is not built by this project.
+
+
+-- xpu_pipeline_integration: P3 real-module adapters enabled (XPU_PIPELINE_USE_REAL_MODULES=ON)
+-- xpu-superbuild: add_subdirectory xpu_cli_runner -> /tmp/xuan-xpu-p42/snap/xpu-cli-runner
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-cli-runner/CMakeLists.txt:44 (target_compile_definitions):
+  Cannot specify compile definitions for target "xpu_cli_runner" which is not
+  built by this project.
+
+
+-- xpu_cli_runner: P3 real-module adapters enabled (XPU_CLI_USE_REAL_MODULES=ON)
+-- xpu-superbuild: add_subdirectory xpu_audio_vae_encode -> /tmp/xuan-xpu-p42/snap/xpu-audio-vae-encode
+-- xpu-superbuild: add_subdirectory xpu_cross_attn_grounding -> /tmp/xuan-xpu-p42/snap/xpu-cross-attn-grounding
+-- xpu-superbuild: add_subdirectory xpu_xmx_kernels -> /tmp/xuan-xpu-p42/snap/xpu-xmx-kernels
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-xmx-kernels/CMakeLists.txt:13 (add_library):
+  add_library cannot create target "xpu_xmx_kernels_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-xmx-kernels".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-xmx-kernels/CMakeLists.txt:25 (add_executable):
+  add_executable cannot create target "xpu_xmx_kernels_test" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-xmx-kernels".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_lora_upscale_sycl_kernels -> /tmp/xuan-xpu-p42/snap/xpu-lora-upscale-sycl-kernels
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-lora-upscale-sycl-kernels/CMakeLists.txt:13 (add_library):
+  add_library cannot create target "xpu_lora_upscale_sycl_kernels_host"
+  because another target with the same name already exists.  The existing
+  target is a static library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-lora-upscale-sycl-kernels".  See documentation
+  for policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-lora-upscale-sycl-kernels/CMakeLists.txt:25 (add_executable):
+  add_executable cannot create target "xpu_lora_upscale_sycl_kernels_test"
+  because another target with the same name already exists.  The existing
+  target is an executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-lora-upscale-sycl-kernels".  See documentation
+  for policy CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_conditioning_elementwise_sycl_kernels -> /tmp/xuan-xpu-p42/snap/xpu-conditioning-elementwise-sycl-kernels
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-conditioning-elementwise-sycl-kernels/CMakeLists.txt:13 (add_library):
+  add_library cannot create target
+  "xpu_conditioning_elementwise_sycl_kernels_host" because another target
+  with the same name already exists.  The existing target is a static library
+  created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-conditioning-elementwise-sycl-kernels".  See
+  documentation for policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-conditioning-elementwise-sycl-kernels/CMakeLists.txt:25 (add_executable):
+  add_executable cannot create target
+  "xpu_conditioning_elementwise_sycl_kernels_test" because another target
+  with the same name already exists.  The existing target is an executable
+  created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-conditioning-elementwise-sycl-kernels".  See
+  documentation for policy CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_addguide_reinject_sycl_kernels -> /tmp/xuan-xpu-p42/snap/xpu-addguide-reinject-sycl-kernels
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-addguide-reinject-sycl-kernels/CMakeLists.txt:13 (add_library):
+  add_library cannot create target "xpu_addguide_reinject_sycl_kernels_host"
+  because another target with the same name already exists.  The existing
+  target is a static library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-addguide-reinject-sycl-kernels".  See
+  documentation for policy CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-addguide-reinject-sycl-kernels/CMakeLists.txt:23 (add_executable):
+  add_executable cannot create target
+  "xpu_addguide_reinject_sycl_kernels_test" because another target with the
+  same name already exists.  The existing target is an executable created in
+  source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-addguide-reinject-sycl-kernels".  See
+  documentation for policy CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_controlnet -> /tmp/xuan-xpu-p42/snap/xpu-controlnet
+-- xpu-superbuild: inline build for xpu_validation_harness (/tmp/xuan-xpu-p42/snap/xpu-validation-harness)
+-- xpu-superbuild: inline build for xpu_comfyui_gold_probe (/tmp/xuan-xpu-p42/snap/xpu-comfyui-gold-probe)
+-- xpu-superbuild: add_subdirectory xpu_sparse_attn -> /tmp/xuan-xpu-p42/snap/xpu-sparse-attn
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-sparse-attn/CMakeLists.txt:12 (add_library):
+  add_library cannot create target "xpu_sparse_attn_host" because another
+  target with the same name already exists.  The existing target is a static
+  library created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-sparse-attn".  See documentation for policy
+  CMP0002 for more details.
+
+
+CMake Error at /tmp/xuan-xpu-p42/snap/xpu-sparse-attn/CMakeLists.txt:18 (add_executable):
+  add_executable cannot create target "xpu_sparse_attn_test" because another
+  target with the same name already exists.  The existing target is an
+  executable created in source directory
+  "/tmp/xuan-xpu-p42/snap/xpu-sparse-attn".  See documentation for policy
+  CMP0002 for more details.
+
+
+-- xpu-superbuild: add_subdirectory xpu_vae_perf_opt -> /tmp/xuan-xpu-p42/snap/xpu-vae-perf-opt
+-- Configuring incomplete, errors occurred!

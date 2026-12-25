@@ -1,0 +1,93 @@
+diff -ruN p17/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp p18/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp
+--- a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 06:46:39.804743306 +0000
++++ b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 08:42:31.665311692 +0000
+@@ -85,7 +85,7 @@
+     std::vector<QuantWeightView> gate_proj, up_proj, down_proj;
+ 
+     // Activations / workspace (device)
+-    __hip_bfloat16* hidden_f32 = nullptr;   // [max_seq, hidden]  (fp32 residual stream, bf16 storage)
++    float* hidden_f32 = nullptr;            // [max_seq, hidden]  (fp32 residual stream; kernels take float*)
+     __hip_bfloat16* norm_buf = nullptr;     // [max_seq, hidden]
+     int8_t* quant_a = nullptr;              // [pad(S), max(hidden,q_dim,inter)]
+     float* quant_scale = nullptr;           // [pad(S)]
+diff -ruN p17/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp p18/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp
+--- a/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 06:46:39.804743306 +0000
++++ b/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 08:42:31.632311468 +0000
+@@ -566,7 +566,12 @@
+             }
+ #endif
+             if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.attn_out, rb_.quant_scale,
++                // phase 18: the int8 ConvRot GEMM needs an int8 activation; the
++                // attention output is bf16, so rotate+quantize it first (same
++                // treatment as the XMX convrot path applies on the fly).
++                kernels::launch_convrot_quant_i8_bf16(q, rb_.attn_out, rb_.quant_a,
++                                                      rb_.quant_scale, S, c.q_dim, gs, a_tiled);
++                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                              rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
+                                              rb_.proj_out, S, c.hidden_size, c.q_dim, a_tiled);
+             }
+diff -ruN p17/xpu-qwen3vl-encoder/src/sycl_kernels.cpp p18/xpu-qwen3vl-encoder/src/sycl_kernels.cpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 05:46:49.815887679 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 08:42:31.640311522 +0000
+@@ -311,6 +311,40 @@
+ }
+ 
+ // ===========================================================================
++// convrot_quant_i8_bf16 : bf16 activation [S, K] -> ConvRot -> rowwise int8
++// quant -> quant_a/scale.  Phase 18: used by the o_proj fallback (the int8
++// ConvRot GEMM takes int8 activations; attention output is bf16).
++// ===========================================================================
++void launch_convrot_quant_i8_bf16(queue& q,
++    const __hip_bfloat16* x_bf16, int8_t* out_q_i8, float* out_scale_f32,
++    int32_t S, int32_t K, int32_t group_size, bool /*tiled_a*/) {
++    for_each_1d(q, S, [=](int64_t g, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(g);
++        const __hip_bfloat16* x = x_bf16 + static_cast<size_t>(s) * K;
++        float buf[16384];
++        if (K > 16384) return;  // prototype stack cap (matches the other kernels)
++        float max_abs = 0.0f;
++        for (int32_t d = 0; d < K; ++d) buf[d] = static_cast<float>(x[d]);
++        hadamard_convrot_inplace(buf, K, group_size);
++        for (int32_t d = 0; d < K; ++d) {
++            const float av = std::fabs(buf[d]);
++            if (av > max_abs) max_abs = av;
++        }
++        float row_scale = max_abs / 127.0f;
++        if (row_scale < 1e-30f) row_scale = 1e-30f;
++        out_scale_f32[s] = row_scale;
++        const float inv_scale = 1.0f / row_scale;
++        int8_t* qrow = out_q_i8 + static_cast<size_t>(s) * K;
++        for (int32_t d = 0; d < K; ++d) {
++            int v = static_cast<int>(std::rintf(buf[d] * inv_scale));
++            if (v < -127) v = -127;
++            if (v > 127) v = 127;
++            qrow[d] = static_cast<int8_t>(v);
++        }
++    });
++}
++
++// ===========================================================================
+ // dtype casts
+ // ===========================================================================
+ void launch_f32_to_bf16(queue& q, const float* src, __hip_bfloat16* dst, int64_t n) {
+diff -ruN p17/xpu-qwen3vl-encoder/src/sycl_kernels.hpp p18/xpu-qwen3vl-encoder/src/sycl_kernels.hpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.hpp	2026-12-22 19:36:59.000000000 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.hpp	2026-12-23 08:42:31.621311394 +0000
+@@ -126,6 +126,16 @@
+     float* hidden_f32, const __hip_bfloat16* delta, int32_t S, int32_t K);
+ 
+ // ---------------------------------------------------------------------------
++// o_proj activation helper (phase 18): attention output is bf16 but the int8
++// ConvRot GEMM takes int8 activations.  Rotate (Hadamard ConvRot) + rowwise
++// quantize the bf16 activation [S, K] -> int8 [S, K] + per-row f32 scale,
++// matching the activation quantization the non-XMX fallback path expects.
++// ---------------------------------------------------------------------------
++void launch_convrot_quant_i8_bf16(queue& q,
++    const __hip_bfloat16* x_bf16, int8_t* out_q_i8, float* out_scale_f32,
++    int32_t S, int32_t K, int32_t group_size, bool tiled_a);
++
++// ---------------------------------------------------------------------------
+ // dtype casts
+ // ---------------------------------------------------------------------------
+ void launch_f32_to_bf16(queue& q, const float* src, __hip_bfloat16* dst, int64_t n);

@@ -1,0 +1,45 @@
+--- a/xpu-addguide-reinject-sycl-kernels/src/kernels/xpu_common.cpp
++++ b/xpu-addguide-reinject-sycl-kernels/src/kernels/xpu_common.cpp
+@@ -55,15 +55,35 @@
+                              const float* token_grid_mask,
+                              int32_t T, int32_t H, int32_t W, int32_t C,
+                              float sve, int32_t n) {
++    // phase 19: latent rows are stored [C, T, vp] (ncthw) and the grid mask is
++    // [T, H_pad/2, W_pad/2] (padded grid, stride = (H_pad/2)*(W_pad/2), >= vp).
++    // The old loop read mask[i] with i < vp for token 0 only and ignored T:
++    // tokens t=1..T-1 were written with the wrong anchor and rows past the
++    // first vp elements kept the un-modified model output.  `n` is the per-token
++    // element count (vp) the caller passes; the mask row for token t starts at
++    // t * grid_row_stride (grid_row_stride = n when the caller passed a
++    // compact [T, vp] mask, i.e. n >= vp is accepted as the mask row stride).
+     const size_t vp = static_cast<size_t>(H) * W;
++    if (T <= 0 || vp == 0 || C <= 0) return;
++    // Mask row stride: the caller passes n = vp for a compact [T, vp] mask.
++    // (A padded device grid mask is [T, H_pad/2, W_pad/2]; the old loop used
++    // mask[i] with i < vp for every token and ignored T.)  Use n as the row
++    // stride so both compact (n == vp) and padded-mask callers agree.
++    (void)n;
++    const size_t grid_row_stride = vp;
++    const size_t token_elems = vp;
+     for (int32_t c = 0; c < C; ++c) {
+-        for (size_t i = 0; i < vp; ++i) {
+-            float m = token_grid_mask[i];
+-            if (m < 1.0f) {
+-                size_t k = static_cast<size_t>(c) * vp + i;
+-                float anchor = (1.0f - sve) * video_clean_latent[k] +
+-                               sve * video_noise[k];
+-                io_video_x[k] = m * io_video_x[k] + (1.0f - m) * anchor;
++        for (int32_t t = 0; t < T; ++t) {
++            const float* mrow = token_grid_mask + static_cast<size_t>(t) * grid_row_stride;
++            const size_t base = (static_cast<size_t>(c) * T + t) * token_elems;
++            for (size_t i = 0; i < token_elems; ++i) {
++                const float m = mrow[i];
++                if (m < 1.0f) {
++                    const size_t k = base + i;
++                    const float anchor = (1.0f - sve) * video_clean_latent[k] +
++                                         sve * video_noise[k];
++                    io_video_x[k] = m * io_video_x[k] + (1.0f - m) * anchor;
++                }
+             }
+         }
+     }

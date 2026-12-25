@@ -1,0 +1,60 @@
+[109826.899239] xe 0000:03:00.0: [drm] Xe device coredump has been created
+[109826.899241] xe 0000:03:00.0: [drm] Check your /sys/class/drm/card1/device/devcoredump/data
+[109832.887625] xe 0000:03:00.0: [drm] exec queue reset detected
+[109833.388686] xe 0000:03:00.0: [drm] exec queue reset detected
+[109833.889611] xe 0000:03:00.0: [drm] exec queue reset detected
+[109835.891104] xe 0000:03:00.0: [drm] exec queue reset detected
+[110178.867306] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=ccs, logical_mask: 0x1, guc_id=6, state=0x289
+[113540.848546] xe 0000:03:00.0: [drm] Xe device coredump has been deleted.
+[117589.397798] op_check[1002481]: segfault at ffffeaab54c70004 ip 00000000004085dc sp 00007ffd9e2cb5a0 error 5 in op_check[85dc,406000+68000] likely on CPU 8 (core 16, socket 0)
+[117589.397806] Code: 8d 2c 7f 49 29 c4 4c 89 d8 48 f7 e6 49 c1 e7 04 48 c1 ea 02 48 83 e2 fe 48 8d 04 92 49 29 c7 4c 01 eb 48 8b 94 24 e8 00 00 00 <f3> 0f 10 54 9a 04 48 8b 9c 24 e0 00 00 00 48 8d 04 49 48 8d 04 c2
+[117590.509477] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 440143
+                	Faulted Address: 0x0000c001ffb90000
+                	FaultType: 0
+                	AccessType: 0
+                	FaultLevel: 4
+                	EngineClass: 5 ccs
+                	EngineInstance: 0
+[117590.509484] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[117590.511270] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=ccs, logical_mask: 0x1, guc_id=6, state=0x289
+[117590.511381] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 440143
+                	Faulted Address: 0x0000c001ff8e0000
+                	FaultType: 0
+                	AccessType: 0
+                	FaultLevel: 4
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[117590.511384] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -EINVAL
+[117590.511834] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10, state=0x289
+[119063.189012] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 445718
+                	Faulted Address: 0x0000c001ffc70000
+                	FaultType: 0
+                	AccessType: 0
+                	FaultLevel: 4
+                	EngineClass: 5 ccs
+                	EngineInstance: 0
+[119063.189017] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[119063.189189] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=ccs, logical_mask: 0x1, guc_id=2, state=0x289
+[119063.189214] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 445718
+                	Faulted Address: 0x0000c001ffd40000
+                	FaultType: 0
+                	AccessType: 0
+                	FaultLevel: 4
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[119063.189215] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -EINVAL
+[119063.189367] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=bcs, logical_mask: 0x1, guc_id=3
+[119063.189383] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 445718
+                	Faulted Address: 0x0000c001ffd40000
+                	FaultType: 0
+                	AccessType: 0
+                	FaultLevel: 4
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[119063.189384] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -EINVAL
+[119063.189585] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=3, state=0x2c9

@@ -1,0 +1,140 @@
+--- preflight ---
+== 2026-12-24T08:40:09Z ==
+-- uptime:
+ 16:40:09 up 1 day, 23:59,  2 users,  load average: 0.39, 0.62, 0.45
+-- engine resets:
+1
+-- Oops:
+0
+-- zombies:
+0
+-- mem:
+               total        used        free      shared  buff/cache   available
+Mem:           31852        2032       11450          13       18842       29820
+-- owner containers:
+open-webui Up 2 days (healthy)
+artex-artex-gateway-1 Up 2 days
+artex-artex-1 Up 2 days
+artex-postgres-1 Up 2 days (healthy)
+artex-docker-socket-proxy-1 Up 2 days (healthy)
+juice-shop Up 2 days
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+--- smoke rc=0 elapsed=107.944731542 s ---
+[smoke47] queue in_order=1
+[p47 trace 172810131.0 ms] prepare: stage plan computed
+[smoke47] prepare ok in 877.1 ms
+[smoke47] measured plan: TE 24.62 GiB, DiT 19.83 GiB, video VAE (max enc/dec) 9.05 GiB, audio VAE 0.56 GiB
+[smoke47] stage plan: max_stage 25217.9 MiB, required(+headroom) 25476.6 MiB, fits=1, stages=3
+[p47 trace 172844931.0 ms] stage A: TE stage loaded/staged; encoding
+[p47 trace 172849393.0 ms] stage A: TE stage finished (buffer freed)
+[p47 trace 172863702.0 ms] stage B1: DiT staged (weights open)
+[p47 trace 172867870.0 ms] stage B1: DiT forward step done
+[p47 trace 172867884.0 ms] stage B1: DiT stage finished (weights freed)
+[p47 trace 172867894.0 ms] stage D: entered
+[p47 trace 172885728.0 ms] stage D: video decoder staged
+[p47 trace 172905479.0 ms] stage D: video decoder decode returned
+[p47 trace 172905479.0 ms] stage D: video rgb copied to host
+[p47 trace 172906080.0 ms] stage D: audio VAE staged
+[p47 trace 172906101.0 ms] stage D: audio decode returned
+[p47 trace 172906101.0 ms] stage D: mux starting
+ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers
+  built with gcc 13 (Ubuntu 13.2.0-23ubuntu3)
+  configuration: --prefix=/usr --extra-version=3ubuntu5 --toolchain=hardened --libdir=/usr/lib/x86_64-linux-gnu --incdir=/usr/include/x86_64-linux-gnu --arch=amd64 --enable-gpl --disable-stripping --disable-omx --enable-gnutls --enable-libaom --enable-libass --enable-libbs2b --enable-libcaca --enable-libcdio --enable-libcodec2 --enable-libdav1d --enable-libflite --enable-libfontconfig --enable-libfreetype --enable-libfribidi --enable-libglslang --enable-libgme --enable-libgsm --enable-libharfbuzz --enable-libmp3lame --enable-libmysofa --enable-libopenjpeg --enable-libopenmpt --enable-libopus --enable-librubberband --enable-libshine --enable-libsnappy --enable-libsoxr --enable-libspeex --enable-libtheora --enable-libtwolame --enable-libvidstab --enable-libvorbis --enable-libvpx --enable-libwebp --enable-libx265 --enable-libxml2 --enable-libxvid --enable-libzimg --enable-openal --enable-opencl --enable-opengl --disable-sndio --enable-libvpl --disable-libmfx --enable-libdc1394 --enable-libdrm --enable-libiec61883 --enable-chromaprint --enable-frei0r --enable-ladspa --enable-libbluray --enable-libjack --enable-libpulse --enable-librabbitmq --enable-librist --enable-libsrt --enable-libssh --enable-libsvtav1 --enable-libx264 --enable-libzmq --enable-libzvbi --enable-lv2 --enable-sdl2 --enable-libplacebo --enable-librav1e --enable-pocketsphinx --enable-librsvg --enable-libjxl --enable-shared
+  libavutil      58. 29.100 / 58. 29.100
+  libavcodec     60. 31.102 / 60. 31.102
+  libavformat    60. 16.100 / 60. 16.100
+  libavdevice    60.  3.100 / 60.  3.100
+  libavfilter     9. 12.100 /  9. 12.100
+  libswscale      7.  5.100 /  7.  5.100
+  libswresample   4. 12.100 /  4. 12.100
+  libpostproc    57.  3.100 / 57.  3.100
+[rawvideo @ 0x5cc0b34e1380] Estimating duration from bitrate, this may be inaccurate
+Input #0, rawvideo, from '/tmp/xuan-xpu-p47/out_t2va/out.mp4.tmp.video.rawvideo':
+  Duration: 00:00:00.21, start: 0.000000, bitrate: 2359 kb/s
+  Stream #0:0: Video: rawvideo (RGB[24] / 0x18424752), rgb24, 64x64, 2359 kb/s, 24 tbr, 24 tbn
+[f32le @ 0x5cc0b34eee00] Estimating duration from bitrate, this may be inaccurate
+[aist#1:0/pcm_f32le @ 0x5cc0b34fc040] Guessed Channel Layout: stereo
+Input #1, f32le, from '/tmp/xuan-xpu-p47/out_t2va/out.mp4.tmp.audio.f32le':
+  Duration: 00:00:00.05, bitrate: 2048 kb/s
+  Stream #1:0: Audio: pcm_f32le, 32000 Hz, 2 channels, flt, 2048 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (libx264))
+  Stream #1:0 -> #0:1 (pcm_f32le (native) -> aac (native))
+Press [q] to stop, [?] for help
+[libx264 @ 0x5cc0b34fd580] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2 AVX FMA3 BMI2 AVX2
+[libx264 @ 0x5cc0b34fd580] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x5cc0b34fd580] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=3 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=7 psy=1 psy_rd=1.00:0.00 mixed_ref=1 me_range=16 chroma_me=1 trellis=1 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=-2 threads=2 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=2 keyint=250 keyint_min=24 scenecut=40 intra_refresh=0 rc_lookahead=40 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+Output #0, mp4, to '/tmp/xuan-xpu-p47/out_t2va/out.mp4':
+  Metadata:
+    encoder         : Lavf60.16.100
+  Stream #0:0: Video: h264 (avc1 / 0x31637661), yuv420p(tv, progressive), 64x64, q=2-31, 24 fps, 12288 tbn
+    Metadata:
+      encoder         : Lavc60.31.102 libx264
+    Side data:
+      cpb: bitrate max/min/avg: 0/0/0 buffer size: 0 vbv_delay: N/A
+  Stream #0:1: Audio: aac (LC) (mp4a / 0x6134706D), 32000 Hz, stereo, fltp, 128 kb/s
+    Metadata:
+      encoder         : Lavc60.31.102 aac
+frame=    0 fps=0.0 q=0.0 size=       0kB time=N/A bitrate=N/A speed=N/A    [out#0/mp4 @ 0x5cc0b34f7b40] video:3kB audio:1kB subtitle:0kB other streams:0kB global headers:0kB muxing overhead: 35.012711%
+frame=    5 fps=0.0 q=-1.0 Lsize=       6kB time=00:00:00.08 bitrate= 560.8kbits/s speed=3.27x    
+[libx264 @ 0x5cc0b34fd580] frame I:1     Avg QP:24.25  size:   785
+[libx264 @ 0x5cc0b34fd580] frame P:4     Avg QP:20.59  size:   434
+[libx264 @ 0x5cc0b34fd580] mb I  I16..4:  0.0% 75.0% 25.0%
+[libx264 @ 0x5cc0b34fd580] mb P  I16..4:  0.0% 29.7% 10.9%  P16..4: 37.5% 14.1%  7.8%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x5cc0b34fd580] 8x8 transform intra:73.8% inter:78.4%
+[libx264 @ 0x5cc0b34fd580] coded y,uvDC,uvAC intra: 98.8% 97.6% 9.5% inter: 94.1% 97.4% 5.3%
+[libx264 @ 0x5cc0b34fd580] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  9%  6% 42% 14%  5%  2%  2% 13%  6%
+[libx264 @ 0x5cc0b34fd580] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu: 16% 17% 18% 10%  6%  8%  3% 12% 10%
+[libx264 @ 0x5cc0b34fd580] i8c dc,h,v,p: 50% 36% 10%  5%
+[libx264 @ 0x5cc0b34fd580] Weighted P-Frames: Y:100.0% UV:100.0%
+[libx264 @ 0x5cc0b34fd580] ref P L0: 75.0% 17.1%  4.6%  0.7%  2.6%
+[libx264 @ 0x5cc0b34fd580] kb/s:96.73
+[aac @ 0x5cc0b35008c0] Qavg: 218.537
+[p47 trace 172906698.0 ms] stage D: mux returned
+[p47 trace 172906699.0 ms] stage D: dump done
+[smoke47] run ok in 96567.3 ms: stage_ms A=39262 B1=4168 C=0 B2=0 D=38815
+[smoke47] outputs: video=1 numel=61440 shape=[1,3,5,64,64] finite=1 maxabs=7.7897e-01 rms=3.1191e-01
+[smoke47] outputs: audio=1 channels=2 samples=1600 numel=3200 finite=1 maxabs=6.5600e-01 rms=1.9012e-01
+[smoke47] outputs nonzero: video=1 audio=1
+[smoke47] transitions:
+stage_a_encode 0->1 ok=1 loaded stage_a_encode
+stage_a_encode 1->2 ok=1 entered
+stage_a_encode 2->3 ok=1 finished (modules released; persistent buffers kept)
+stage_b1_sample 0->1 ok=1 loaded stage_b1_sample
+stage_b1_sample 1->2 ok=1 entered
+stage_b1_sample 2->3 ok=1 finished (modules released; persistent buffers kept)
+stage_d_decode 0->1 ok=1 loaded stage_d_decode
+stage_d_decode 1->2 ok=1 entered
+stage_d_decode 2->3 ok=1 finished (modules released; persistent buffers kept)
+[smoke47] last_outputs: latent_t=2 latent_h=4 latent_w=4
+[smoke47] PASS (rc 0)
+--- vram peak: 25707 MiB ---
+--- postflight ---
+== 2026-12-24T08:41:58Z ==
+-- uptime:
+ 16:41:58 up 2 days, 1 min,  2 users,  load average: 1.13, 0.84, 0.55
+-- engine resets:
+1
+-- Oops:
+0
+-- zombies:
+0
+-- mem:
+               total        used        free      shared  buff/cache   available
+Mem:           31852        2093       12825          14       17406       29758
+-- owner containers:
+open-webui Up 2 days (healthy)
+artex-artex-gateway-1 Up 2 days
+artex-artex-1 Up 2 days
+artex-postgres-1 Up 2 days (healthy)
+artex-docker-socket-proxy-1 Up 2 days (healthy)
+juice-shop Up 2 days
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+== gate: resets 1 -> 1, Oops 0 -> 0, zombies 0 -> 0, rc=0 ==
+GATE: PASS

@@ -1,0 +1,46 @@
+--- /tmp/xuan-xpu-p48/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 18:31:50.342083531 +0800
++++ /tmp/xuan-xpu-p49/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 20:05:35.711178170 +0800
+@@ -180,6 +180,7 @@
+     StageDOutputs outputs;
+     std::string dump_video_path, dump_audio_path, dump_summary_path;
+     std::string dump_text_embed_path;   // phase 48
++    std::string dump_latent_path;       // phase 49: final latents (video then audio)
+ };
+ 
+ // ===========================================================================
+@@ -1378,6 +1379,25 @@
+         host_pcm_alloc.free(pcm_device);      // host-visible USM freed after mux
+     }
+     audio_latent.pcm = nullptr;
++    // phase 49 (item 141): final-latent dump (the sampler's x stream: video
++    // then audio, the tensors the decoders just consumed) for owner-gold
++    // parity diagnosis.  Host copy via q_->memcpy + wait; fail-closed.
++    if (!im.dump_latent_path.empty()) {
++        std::vector<float> lat(video_numel + audio_numel, 0.0f);
++        if (q_) {
++            q_->memcpy(lat.data(), video_x_device, video_numel * sizeof(float));
++            q_->memcpy(lat.data() + video_numel, audio_x_device, audio_numel * sizeof(float));
++            q_->wait();
++        } else {
++            std::memcpy(lat.data(), video_x_device, video_numel * sizeof(float));
++            std::memcpy(lat.data() + video_numel, audio_x_device, audio_numel * sizeof(float));
++        }
++        std::FILE* lf = std::fopen(im.dump_latent_path.c_str(), "wb");
++        if (!lf) return fail(err, "output dump: latent write failed (open)");
++        const size_t nw = std::fwrite(lat.data(), sizeof(float), lat.size(), lf);
++        std::fclose(lf);
++        if (nw != lat.size()) return fail(err, "output dump: latent write failed");
++    }
+     free_owned_latents();
+     // phase 47: Stage D boundary — free the Stage D buffer (only when the
+     // stage was entered: device path; the host-stub path never enters D).
+@@ -1520,6 +1540,9 @@
+ void Pipeline::set_text_embed_dump_path(const std::string& path) {
+     if (impl_) impl_->dump_text_embed_path = path;
+ }
++void Pipeline::set_latent_dump_path(const std::string& path) {
++    if (impl_) impl_->dump_latent_path = path;
++}
+ void Pipeline::set_output_dump_paths(const std::string& video_path,
+                                      const std::string& audio_path,
+                                      const std::string& summary_path) {

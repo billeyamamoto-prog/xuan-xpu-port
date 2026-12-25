@@ -1,0 +1,11 @@
+=== p66 minimal-harness run 2026-12-25T14:28:23+08:00 ===
+bin=/tmp/xuan-xpu-p66/bin/xpu_p66_minharness_native md5=9b0f7627646f58b4f618845a0d8b139b  /tmp/xuan-xpu-p66/bin/xpu_p66_minharness_native
+src md5=9c81b7587960e655cea0af908efe27da  /tmp/xuan-xpu-p66/src/xpu_p57_fused_small_test.cpp
+module md5=a12a5a8d366f73aaca7ae4d22328072c  /tmp/xuan-xpu-p66/src/dit_perf_opt.cpp
+hpp md5=66a1d37660debbd7a9dd3c0684a3ca76  /tmp/xuan-xpu-p66/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=<unset> P66_SCALAR_GEMM=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --dump-rows
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

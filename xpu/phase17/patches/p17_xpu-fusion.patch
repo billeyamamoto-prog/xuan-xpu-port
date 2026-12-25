@@ -1,0 +1,297 @@
+diff -ruN '--exclude=*.tar.gz' xpu-fusion/CMakeLists.txt /tmp/p17snap/xpu-fusion/CMakeLists.txt
+--- a/xpu-fusion/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
++++ b/xpu-fusion/CMakeLists.txt	2026-12-23 06:02:56.184807535 +0000
+@@ -1,6 +1,6 @@
+ cmake_minimum_required(VERSION 3.24)
+ project(xpu_fusion LANGUAGES CXX)
+-set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD 20)  # phase 17: sources use std::bit_cast (C++20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+diff -ruN '--exclude=*.tar.gz' xpu-fusion/src/sycl_fusion_kernels.cpp /tmp/p17snap/xpu-fusion/src/sycl_fusion_kernels.cpp
+--- a/xpu-fusion/src/sycl_fusion_kernels.cpp	2026-12-23 01:47:17.000000000 +0000
++++ b/xpu-fusion/src/sycl_fusion_kernels.cpp	2026-12-23 06:08:27.060907412 +0000
+@@ -51,9 +51,10 @@
+ // fast_silu_exact closely.
+ __sycl_inline__ float fast_silu(float g) {
+     const float neg_g = fminf(-g, 80.0f);
+-    const float denom = 1.0f + std::expf(neg_g);
+-    float inv = __builtin_amdgcn_rcpf(denom);  // DPC++ extension; fallback below
+-    if (!(inv > 0.0f)) inv = 1.0f / denom;     // portable fallback
++    const float denom = 1.0f + std::exp(neg_g);
++    // phase 17: __builtin_amdgcn_rcpf is an AMD-GPU-only builtin (leftover
++    // from the HIP source); use the portable reciprocal + 1 Newton step.
++    float inv = 1.0f / denom;
+     inv = inv * fmaf(-denom, inv, 2.0f);
+     return (g < -80.0f) ? 0.0f : (g * inv);
+ }
+@@ -142,7 +143,7 @@
+     const __hip_bfloat16* x_residual,
+     __hip_bfloat16* out,
+     int32_t M, int32_t N, int32_t K, bool /*a_tiled*/,
+-    bool use_xmx = false) {
++    bool use_xmx) {
+     if (M <= 0 || N <= 0 || K <= 0) return;
+ 
+     // ---- XMX fast path: int8 act x int8 weight joint_matrix GEMM ----
+@@ -395,7 +396,7 @@
+         hadamard_convrot_inplace(buf, ffn, group);
+         float max_abs = 0.0f;
+         for (int32_t d = 0; d < ffn; ++d) {
+-            float av = std::fabsf(buf[d]);
++            float av = std::fabs(buf[d]);
+             if (av > max_abs) max_abs = av;
+         }
+         float row_scale = max_abs / 127.0f;
+@@ -458,7 +459,7 @@
+                 }
+                 hadamard_convrot_inplace(buf, K, group_size);
+                 for (int32_t d = 0; d < K; ++d) {
+-                    float av = std::fabsf(buf[d]);
++                    float av = std::fabs(buf[d]);
+                     if (av > max_abs) max_abs = av;
+                 }
+                 float row_scale = max_abs / 127.0f;
+@@ -489,7 +490,7 @@
+             float v = static_cast<float>(xrow[d]) * static_cast<float>(norm_w[d]);
+             sum_sq += v * v;
+         }
+-        float rstd = 1.0f / std::sqrtf(sum_sq / static_cast<float>(K) + eps);
++        float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(K) + eps);
+         float buf[16384];
+         if (K > 16384) return;
+         float max_abs = 0.0f;
+@@ -499,7 +500,7 @@
+         }
+         hadamard_convrot_inplace(buf, K, group_size);
+         for (int32_t d = 0; d < K; ++d) {
+-            float av = std::fabsf(buf[d]);
++            float av = std::fabs(buf[d]);
+             if (av > max_abs) max_abs = av;
+         }
+         float row_scale = max_abs / 127.0f;
+@@ -532,8 +533,8 @@
+     const int32_t patch_dim = out_channels * patch_size_t * patch_size * patch_size;
+     const int64_t jobs = static_cast<int64_t>(B) * num_patches * patch_dim;
+     for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+-        const int64_t b = g / (num_patches * patch_dim);
+-        const int64_t rem = g - b * num_patches * patch_dim;
++        const int64_t batch = g / (num_patches * patch_dim);  // phase 17: `b` is the bias param
++        const int64_t rem = g - batch * num_patches * patch_dim;
+         const int32_t p = static_cast<int32_t>(rem / patch_dim);
+         const int32_t sub = static_cast<int32_t>(rem - p * patch_dim);
+         const int32_t c = sub / (patch_size_t * patch_size * patch_size);
+@@ -543,7 +544,7 @@
+         const int32_t dh = rem3 / patch_size;
+         const int32_t dw = rem3 - dh * patch_size;
+         float acc = b ? b[c] : 0.0f;
+-        const __hip_bfloat16* prow = attn_out + static_cast<size_t>(b) * num_patches * dim + p * dim;
++        const __hip_bfloat16* prow = attn_out + static_cast<size_t>(batch) * num_patches * dim + p * dim;
+         const float* w_row = w + static_cast<size_t>(c) * dim;
+         for (int32_t i = 0; i < dim; ++i) acc += static_cast<float>(prow[i]) * w_row[i];
+         const int32_t lt = p / (latent_h * latent_w);
+diff -ruN '--exclude=*.tar.gz' xpu-fusion/src/sycl_fusion_kernels.hpp /tmp/p17snap/xpu-fusion/src/sycl_fusion_kernels.hpp
+--- a/xpu-fusion/src/sycl_fusion_kernels.hpp	2026-12-22 20:16:11.000000000 +0000
++++ b/xpu-fusion/src/sycl_fusion_kernels.hpp	2026-12-23 06:08:14.369858341 +0000
+@@ -15,6 +15,7 @@
+ 
+ #include <sycl/sycl.hpp>
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <vector>
+ 
+@@ -27,8 +28,26 @@
+ constexpr size_t kDefaultLocal = 256;
+ 
+ // Batch [0, total) into launches of <= kMaxWorkItemsPerLaunch work-items.
++// phase 17: the template is defined inline here so sycl_fusion_kernels.cpp can
++// instantiate it (it previously only had the definition in xpu_fusion_xpu.cpp,
++// so every use from the kernels .cpp failed to link / compile).
+ template <typename Fn>
+-void for_each_1d(queue& q, int64_t total, Fn&& body, size_t local_size = kDefaultLocal);
++inline void for_each_1d(queue& q, int64_t total, Fn&& body, size_t local_size = kDefaultLocal) {
++    if (total <= 0) return;
++    const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
++    int64_t base = 0;
++    while (base < total) {
++        int64_t count = std::min<int64_t>(cap, total - base);
++        size_t global = static_cast<size_t>(((count + local_size - 1) / local_size) * local_size);
++        q.submit([&](handler& cgh) {
++            cgh.parallel_for(range<1>(global), [=](id<1> idx) {
++                int64_t g = static_cast<int64_t>(idx[0]) + base;
++                if (g < total) body(g, total);
++            });
++        });
++        base += count;
++    }
++}
+ 
+ // ===========================================================================
+ // 1. Fused gated residual: x[row] += delta[row] * gate[mod_row][row]
+@@ -50,7 +69,7 @@
+     const int8_t* w_i8, const float* w_scale,
+     const __hip_bfloat16* x_residual,   // may be nullptr
+     __hip_bfloat16* out,
+-    int32_t M, int32_t N, int32_t K, bool a_tiled);
++    int32_t M, int32_t N, int32_t K, bool a_tiled, bool use_xmx = false);
+ 
+ // ===========================================================================
+ // 3. Fused MLP (paired SwiGLU): gate/up -> SwiGLU -> ConvRot + quant ->
+@@ -62,6 +81,7 @@
+     int32_t convrot_group = 64;
+     float rms_norm_eps = 1e-6f;
+     bool tiled_a = false;
++    bool use_xmx = false;  // phase 17: the .cpp already reads cfg.use_xmx
+ };
+ 
+ void launch_fused_mlp_swiglu_xpu(
+@@ -75,13 +95,27 @@
+     int32_t M, const MlpFusionConfig& cfg);
+ 
+ // ===========================================================================
++// 3b. Fused down_proj: SwiGLU row [M, ffn] bf16 -> ConvRot + quant -> down_proj
++//     int8 GEMM -> + residual (second stage of fused MLP) — declared here for
++//     the driver in xpu_fusion_xpu.cpp (phase 17: was missing from the header).
++// ===========================================================================
++void launch_fused_downproj_quant_xpu(
++    queue& q,
++    const __hip_bfloat16* swiglu_bf16,
++    const int8_t* w_down, const float* w_down_scale,
++    const __hip_bfloat16* x_residual,
++    __hip_bfloat16* out,
++    int32_t M, int32_t hidden, int32_t ffn,
++    int32_t convrot_group, float rms_norm_eps, bool use_xmx);
++
++// ===========================================================================
+ // 4. Fused prologue: RMSNorm + AdaLN modulation + ConvRot + rowwise int8 quant
+ // ===========================================================================
+ void launch_fused_rmsnorm_convrot_quant_xpu(
+     queue& q,
+     const float* x_f32, const __hip_bfloat16* norm_w,
+     int8_t* out_q_i8, float* out_scale_f32,
+-    int32_t S, int32_t K, int32_t group_size, float eps, bool tiled_a);
++    int32_t S, int32_t K, int32_t group_size, float eps, bool tiled_a, bool use_xmx = false);
+ 
+ // ===========================================================================
+ // 5. Pixel-shuffle / unpatchify + Imagenet finalize
+diff -ruN '--exclude=*.tar.gz' xpu-fusion/src/xpu_fusion_xpu.cpp /tmp/p17snap/xpu-fusion/src/xpu_fusion_xpu.cpp
+--- a/xpu-fusion/src/xpu_fusion_xpu.cpp	2026-12-23 01:47:40.000000000 +0000
++++ b/xpu-fusion/src/xpu_fusion_xpu.cpp	2026-12-23 06:07:44.937742229 +0000
+@@ -58,25 +58,8 @@
+ }
+ 
+ // ===========================================================================
+-// for_each_1d (also defined in sycl_fusion_kernels.cpp; keep single definition)
++// phase 17: for_each_1d now lives inline in sycl_fusion_kernels.hpp (single definition)
+ // ===========================================================================
+-template <typename Fn>
+-void for_each_1d(queue& q, int64_t total, Fn&& body, size_t local_size) {
+-    if (total <= 0) return;
+-    const int64_t cap = static_cast<int64_t>(98304ULL);
+-    int64_t base = 0;
+-    while (base < total) {
+-        int64_t count = std::min<int64_t>(cap, total - base);
+-        size_t global = static_cast<size_t>(((count + local_size - 1) / local_size) * local_size);
+-        q.submit([&](handler& cgh) {
+-            cgh.parallel_for(range<1>(global), [=](id<1> idx) {
+-                int64_t g = static_cast<int64_t>(idx[0]) + base;
+-                if (g < total) body(g, total);
+-            });
+-        });
+-        base += count;
+-    }
+-}
+ 
+ // Explicit instantiation so the header-declared template has a definition.
+ // (The kernel-side batching used by the fusion kernels lives in
+@@ -104,8 +87,9 @@
+     const int32_t* segments_dev,
+     int32_t n_segments, int32_t S, int32_t K, int32_t row_offset) {
+     if (S <= 0 || K <= 0 || n_segments <= 0) return {};
+-    return kernels::launch_fused_gated_residual_xpu(
++    kernels::launch_fused_gated_residual_xpu(
+         q, x, delta, gate_table, segments_dev, n_segments, S, K, row_offset);
++    return {};
+ }
+ 
+ sycl::event launch_fused_gemm_residual_xpu(
+@@ -114,10 +98,11 @@
+     const int8_t* w_i8, const float* w_scale,
+     const __hip_bfloat16* x_residual,
+     __hip_bfloat16* out,
+-    int32_t M, int32_t N, int32_t K, bool a_tiled, bool use_xmx = false) {
++    int32_t M, int32_t N, int32_t K, bool a_tiled, bool use_xmx) {
+     if (M <= 0 || N <= 0 || K <= 0) return {};
+-    return kernels::launch_fused_gemm_residual_xpu(
++    kernels::launch_fused_gemm_residual_xpu(
+         q, a_i8, a_scale, w_i8, w_scale, x_residual, out, M, N, K, a_tiled, use_xmx);
++    return {};
+ }
+ 
+ sycl::event launch_fused_mlp_swiglu_xpu(
+@@ -136,9 +121,19 @@
+     // alias. For simplicity the prototype writes SwiGLU into `out` and then
+     // launch_fused_downproj_quant_xpu reads it and writes final — caller must
+     // ensure out != x_residual or pass a distinct temp.
+-    return kernels::launch_fused_mlp_swiglu_xpu(
++    // phase 17: driver MlpFusionConfig and kernels::MlpFusionConfig are two
++    // separate structs with the same fields — convert.
++    kernels::MlpFusionConfig kcfg;
++    kcfg.hidden = cfg.hidden;
++    kcfg.ffn = cfg.ffn;
++    kcfg.convrot_group = cfg.convrot_group;
++    kcfg.rms_norm_eps = cfg.rms_norm_eps;
++    kcfg.tiled_a = cfg.tiled_a;
++    kcfg.use_xmx = cfg.use_xmx;
++    kernels::launch_fused_mlp_swiglu_xpu(
+         q, act_q_i8, act_scale, w_gate, w_gate_scale, w_up, w_up_scale,
+-        w_down, w_down_scale, x_residual, out, M, cfg);
++        w_down, w_down_scale, x_residual, out, M, kcfg);
++    return {};
+ }
+ 
+ sycl::event launch_fused_downproj_quant_xpu(
+@@ -149,11 +144,12 @@
+     __hip_bfloat16* out,
+     int32_t M, int32_t hidden, int32_t ffn,
+     int32_t convrot_group, float rms_norm_eps,
+-    bool use_xmx = false) {
++    bool use_xmx) {
+     if (M <= 0 || hidden <= 0 || ffn <= 0) return {};
+-    return kernels::launch_fused_downproj_quant_xpu(
++    kernels::launch_fused_downproj_quant_xpu(
+         q, swiglu_bf16, w_down, w_down_scale, x_residual, out,
+         M, hidden, ffn, convrot_group, rms_norm_eps, use_xmx);
++    return {};
+ }
+ 
+ sycl::event launch_fused_rmsnorm_convrot_quant_xpu(
+@@ -161,11 +157,12 @@
+     const float* x_f32, const __hip_bfloat16* norm_w,
+     int8_t* out_q_i8, float* out_scale_f32,
+     int32_t S, int32_t K, int32_t group_size, float eps, bool tiled_a,
+-    bool use_xmx = false) {
++    bool use_xmx) {
+     if (S <= 0 || K <= 0 || group_size <= 0) return {};
+-    return kernels::launch_fused_rmsnorm_convrot_quant_xpu(
++    kernels::launch_fused_rmsnorm_convrot_quant_xpu(
+         q, x_f32, norm_w, out_q_i8, out_scale_f32, S, K, group_size, eps,
+         tiled_a, use_xmx);
++    return {};
+ }
+ 
+ sycl::event launch_pixel_shuffle_unpatchify_xpu(
+@@ -175,9 +172,10 @@
+     int32_t out_channels, int32_t patch_size_t, int32_t patch_size,
+     int32_t latent_t, int32_t latent_h, int32_t latent_w) {
+     if (B <= 0 || num_patches <= 0 || dim <= 0) return {};
+-    return kernels::launch_pixel_shuffle_unpatchify_xpu(
++    kernels::launch_pixel_shuffle_unpatchify_xpu(
+         q, attn_out, w, b, rgb_out, B, num_patches, dim, out_channels,
+         patch_size_t, patch_size, latent_t, latent_h, latent_w);
++    return {};
+ }
+ 
+ }  // namespace xpu_fusion

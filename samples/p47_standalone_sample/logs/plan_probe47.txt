@@ -1,0 +1,16 @@
+TE probe=1 err= hidden=5120 layers=50
+  TE plan(S=8) = 26305419008 bytes = 24.499 GiB
+  TE plan(S=16) = 26309289984 bytes = 24.502 GiB
+  TE plan(S=32) = 26317031680 bytes = 24.510 GiB
+  TE plan(S=64) = 26334153728 bytes = 24.526 GiB
+  TE plan(S=128) = 26368398336 bytes = 24.557 GiB
+  TE plan(S=256) = 26440164352 bytes = 24.624 GiB
+  TE plan(S=6144) = 29741401088 bytes = 27.699 GiB
+audio VAE probe=1 err=
+  audio weight_bytes=605221376  plan(1,2,T=2)=606040576 ws=819200
+  audio plan(1,2,T=2) = 0.564 GiB
+video decoder probe=1 err=
+  vdec weight_bytes=9694125312
+  vdec plan(t=1,h=4,w=4)=9719772672 (9.052 GiB) ws=30776576 frames=1
+  vdec plan(t=2,h=4,w=4)=9719772672 (9.052 GiB) ws=30776576 frames=5
+video encoder probe=0 err=failed to parse safetensors header JSON plan(8,4,4)=33555968 (0.031 GiB)

@@ -1,0 +1,1 @@
+icpx: warning: ignoring '-fsanitize=undefined' option as it is not currently supported for target 'spir64-unknown-unknown'; only supported for host compilation [-Woption-ignored]

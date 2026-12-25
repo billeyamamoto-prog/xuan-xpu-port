@@ -1,0 +1,41 @@
+diff --git a/xpu-vae-perf-opt/src/vae_perf_opt.cpp b/xpu-vae-perf-opt/src/vae_perf_opt.cpp
+index 45fe6be..63b079f 100644
+--- a/xpu-vae-perf-opt/src/vae_perf_opt.cpp
++++ b/xpu-vae-perf-opt/src/vae_perf_opt.cpp
+@@ -70,21 +70,9 @@ constexpr size_t kWsAlign = 256;          // workspace sub-buffer alignment
+ inline size_t align_up(size_t v, size_t a) { return (v + a - 1) / a * a; }
+ 
+ // Portable f32 <-> bf16 (round-to-nearest-even, matches xuan bf16_round_f32).
+-inline uint16_t f32_to_bf16_rne(float v) noexcept {
+-    uint32_t u = 0;
+-    std::memcpy(&u, &v, sizeof(u));
+-    if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
+-        return static_cast<uint16_t>((u >> 16) | 0x0040u);
+-    }
+-    u += 0x7fffu + ((u >> 16) & 1u);
+-    return static_cast<uint16_t>(u >> 16);
+-}
+-inline float bf16_to_f32(uint16_t bits) noexcept {
+-    uint32_t u = static_cast<uint32_t>(bits) << 16;
+-    float out = 0.0f;
+-    std::memcpy(&out, &u, sizeof(out));
+-    return out;
+-}
++// phase 22: f32_to_bf16_rne / bf16_to_f32 now live inline in the header
++// (vae_perf_opt.hpp) so the host test can call the same helpers; the
++// prototypes here are gone (they were only visible in this TU).
+ 
+ // IEEE half (f16) finite check, bit-only (exp == 31 -> inf/nan).
+ inline bool f16_bits_finite(uint16_t h) noexcept {
+@@ -190,7 +178,10 @@ bool onednn_engine_for(queue& q, dnnl::engine& out, std::string* err) {
+     std::lock_guard<std::mutex> lk(rt.mu);
+     if (!rt.ready) {
+         try {
+-            rt.eng = dnnl::sycl_interop::make_engine(q);
++            // phase 22: oneDNN 2026.1's sycl_interop::make_engine takes
++            // (device, context), not a queue (NOTES-IMPL §6 verify-point 1).
++            rt.eng = dnnl::sycl_interop::make_engine(q.get_device(),
++                                                     q.get_context());
+             rt.dev = q.get_device();
+             rt.ready = true;
+         } catch (const std::exception& e) {

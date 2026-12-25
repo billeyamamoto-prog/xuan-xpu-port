@@ -1,0 +1,228 @@
+--- a/xpu-pipeline-integration/include/host_modules.hpp	2026-12-24 13:47:25.654074262 +0800
++++ b/xpu-pipeline-integration/include/host_modules.hpp	2026-12-24 16:35:48.431083581 +0800
+@@ -20,6 +20,8 @@
+ #pragma once
+ 
+ #include "module_interfaces.hpp"
++#include "stage_plan_manager.hpp"     // phase 47: IVideoVaeDecoder seam
++#include "dit_adapter.hpp"            // phase 47: RealDiTAdapter + P6DiTBackend
+ #include "pipeline_integration.hpp"   // SyntheticModelSpec (P3 injection spec)
+ 
+ #include <cstdint>
+@@ -319,10 +321,26 @@
+ 
+     void bind_queue(sycl::queue& q) { q_ = &q; }
+ 
++    // phase 47 (item 134): TE workspace seq-cap.  The TE module allocates its
++    // activation workspace for cfg_.max_seq_len (checkpoint default 6144 ->
++    // plan 27.70 GiB); a small prompt only needs a small cap.  Set BEFORE
++    // stage() (the pipeline stage plan then uses plan_device_bytes(n)).
++    // The hint is remembered: probe() re-opens the checkpoint
++    // (open_and_probe resets cfg_ to the checkpoint default), e.g. the
++    // pipeline's prepare() probes again after injection -> re-apply the cap
++    // after every successful probe.
++    void set_max_seq_len(int32_t n) {
++        if (n > 0) { max_seq_len_hint_ = n; real_.set_max_seq_len(n); }
++    }
++
+     bool probe(const std::string& safetensors_path, std::string* err) override {
+         if (!q_) return fail_nq(err, "HostTextEncoderAdapter: queue not bound");
+         bool ok = real_.open_and_probe(safetensors_path, err);
+-        if (ok) { probed_ = true; hidden_size_ = real_.config().hidden_size; }
++        if (ok) {
++            probed_ = true;
++            hidden_size_ = real_.config().hidden_size;
++            if (max_seq_len_hint_ > 0) real_.set_max_seq_len(max_seq_len_hint_);
++        }
+         return ok;
+     }
+     bool stage(void* device_buffer, size_t device_bytes,
+@@ -363,6 +381,9 @@
+     int32_t hidden_size() const override { return hidden_size_; }
+     bool is_staged() const override { return staged_; }
+     void release() override { real_.release(); probed_ = false; staged_ = false; }
++    int32_t plan_seq_len() const override {
++        return probed_ ? real_.config().max_seq_len : 0;
++    }
+ 
+ private:
+     static float bf16_to_f32(__hip_bfloat16 v) {
+@@ -392,6 +413,7 @@
+     sycl::queue* q_ = nullptr;
+     bool probed_ = false, staged_ = false;
+     int32_t hidden_size_ = 0;
++    int32_t max_seq_len_hint_ = 0;   // phase 47: re-applied after probe()
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -458,16 +480,24 @@
+         if (!q_) return fail_nq(err, "HostAudioVaeAdapter: queue not bound");
+         // Ensure a decode workspace is allocated (lazy, on first decode or
+         // when the actual stereo_ch/latent_frames exceed the cached size).
+-        const int32_t latent_ch = real_.config().latent_channels;
+-        const size_t needed = static_cast<size_t>(stereo_ch) *
+-            static_cast<size_t>(latent_frames) * static_cast<size_t>(latent_ch)
+-            * sizeof(float) * 2;  // 2x overhead for intermediate kernels
++        // phase 47: the module's own plan_workspace_bytes() is the required
++        // decode workspace (4 max-length chunks); the phase-45 estimate was a
++        // heuristic (2x tensor bytes) that could be smaller than needed.
++        const size_t needed = real_.plan_workspace_bytes(batch, stereo_ch,
++                                                         latent_frames);
+         if (!workspace_ready_ || needed > decode_workspace_bytes_) {
+             if (!alloc_workspace(needed, err)) return false;
+         }
+-        return real_.decode(latent_device, out_pcm_device, batch, stereo_ch,
+-                            latent_frames, decode_workspace_,
+-                            decode_workspace_bytes_, err);
++        // phase 47 (item 134): layout fix.  The pipeline's audio latent is
++        // [C_lat(32), stereo(2), T_a] (ComfyUI layout, the same one the DiT
++        // audio tail/velocity uses: (c*2+ch)*T+t).  AudioVaeXpu::decode takes
++        // the xuan layout [B, S(stereo), C_lat, T]; AudioVaeXpu::decode_comfy
++        // is the adapter for the ComfyUI [B,C,S,T] layout (permutes to xuan on
++        // device).  Phase 45 wired decode() -> the channel/stereo axes were
++        // swapped for stereo input.  Use decode_comfy here.
++        return real_.decode_comfy(latent_device, out_pcm_device, batch,
++                                  stereo_ch, latent_frames, decode_workspace_,
++                                  decode_workspace_bytes_, err);
+     }
+     bool is_staged() const override { return real_.is_staged(); }
+     void release() override {
+@@ -527,9 +557,14 @@
+         }
+         void* ws = alloc.alloc_arena(plan_bytes, 256, err);
+         if (!ws) {
++            alloc.release(*q_);   // phase 47: free the allocator's pinned staging
+             sycl::free(buf, *q_);
+             return false;
+         }
++        // phase 47: the VmmStagingAllocator is a transient local; release its
++        // pinned staging (sycl::malloc_host) with the queue before it dies
++        // (its PinnedStaging destructor used to std::free a USM host pointer).
++        alloc.release(*q_);
+         decode_workspace_ = ws;
+         decode_workspace_bytes_ = plan_bytes;
+         workspace_ready_ = true;
+@@ -644,6 +679,94 @@
+     size_t device_bytes_ = 0;
+ };
+ 
++// ---------------------------------------------------------------------------
++// phase 47 (item 134): HostVideoVaeDecoderAdapter — wraps xpu-av-vd
++// VideoVaeDecoderXpu (the REAL video VAE decoder; HostVideoVaeAdapter wraps
++// xpu-video-vae-encode which is encoder-only) as the IVideoVaeDecoder seam
++// (stage_plan_manager.hpp).  The decoder module manages its own internal
++// device buffers (stage(q, buffer, bytes) accepts the caller stage buffer but
++// the module only checks it; decode(z, rgb, t_lat, h_lat, w_lat, d_workspace,
++// workspace_bytes, err) needs a separate workspace arena from
++// plan_workspace_bytes(t_lat, h_lat, w_lat) — the adapter's decode() caller
++// (pipeline Stage D) allocates that arena and the rgb device buffer, then
++// copies the RGB to a host-visible vector).  probe() = module probe (host
++// mmap, 0 GPU); plan_device_bytes() = decoder plan_device_bytes(batch=1,
++// clip_latent_t, h, w) (weights + one tile decode) — used by the pipeline's
++// stage plan as the video VAE decoder plan (the IVideoVae encoder plan stays
++// the encoder module's plan).
++// ---------------------------------------------------------------------------
++class HostVideoVaeDecoderAdapter : public xpu_pipeline::IVideoVaeDecoder {
++public:
++    HostVideoVaeDecoderAdapter() = default;
++    ~HostVideoVaeDecoderAdapter() = default;
++    HostVideoVaeDecoderAdapter(const HostVideoVaeDecoderAdapter&) = delete;
++    HostVideoVaeDecoderAdapter& operator=(const HostVideoVaeDecoderAdapter&) = delete;
++
++    void bind_queue(sycl::queue& q) { q_ = &q; }
++
++    bool probe(const std::string& safetensors_path, std::string* err) override {
++        if (!q_) return fail_nq(err, "HostVideoVaeDecoderAdapter: queue not bound");
++        const bool ok = real_.probe(safetensors_path, err);
++        if (ok) probed_ = true;
++        return ok;
++    }
++    // Phase 47: decoder device bytes (weights + one tile decode workspace)
++    // at the configured geometry: batch=1, chunk_latent_t=clip_latent_t(),
++    // tile_latent_h/w = latent_h/latent_w (full grid with spatial tiling).
++    size_t plan_device_bytes(int32_t latent_t, int32_t latent_h,
++                             int32_t latent_w) const override {
++        if (!probed_) return 0;
++        int32_t ct = real_.clip_latent_t();
++        if (ct <= 0) ct = 1;
++        (void)latent_t;
++        return real_.plan_device_bytes(1, ct, latent_h, latent_w);
++    }
++    size_t plan_workspace_bytes(int32_t latent_t, int32_t latent_h,
++                                int32_t latent_w) const override {
++        if (!probed_) return 0;
++        return real_.plan_workspace_bytes(latent_t, latent_h, latent_w);
++    }
++    int32_t output_frames(int32_t t_lat) const override {
++        if (!probed_) return t_lat == 1 ? 1 : (t_lat > 0 ? t_lat : 0);
++        return real_.decode_output_frames(t_lat);
++    }
++    bool stage(void* device_buffer, size_t device_bytes,
++               std::string* err) override {
++        if (!q_) return fail_nq(err, "HostVideoVaeDecoderAdapter: queue not bound");
++        if (!probed_) return fail_nq(err, "HostVideoVaeDecoderAdapter: not probed");
++        // The decoder module accepts the caller stage buffer (it records the
++        // caller bytes and checks them against its weight plan; its internal
++        // device buffers are its own).  stage(q, buffer, bytes).
++        if (!real_.stage(*q_, device_buffer, device_bytes, err)) return false;
++        staged_ = true;
++        return true;
++    }
++    bool decode(const float* latent_ncthw, int32_t latent_t,
++                int32_t latent_h, int32_t latent_w,
++                void* d_workspace, size_t workspace_bytes,
++                float* out_rgb_device, std::string* err) override {
++        if (!q_) return fail_nq(err, "HostVideoVaeDecoderAdapter: queue not bound");
++        if (!staged_) return fail_nq(err, "HostVideoVaeDecoderAdapter: not staged");
++        return real_.decode(latent_ncthw, out_rgb_device, latent_t, latent_h,
++                            latent_w, d_workspace, workspace_bytes, err);
++    }
++    bool is_staged() const override { return staged_ && real_.is_staged(); }
++    void release() override {
++        real_.release();
++        probed_ = false;
++        staged_ = false;
++    }
++
++private:
++    static bool fail_nq(std::string* err, const std::string& msg) {
++        if (err) *err = msg;
++        return false;
++    }
++    xpu_av_vd::VideoVaeDecoderXpu real_;
++    sycl::queue* q_ = nullptr;
++    bool probed_ = false, staged_ = false;
++};
++
+ #endif  // XPU_PIPELINE_USE_REAL_MODULES
+ 
+ // ---------------------------------------------------------------------------
+@@ -653,6 +776,28 @@
+ bool build_and_inject_real_modules(xpu_pipeline::Pipeline& pipeline, sycl::queue& q,
+                                    const SyntheticModelSpec& spec,
+                                    std::string* err);
++
++// phase 47 (item 134): the real-module injection also wires the real DiT
++// (P6DiTBackend behind RealDiTAdapter; p6dit_runtime() is the weak SYCL TU
++// symbol on B70, nullptr on the host build => the backend fails closed) and
++// the real video VAE decoder adapter (xpu-av-vd VideoVaeDecoderXpu).  The
++// caller keeps ownership of the P6DiTBackend / RealDiTAdapter objects via the
++// pipeline (owned); the backend pointer is held by the pipeline's adapter.
++// Phase 47 additions:
++//   * spec.video_vae_decoder_path (defaults to spec.video_vae_path when empty)
++//   * spec.use_real_dit (default true): inject RealDiTAdapter(&P6DiTBackend)
++//   * spec.use_real_video_decoder (default true): inject HostVideoVaeDecoderAdapter
++//     and call pipeline.set_video_vae_decoder(adapter) (the decoder adapter is
++//     owned by the caller/spec? -> injected with take_ownership=true via
++//     set_video_vae_decoder_owned; see below).
++struct RealModulesHandles {
++    xpu_pipeline::P6DiTBackend* dit_backend = nullptr;   // owned by the RealDiTAdapter
++    xpu_pipeline::IVideoVaeDecoder* video_decoder = nullptr;  // owned by caller
++};
++bool build_and_inject_real_modules_ex(xpu_pipeline::Pipeline& pipeline, sycl::queue& q,
++                                      const SyntheticModelSpec& spec,
++                                      RealModulesHandles* handles,
++                                      std::string* err);
+ #endif  // XPU_PIPELINE_USE_REAL_MODULES
+ 
+ std::unique_ptr<xpu_pipeline::ITokenizer> make_host_tokenizer();

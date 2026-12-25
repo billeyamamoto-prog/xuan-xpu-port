@@ -1,0 +1,142 @@
+[xmx_inspec_probe] phase41 = p39 validated in-spec checks + TE2 stepped ladder (unbuffered)
+[xmx] device: Intel(R) Arc(TM) Pro B70 Graphics
+[xmx] matrix_combinations: 53 entries
+[xmx]   atype=9 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=9 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=32
+[xmx]   atype=2 btype=2 ctype=3 dtype=3 m=0 n=16 k=8
+[xmx] caps: i8_8x16x32=1 bf16_16x16x16=1 bf16_32x64x32=1
+  bf16 type identity hip==sycl for 131073 floats + RNE: OK
+  i8_gemm M=8 N=16 K=32: relL2 vs CPU = 4.318e-08 OK
+  i8_gemm M=7 N=16 K=32: relL2 vs CPU = 5.081e-08 OK
+  bf16 gemm M=16 N=16 K=16: relL2 vs CPU = 0.000e+00 OK
+  bf16 gemm M=7 N=16 K=16: relL2 vs CPU = 0.000e+00 OK
+[p39 in-spec checks] PASS
+  [step bf16 16x16x16 M=16 N=16 K=16 (proven-good minimal; P39 relL2 0.0)] blocks=1 launches=1 worst-case: scratch 1024 B, y 1024 B, a 512 B, w 512 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=16 K=16 (proven-good minimal; P39 relL2 0.0)] PASS relL2 vs CPU = 0.000e+00
+  [step bf16 16x16x16 M=16 N=16 K=32 (grow K)] blocks=1 launches=1 worst-case: scratch 1024 B, y 1024 B, a 1024 B, w 1024 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=16 K=32 (grow K)] PASS relL2 vs CPU = 1.361e-08
+  [step bf16 16x16x16 M=32 N=16 K=32 (grow M)] blocks=2 launches=1 worst-case: scratch 2048 B, y 2048 B, a 2048 B, w 1024 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=32 N=16 K=32 (grow M)] PASS relL2 vs CPU = 2.987e-09
+  [step bf16 16x16x16 M=16 N=64 K=32 (grow N)] blocks=4 launches=1 worst-case: scratch 4096 B, y 4096 B, a 1024 B, w 4096 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=64 K=32 (grow N)] PASS relL2 vs CPU = 1.149e-08
+  [step bf16 16x16x16 M=16 N=16 K=512 (grow K)] blocks=1 launches=1 worst-case: scratch 1024 B, y 1024 B, a 16384 B, w 16384 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=16 K=512 (grow K)] PASS relL2 vs CPU = 6.567e-08
+  [step bf16 16x16x16 M=32 N=64 K=32 (incident shape)] blocks=8 launches=1 worst-case: scratch 8192 B, y 8192 B, a 2048 B, w 4096 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=32 N=64 K=32 (incident shape)] PASS relL2 vs CPU = 5.469e-09
+  [step bf16 16x16x16 M=7 N=16 K=32 (tail masking)] blocks=1 launches=1 worst-case: scratch 1024 B, y 448 B, a 1024 B, w 1024 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=7 N=16 K=32 (tail masking)] PASS relL2 vs CPU = 9.049e-09
+  [step bf16 16x16x16 M=32 N=99200 K=32 (12400 blocks, 3 launches)] blocks=12400 launches=3 worst-case: scratch 6291456 B, y 12697600 B, a 2048 B, w 6348800 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=32 N=99200 K=32 (12400 blocks, 3 launches)] FAIL relL2 vs CPU = 9.532e-02
+    [diag] m rows [0,16): relL2=6.944e-09 share=0.481
+    [diag] m rows [16,32): relL2=1.323e-01 share=0.519
+    [diag] bad tile blk=12296 (launch 2, slot 8) m0=16 n0=97536 relL2=1.314e+00
+    [diag] bad tile blk=12297 (launch 2, slot 9) m0=16 n0=97552 relL2=1.382e+00
+    [diag] bad tile blk=12298 (launch 2, slot 10) m0=16 n0=97568 relL2=1.415e+00
+    [diag] bad tile blk=12299 (launch 2, slot 11) m0=16 n0=97584 relL2=1.446e+00
+    [diag] bad tile blk=12300 (launch 2, slot 12) m0=16 n0=97600 relL2=1.337e+00
+    [diag] bad tile blk=12301 (launch 2, slot 13) m0=16 n0=97616 relL2=1.495e+00
+    [diag] bad tile blk=12302 (launch 2, slot 14) m0=16 n0=97632 relL2=1.308e+00
+    [diag] bad tile blk=12303 (launch 2, slot 15) m0=16 n0=97648 relL2=1.512e+00
+    [diag] bad tile blk=12312 (launch 2, slot 24) m0=16 n0=97792 relL2=1.292e+00
+    [diag] bad tile blk=12313 (launch 2, slot 25) m0=16 n0=97808 relL2=1.515e+00
+    [diag] bad tile blk=12314 (launch 2, slot 26) m0=16 n0=97824 relL2=1.396e+00
+    [diag] bad tile blk=12315 (launch 2, slot 27) m0=16 n0=97840 relL2=1.349e+00
+    [diag] bad tile blk=12316 (launch 2, slot 28) m0=16 n0=97856 relL2=1.296e+00
+    [diag] bad tile blk=12317 (launch 2, slot 29) m0=16 n0=97872 relL2=1.386e+00
+    [diag] bad tile blk=12318 (launch 2, slot 30) m0=16 n0=97888 relL2=1.392e+00
+    [diag] bad tile blk=12319 (launch 2, slot 31) m0=16 n0=97904 relL2=1.340e+00
+    [diag] bad tile blk=12320 (launch 2, slot 32) m0=16 n0=97920 relL2=1.339e+00
+    [diag] bad tile blk=12321 (launch 2, slot 33) m0=16 n0=97936 relL2=1.313e+00
+    [diag] bad tile blk=12322 (launch 2, slot 34) m0=16 n0=97952 relL2=1.475e+00
+    [diag] bad tile blk=12323 (launch 2, slot 35) m0=16 n0=97968 relL2=1.280e+00
+    [diag] bad tile blk=12324 (launch 2, slot 36) m0=16 n0=97984 relL2=1.307e+00
+    [diag] bad tile blk=12325 (launch 2, slot 37) m0=16 n0=98000 relL2=1.568e+00
+    [diag] bad tile blk=12326 (launch 2, slot 38) m0=16 n0=98016 relL2=1.441e+00
+    [diag] bad tile blk=12327 (launch 2, slot 39) m0=16 n0=98032 relL2=1.410e+00
+    [diag] bad tile blk=12328 (launch 2, slot 40) m0=16 n0=98048 relL2=1.457e+00
+    [diag] bad tile blk=12329 (launch 2, slot 41) m0=16 n0=98064 relL2=1.295e+00
+    [diag] bad tile blk=12330 (launch 2, slot 42) m0=16 n0=98080 relL2=8.326e-01
+    [diag] bad tile blk=12331 (launch 2, slot 43) m0=16 n0=98096 relL2=1.346e+00
+    [diag] bad tile blk=12332 (launch 2, slot 44) m0=16 n0=98112 relL2=1.563e+00
+    [diag] bad tile blk=12333 (launch 2, slot 45) m0=16 n0=98128 relL2=1.401e+00
+    [diag] bad tile blk=12334 (launch 2, slot 46) m0=16 n0=98144 relL2=1.529e+00
+    [diag] bad tile blk=12335 (launch 2, slot 47) m0=16 n0=98160 relL2=1.241e+00
+    [diag] bad tile blk=12336 (launch 2, slot 48) m0=16 n0=98176 relL2=1.398e+00
+    [diag] bad tile blk=12337 (launch 2, slot 49) m0=16 n0=98192 relL2=1.171e+00
+    [diag] bad tile blk=12338 (launch 2, slot 50) m0=16 n0=98208 relL2=1.428e+00
+    [diag] bad tile blk=12339 (launch 2, slot 51) m0=16 n0=98224 relL2=1.427e+00
+    [diag] bad tile blk=12340 (launch 2, slot 52) m0=16 n0=98240 relL2=1.290e+00
+    [diag] bad tile blk=12341 (launch 2, slot 53) m0=16 n0=98256 relL2=1.504e+00
+    [diag] bad tile blk=12342 (launch 2, slot 54) m0=16 n0=98272 relL2=1.382e+00
+    [diag] bad tile blk=12343 (launch 2, slot 55) m0=16 n0=98288 relL2=1.546e+00
+    [diag] bad tile blk=12344 (launch 2, slot 56) m0=16 n0=98304 relL2=1.340e+00
+    [diag] bad tile blk=12345 (launch 2, slot 57) m0=16 n0=98320 relL2=1.424e+00
+    [diag] bad tile blk=12346 (launch 2, slot 58) m0=16 n0=98336 relL2=1.467e+00
+    [diag] bad tile blk=12347 (launch 2, slot 59) m0=16 n0=98352 relL2=1.348e+00
+    [diag] bad tile blk=12348 (launch 2, slot 60) m0=16 n0=98368 relL2=1.560e+00
+    [diag] bad tile blk=12349 (launch 2, slot 61) m0=16 n0=98384 relL2=1.367e+00
+    [diag] bad tile blk=12350 (launch 2, slot 62) m0=16 n0=98400 relL2=1.298e+00
+    [diag] bad tile blk=12351 (launch 2, slot 63) m0=16 n0=98416 relL2=1.383e+00
+    [diag] bad tile blk=12352 (launch 2, slot 64) m0=16 n0=98432 relL2=1.362e+00
+    [diag] bad tile blk=12353 (launch 2, slot 65) m0=16 n0=98448 relL2=1.505e+00
+    [diag] bad tile blk=12354 (launch 2, slot 66) m0=16 n0=98464 relL2=1.301e+00
+    [diag] bad tile blk=12355 (launch 2, slot 67) m0=16 n0=98480 relL2=1.286e+00
+    [diag] bad tile blk=12356 (launch 2, slot 68) m0=16 n0=98496 relL2=1.328e+00
+    [diag] bad tile blk=12357 (launch 2, slot 69) m0=16 n0=98512 relL2=1.447e+00
+    [diag] bad tile blk=12358 (launch 2, slot 70) m0=16 n0=98528 relL2=1.476e+00
+    [diag] bad tile blk=12359 (launch 2, slot 71) m0=16 n0=98544 relL2=1.457e+00
+    [diag] tiles with relL2>1e-4: 56 / 12400; worst blk=12325 (relL2=1.568e+00)
+    [diag] worst tile = (m0=16, n0=98000) [launch 2, local slot 37]
+    [diag] row 16 got: -10.59 0.4151 -16.68 -4.594 ref: 9.481 1.36 -6.016 3.682
+    [diag] row 17 got: 3.234 1.396 12.75 -8.247 ref: 7.377 2.162 6.94 0.0487
+[xmx_inspec_probe] FAIL rc=1 (see the last [step] line)

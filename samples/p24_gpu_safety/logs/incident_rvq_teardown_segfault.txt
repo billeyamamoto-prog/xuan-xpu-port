@@ -1,0 +1,36 @@
+Phase 24 — rvq smoke op intermittent host-teardown segfault (NOT a GPU reset)
+============================================================================
+Symptom: the BF16 rvq GPU smoke op prints its RESULT line (PASS, codes_exact,
+relL2=0) and then the process sometimes exits with SIGSEGV (rc=139) after
+the RESULT is printed (teardown).  No xe Engine reset, no xe Oops; the fault
+is a userspace segfault in a mapped code library (dmesg: "segfault at
+0x79.. ip 0x79.. error 14"), reset_count stays 23.
+
+Repro:
+  p24 build (p24_smoke/smoke_vpo_p24.cpp + p24 vae_perf_opt.cpp, -O2):
+    loop 10x ./p24_bins/smoke_vpo rvq  -> rc=139 on 3/10 runs, rc=0 on 7/10
+    earlier gated runs: rc=139 twice (p24_vpo_bf16_rvq, retry)
+  OLD p23 binary /tmp/p23bins/smoke_vpo rvq:
+    loop 10x -> rc=139 on 1/10 runs, rc=0 on 9/10
+  -> PRE-EXISTING: the same intermittent teardown crash exists in the Phase 23
+     smoke driver binary; it is NOT introduced by the phase-24 source change.
+  -O0 build (smoke_vpo_O0): rc=0 (optimization-dependent codegen/teardown).
+  The gated p24 rvq runs that crashed still reported PASS for the op itself;
+  reset_count 23 -> 23, zombie 0, healthy 3, no Oops.
+
+dmesg (segfault lines, all userspace; no Engine reset):
+  [101592.951370] smoke_vpo[322711]: segfault at 7a9de65157c5 ip ... error 14
+  [101622.198437] smoke_vpo[324053]: segfault at 766af8d157c5 ...
+  [101785.371970] smoke_vpo[333737]: ...
+  [101786.542810] smoke_vpo[333789]: ...
+  [101787.783391] smoke_vpo[333848]: ...
+  [101794.097142] smoke_vpo[334210]: ...
+
+Interpretation: a host-side lifetime/teardown issue of the ad-hoc smoke driver
+(sycl::free of device USM after queue wait, at process exit) — the same class
+as the phase-23 nobias_dbg host segfault (§4.2 of XPU_PORT_PHASE23.md), not a
+GPU fault.  Action: no GPU reset stopped the run; the vpo BF16 8/9 results are
+valid (rvq PASS printed before the crash).  Phase 25: fix the driver teardown
+(e.g. wait+queue destruction order or keep device buffers alive until after
+queue scope) or use the p23-verified teardown; the intermittent crash does
+not affect the module code.

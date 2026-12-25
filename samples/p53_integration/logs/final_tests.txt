@@ -1,0 +1,30 @@
+== xpu-dit-lora
+0
+xpu-dit-lora host tests: 11 run, 11 passed, 0 failed
+RESULT: ALL PASSED
+== xpu-model-compat
+0
+xpu-model-compat host tests: 8 run, 8 passed, 0 failed
+RESULT: ALL PASSED
+== xpu-stage-c-upscale
+
+=== Results: passed=32 failed=0 ===
+== xpu-stage-e-detailx2
+
+=== Results: passed=32 failed=0 ===
+== xpu-vae-perf-opt
+
+=== Results: passed=54 failed=5 ===
+FAILS:
+  FAIL FP32 => fast path disabled
+  FAIL conv1d out length 2
+  FAIL rvq q1 -> k=1
+  FAIL rvq out[2]=3
+  FAIL rvq out[3]=4
+== xpu-h3-ckpt-loader
+141 checks, 5 failed
+FAIL tests/test_h3_ckpt_schema.cpp:263: contains(err, "expected")
+FAIL tests/test_h3_ckpt_schema.cpp:285: !h2.ok && contains(h2.error, "beyond the data region")
+FAIL tests/test_h3_ckpt_schema.cpp:291: !hb.ok && contains(hb.error, "JSON")
+FAIL tests/test_h3_ckpt_schema.cpp:237: r.verdict == want
+FAIL tests/test_h3_ckpt_schema.cpp:239: contains(r.message, msg_substr) || [&]{ for (const auto& e : r.errors) if (contains(e, msg_substr)) return true; for (const auto& m : r.modules) if (contains(m.detail, msg_substr)) return true; return false; }()

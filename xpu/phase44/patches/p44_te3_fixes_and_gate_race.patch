@@ -1,0 +1,261 @@
+diff -ruN a/src/sycl_kernels.hpp b/src/sycl_kernels.hpp
+--- a/src/sycl_kernels.hpp	2026-12-24 04:33:50.946333946 +0000
++++ b/src/sycl_kernels.hpp	2026-12-24 04:33:57.549343668 +0000
+@@ -51,6 +51,32 @@
+     }
+ }
+ 
++// phase 44: same batching, but every launch DEPENDS ON `dep` (the producer
++// event, e.g. the joint_matrix GEMM that wrote the accumulator scratch).
++// Without this the unpack only happens to be ordered on an in-order queue;
++// a default-constructed sycl::queue is OUT-OF-ORDER (verified on B70,
++// is_in_order()==0), which produced a launch-2 unpack/GEMM race
++// (bf16 M=32/N=99200: 56 corrupted tiles that shift between runs).
++template <typename Fn>
++void for_each_1d_dep(queue& q, int64_t total, event dep, Fn&& body,
++                     size_t local_size = kDefaultLocal) {
++    if (total <= 0) return;
++    const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
++    int64_t base = 0;
++    while (base < total) {
++        int64_t count = std::min<int64_t>(cap, total - base);
++        size_t global = static_cast<size_t>(((count + local_size - 1) / local_size) * local_size);
++        q.submit([&](handler& cgh) {
++            cgh.depends_on(dep);
++            cgh.parallel_for(range<1>(global), [=](id<1> idx) {
++                int64_t g = static_cast<int64_t>(idx[0]) + base;
++                if (g < total) body(g, total);
++            });
++        });
++        base += count;
++    }
++}
++
+ // ---------------------------------------------------------------------------
+ // embed_lookup_bf16_to_f32: token ids [S] -> hidden [S, hidden] (fp32 stream)
+ // ---------------------------------------------------------------------------
+diff -ruN a/src/xmx_fastpath.cpp b/src/xmx_fastpath.cpp
+--- a/src/xmx_fastpath.cpp	2026-12-24 04:33:50.944333944 +0000
++++ b/src/xmx_fastpath.cpp	2026-12-24 04:33:57.130343051 +0000
+@@ -262,6 +262,7 @@
+         const int64_t nblk = std::min<int64_t>(p.blocks_per_launch, p.blocks - base);
+         const size_t global = static_cast<size_t>(
+             ((nblk * kSubgroupSize + kLocalSize - 1) / kLocalSize) * kLocalSize);
++        sycl::event gemm_ev;
+         {
+             const int8_t* a = a_i8;
+             const int8_t* w = w_i8;
+@@ -270,7 +271,7 @@
+             const int64_t K64 = K;
+             const int64_t blkbase = base;
+             const int64_t nblk64 = nblk;
+-            q.submit([&](sycl::handler& cgh) {
++            gemm_ev = q.submit([&](sycl::handler& cgh) {
+                 cgh.parallel_for(
+                     sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(kLocalSize)),
+                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+@@ -330,7 +331,9 @@
+         const float* ws = w_scale;
+         float* y = y_f32;
+         const int64_t M64 = M, N64 = N;
+-        kernels::for_each_1d(q, elems, [=](int64_t g, int64_t /*total*/) {
++        // phase 44: the unpack reads the accumulator scratch the GEMM wrote —
++        // it MUST depend on the GEMM event (default sycl::queue is out-of-order).
++        kernels::for_each_1d_dep(q, elems, gemm_ev, [=](int64_t g, int64_t /*total*/) {
+             const int64_t blk = g / (8 * 16);
+             const int64_t rc = g - blk * (8 * 16);
+             const int64_t r = rc / 16;
+@@ -386,6 +389,7 @@
+         const int64_t nblk = std::min<int64_t>(p.blocks_per_launch, p.blocks - base);
+         const size_t global = static_cast<size_t>(
+             ((nblk * kSubgroupSize + kLocalSize - 1) / kLocalSize) * kLocalSize);
++        sycl::event gemm_ev;
+         {
+             const sycl_bf16* a = a_bf16;
+             const sycl_bf16* w = w_bf16;
+@@ -394,7 +398,7 @@
+             const int64_t K64 = K;
+             const int64_t blkbase = base;
+             const int64_t nblk64 = nblk;
+-            q.submit([&](sycl::handler& cgh) {
++            gemm_ev = q.submit([&](sycl::handler& cgh) {
+                 cgh.parallel_for(
+                     sycl::nd_range<1>(sycl::range<1>(global), sycl::range<1>(kLocalSize)),
+                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+@@ -448,7 +452,8 @@
+         const float* ws = w_scale;
+         float* y = y_f32;
+         const int64_t M64 = M, N64 = N;
+-        kernels::for_each_1d(q, elems, [=](int64_t g, int64_t /*total*/) {
++        // phase 44: depend on the GEMM event (see the int8 unpack comment).
++        kernels::for_each_1d_dep(q, elems, gemm_ev, [=](int64_t g, int64_t /*total*/) {
+             const int64_t blk = g / (TM * TN);
+             const int64_t rc = g - blk * (TM * TN);
+             const int64_t r = rc / TN;
+diff -ruN a/tests/sycl_stub/sycl/sycl.hpp b/tests/sycl_stub/sycl/sycl.hpp
+--- a/tests/sycl_stub/sycl/sycl.hpp	2026-12-24 04:33:50.951333954 +0000
++++ b/tests/sycl_stub/sycl/sycl.hpp	2026-12-24 04:34:01.942350135 +0000
+@@ -75,21 +75,27 @@
+     size_t v_;
+ };
+ 
++class event {};   // phase 44: opaque stub (host replay is serial anyway)
++
+ class handler {
+ public:
+     template <typename F>
+     void parallel_for(range<1> r, F&& f) {
+         for (size_t i = 0; i < r.size(); ++i) f(id<1>(i));
+     }
++    // phase 44: real SYCL handler has depends_on(event); the host stub runs
++    // everything serially, so the dependency is a no-op here.
++    void depends_on(event) {}
+ };
+ 
+ class queue {
+ public:
+     queue() = default;
+     template <typename F>
+-    void submit(F&& f) {
++    event submit(F&& f) {
+         handler h;
+         f(h);
++        return event{};
+     }
+     void memcpy(void* dst, const void* src, size_t n) { std::memcpy(dst, src, n); }
+     void memset(void* dst, int v, size_t n) { std::memset(dst, v, n); }
+diff -ruN a/tests/xmx_inspec_probe.cpp b/tests/xmx_inspec_probe.cpp
+--- a/tests/xmx_inspec_probe.cpp	2026-12-24 04:33:50.948333949 +0000
++++ b/tests/xmx_inspec_probe.cpp	2026-12-24 04:33:57.966344282 +0000
+@@ -527,13 +527,13 @@
+     const size_t scratch_worst = size_t(p.blocks_per_launch) *
+         (st.is_i8 ? (8 * 16) : (16 * 16)) * 4;
+     const size_t y_bytes = size_t(M) * size_t(N) * 4;
+-    const size_t a_bytes = size_t(p.pad_rows > M ? p.pad_rows : M) * size_t(K) *
++    const size_t a_bytes_est = size_t(p.pad_rows > M ? p.pad_rows : M) * size_t(K) *
+                            (st.is_i8 ? 1 : 2);
+     const size_t w_bytes = size_t(N) * size_t(K) * (st.is_i8 ? 1 : 2);
+     std::printf("  [step %s] blocks=%zd launches=%zd worst-case: scratch %zu B, "
+                 "y %zu B, a %zu B, w %zu B (guards %zu B / %zu B)\n", st.name,
+                 size_t(p.blocks), size_t(p.launches), scratch_worst, y_bytes,
+-                a_bytes, w_bytes, kGuardY, kGuardIn);
++                a_bytes_est, w_bytes, kGuardY, kGuardIn);
+     // phase 41: ASSERT every range against its allocation BEFORE launch — a
+     // step whose store/read range exceeds its buffer fails here, on the host,
+     // instead of faulting the engine on device. (This is the check that would
+@@ -588,13 +588,22 @@
+     // fill below writes y_bytes and the unpack stores y_bytes — the merged
+     // p41 probe allocated dy = y_ref.size() BYTES here, so these checks would
+     // have caught it host-side.
+-    if (y_bytes > g_y.data_bytes || a_bytes > g_a.data_bytes ||
+-        w_bytes > g_w.data_bytes) {
+-        std::printf("  [step %s] FAIL pre-launch range check: y %zu > %zu or "
+-                    "a %zu > %zu or w %zu > %zu\n", st.name, y_bytes,
++    // w is stored as int8 in g_w for BOTH paths (the bf16 mirror lives in the
++    // separate g_wbf16 buffer); w_bytes (2 B/elem for bf16) therefore checks
++    // the mirror allocation, not g_w. (phase 44 fix: the original single
++    // check against g_w.data_bytes failed on the very first bf16 step.)
++    // g_wbf16 is only allocated below (bf16 path); so only check it for bf16.
++    const bool w_alloc_ok = st.is_i8
++        ? (w_bytes <= g_w.data_bytes)
++        : (size_t(N) * size_t(K) <= g_w.data_bytes);
++    // For bf16 the mirror (2 B/elem) is allocated later; assert it after make.
++    if (y_bytes > g_y.data_bytes || a_bytes > g_a.data_bytes || !w_alloc_ok) {
++        std::printf("  [step %s] FAIL pre-launch range check: y %zu/%zu, "
++                    "a %zu/%zu, w %zu/%zu (w_i8 %zu)\n", st.name, y_bytes,
+                     g_y.data_bytes, a_bytes, g_a.data_bytes, w_bytes,
+-                    g_w.data_bytes);
++                    g_wbf16.data_bytes, g_w.data_bytes);
+         g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
++        g_abf16.free(q); g_wbf16.free(q);
+         return 1;
+     }
+     // upload inputs (through the guard-banded data windows)
+@@ -623,6 +632,13 @@
+             return 3;
+         }
+         q.memcpy(g_wbf16.data, wh.data(), wh.size() * 2).wait();
++        if (w_bytes > g_wbf16.data_bytes) {
++            std::printf("  [step %s] FAIL pre-launch range check: w %zu > wbf16 %zu\n",
++                        st.name, w_bytes, g_wbf16.data_bytes);
++            g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
++            g_abf16.free(q); g_wbf16.free(q);
++            return 1;
++        }
+     }
+     q.memcpy(g_w.data, w_i8.data(), w_i8.size()).wait();
+     q.memcpy(g_ws.data, ws.data(), ws.size() * 4).wait();
+@@ -699,6 +715,73 @@
+     const bool pass = e < (st.is_i8 ? 1e-6 : 1e-5);
+     std::printf("  [step %s] %s relL2 vs CPU = %.3e\n", st.name,
+                 pass ? "PASS" : "FAIL", e);
++    if (!pass) {
++        // phase 44 diagnostic (no extra launches): localize the error by
++        // row band and by tile column band so the failing step is identified
++        // from a single run instead of a blind retry.
++        double tot = 0.0;
++        for (double v : y_ref) tot += v * v;
++        const int64_t nband = (M + 15) / 16;   // bf16 tile row bands
++        for (int64_t b = 0; b < nband; ++b) {
++            double n2 = 0.0, d2 = 0.0;
++            for (int64_t m = b * 16; m < std::min<int64_t>(M, (b + 1) * 16); ++m)
++                for (int64_t n = 0; n < N; ++n) {
++                    const size_t i = size_t(m) * size_t(N) + size_t(n);
++                    n2 += double(y_ref[i]) * double(y_ref[i]);
++                    const double d = double(y_out[i]) - double(y_ref[i]);
++                    d2 += d * d;
++                }
++            std::printf("    [diag] m rows [%zd,%zd): relL2=%.3e share=%.3f\n",
++                        size_t(b * 16), size_t(std::min<int64_t>(M, (b + 1) * 16)),
++                        n2 > 0 ? std::sqrt(d2 / n2) : 0.0, tot > 0 ? n2 / tot : 0.0);
++        }
++        const int64_t ntiles = N / 16;
++        double worst = 0.0; int64_t worst_blk = -1;
++        int64_t bad_tiles = 0;
++        for (int64_t blk = 0; blk < p.blocks; ++blk) {
++            int64_t m0, n0;
++            xmx::tile_origin(ntiles, 16, 16, blk, &m0, &n0);
++            double n2 = 0.0, d2 = 0.0;
++            for (int64_t r = 0; r < 16 && m0 + r < M; ++r)
++                for (int64_t c = 0; c < 16; ++c) {
++                    const size_t i = size_t(m0 + r) * size_t(N) + size_t(n0 + c);
++                    n2 += double(y_ref[i]) * double(y_ref[i]);
++                    const double d = double(y_out[i]) - double(y_ref[i]);
++                    d2 += d * d;
++                }
++            const double te = n2 > 0 ? std::sqrt(d2 / n2) : 0.0;
++            if (te > 1e-4) { ++bad_tiles;
++                std::printf("    [diag] bad tile blk=%zd (launch %zd, slot %zd) "
++                            "m0=%zd n0=%zd relL2=%.3e\n", size_t(blk),
++                            size_t(blk / p.blocks_per_launch),
++                            size_t(blk % p.blocks_per_launch), size_t(m0),
++                            size_t(n0), te); }
++            if (te > worst) { worst = te; worst_blk = blk; }
++        }
++        std::printf("    [diag] tiles with relL2>1e-4: %zd / %zd; worst blk=%zd "
++                    "(relL2=%.3e)\n", size_t(bad_tiles), size_t(p.blocks),
++                    size_t(worst_blk), worst);
++        if (worst_blk >= 0) {
++            const int64_t b0 = worst_blk / ntiles, n0 = (worst_blk % ntiles) * 16;
++            std::printf("    [diag] worst tile = (m0=%zd, n0=%zd) [launch %zd, "
++                        "local slot %zd]\n", size_t(b0 * 16), size_t(n0),
++                        size_t(worst_blk / p.blocks_per_launch),
++                        size_t(worst_blk % p.blocks_per_launch));
++        }
++        // pointwise on the worst tile
++        if (worst_blk >= 0) {
++            int64_t m0, n0; xmx::tile_origin(ntiles, 16, 16, worst_blk, &m0, &n0);
++            for (int64_t r = 0; r < 2 && m0 + r < M; ++r) {
++                std::printf("    [diag] row %zd got:", size_t(m0 + r));
++                for (int64_t c = 0; c < 4; ++c)
++                    std::printf(" %.4g", y_out[size_t(m0 + r) * size_t(N) + size_t(n0 + c)]);
++                std::printf(" ref:");
++                for (int64_t c = 0; c < 4; ++c)
++                    std::printf(" %.4g", y_ref[size_t(m0 + r) * size_t(N) + size_t(n0 + c)]);
++                std::printf("\n");
++            }
++        }
++    }
+     g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+     g_abf16.free(q); g_wbf16.free(q);
+     return pass ? 0 : 1;

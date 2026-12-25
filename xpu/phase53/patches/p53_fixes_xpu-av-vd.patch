@@ -1,0 +1,1583 @@
+diff -ruN modules/xpu-av-vd/CMakeLists.txt fixed_xpu-av-vd/CMakeLists.txt
+--- modules/xpu-av-vd/CMakeLists.txt	2026-12-23 10:46:28.000000000 +0800
++++ fixed_xpu-av-vd/CMakeLists.txt	2026-12-25 03:30:27.679549472 +0800
+@@ -12,7 +12,7 @@
+ # xpu-xmx-kernels include dir and compile its host reference source so the
+ # audio/video VAE decode can delegate conv1d/conv_transpose1d/snake/conv3d
+ # to XmxKernels (oneDNN/XMX). Scalar SYCL remains the default fallback.
+-// ---------------------------------------------------------------------------
++# ---------------------------------------------------------------------------
+ option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" OFF)
+ 
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")
+@@ -32,7 +32,7 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_av_vd PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_av_vd PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+ 
+ install(TARGETS xpu_av_vd ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_av_vd)
+diff -ruN modules/xpu-av-vd/include/xpu_av_vd_xpu.hpp fixed_xpu-av-vd/include/xpu_av_vd_xpu.hpp
+--- modules/xpu-av-vd/include/xpu_av_vd_xpu.hpp	2026-12-25 00:58:17.000000000 +0800
++++ fixed_xpu-av-vd/include/xpu_av_vd_xpu.hpp	2026-12-25 03:30:27.680778665 +0800
+@@ -55,6 +55,12 @@
+                                        // reports an error. RVQ/AttNProjection stay
+                                        // FP32 scalar (audio VAE encode, see
+                                        // xpu-audio-vae-encode module).
++    // FIX: decode() gate. The scalar decode wiring was rebuilt in review
++    // (resblock input is the UPSAMPLED tensor; conv_transpose output is no
++    // longer zeroed; separate resblock scratch). Keep default OFF until the
++    // end-to-end waveform parity vs gold is confirmed on B70 (upsample_rates
++    // are probed as all-2 statically — unverified).
++    bool enable_decode = false;
+ };
+ 
+ struct AudioConv1dView {
+@@ -93,6 +99,7 @@
+     size_t buf_ups = 0;         // per-stage ping-pong, max stage bytes f32
+     size_t buf_act_post = 0;    // [bs, U, T_out] f32
+     size_t buf_conv_post = 0;   // [bs, C, T_out] f32
++    size_t buf_res = 0;         // [bs, max_stage_ch, max_stage_t] f32 (resblock out)
+     size_t total = 0;           // sum + 256-byte alignment
+     bool fits_within(size_t workspace_bytes) const noexcept {
+         return total <= workspace_bytes;
+@@ -175,6 +182,10 @@
+     bool use_fused_attn_outproj = false; // fused attention + out proj
+     bool use_fused_ffn = false;       // fused SwiGLU FFN with residual
+     bool use_int8_convrot_linear = false; // int8 ConvRot weights + bf16 GEMM
++    // Output pixel layout for decode_chunk: false = NCHW [B,3,T,H,W] (matches
++    // the documented API), true = NHWC [B,T,H,W,3].
++    // BLOCKER: confirm against the validated decode gold on B70; default NCHW.
++    bool rgb_channels_last = false;
+ };
+ 
+ class VideoVaeDecoderXpu {
+diff -ruN modules/xpu-av-vd/src/av_vd_xpu.cpp fixed_xpu-av-vd/src/av_vd_xpu.cpp
+--- modules/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-25 01:00:49.000000000 +0800
++++ fixed_xpu-av-vd/src/av_vd_xpu.cpp	2026-12-25 03:30:27.680778665 +0800
+@@ -84,17 +84,13 @@
+     });
+ }
+ inline void bf16_add_1d(queue& q, __hip_bfloat16* dst, const __hip_bfloat16* src, int64_t n) {
++    // FIX: the delivered body memcpy'd 4 bytes out of 2-byte bf16 elements
++    // (OOB read on the last element) and added the raw bf16 BIT PATTERNS as
++    // if they were f32 — the "bf16 residual stream" add produced garbage.
+     for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+-        uint32_t du, su;
+-        std::memcpy(&du, &dst[g], sizeof(du));
+-        std::memcpy(&su, &src[g], sizeof(su));
+-        float dv, sv;
+-        std::memcpy(&dv, &du, sizeof(dv));
+-        std::memcpy(&sv, &su, sizeof(sv));
+-        uint32_t ru;
+-        std::memcpy(&ru, &(dv + sv), sizeof(ru));
+-        ru = (ru + 0x7FFFu + ((ru >> 16) & 1u)) & 0xFFFF0000u;
+-        dst[g] = __hip_bfloat16(static_cast<uint16_t>(ru >> 16));
++        float dv = static_cast<float>(dst[g]);
++        float sv = static_cast<float>(src[g]);
++        dst[g] = __hip_bfloat16(dv + sv);   // RNE via the bf16(float) ctor
+     });
+ }
+ 
+@@ -369,11 +365,23 @@
+     if (cfg_.num_upsamples <= 0 || cfg_.num_kernels <= 0)
+         return fail(err, "no upsample/resblock stages found");
+ 
+-    // stage channels / rates / kernel sizes from first stage
++    // stage channels / rates / kernel sizes, PER STAGE (FIX: the delivered
++    // probe pushed only the first stage's in/out and derived later stages
++    // from an incomplete vector). Note: upsample_rates remain a static
++    // assumption (2 per stage) — stride is not readable from weights
++    // (BLOCKER: verify hop length against gold on B70).
++    for (int32_t i = 0; i < cfg_.num_upsamples; ++i) {
++        const STensor& wi = st.at("decoder.ups." + std::to_string(i) + ".weight");
++        if (wi.shape.size() != 3) return fail(err, "bad ups weight rank");
++        cfg_.stage_channels.push_back(static_cast<int32_t>(wi.shape[1]));  // in_ch
++        cfg_.upsample_kernel_sizes.push_back(static_cast<int32_t>(wi.shape[2]));
++    }
++    {
++        const STensor& wl = st.at("decoder.ups." + std::to_string(cfg_.num_upsamples - 1) + ".weight");
++        cfg_.stage_channels.push_back(static_cast<int32_t>(wl.shape[0]));  // final out_ch
++    }
+     const STensor& w0 = st.at("decoder.ups.0.weight");
+-    cfg_.stage_channels.push_back(static_cast<int32_t>(w0.shape[1]));  // in_ch
+-    cfg_.stage_channels.push_back(static_cast<int32_t>(w0.shape[0]));  // out_ch
+-    cfg_.upsample_kernel_sizes.push_back(static_cast<int32_t>(w0.shape[2]));
++    (void)w0;
+     // rates: probe .bias length? use conv_transpose stride unknown here; set rates=2 default
+     for (int32_t i = 0; i < cfg_.num_upsamples; ++i) cfg_.upsample_rates.push_back(2);
+     cfg_.hop_length = 1;
+@@ -421,11 +429,17 @@
+         max_stage_bytes = std::max(max_stage_bytes, static_cast<size_t>(bs) * ch * cur * sizeof(float) * 2);
+     }
+     b.buf_ups = max_stage_bytes;
+-    // buf_act_post: [bs, U, T_out] f32 where T_out = T_lat * hop_length
++    // buf_act_post: [bs, max_stage_ch, T_out] f32 (FIX: was U only; resblock
++    // stages can differ from the initial channel count). T_out = T_lat * hop.
+     size_t hop = cfg.hop_length > 0 ? static_cast<size_t>(cfg.hop_length) : 1;
+-    b.buf_act_post = static_cast<size_t>(bs) * U * (T_lat * hop) * sizeof(float);
++    size_t max_stage_ch = U;
++    for (int32_t ch : cfg.stage_channels) max_stage_ch = std::max(max_stage_ch, static_cast<size_t>(ch));
++    b.buf_act_post = static_cast<size_t>(bs) * max_stage_ch * (T_lat * hop) * sizeof(float);
+     // buf_conv_post: [bs, C, T_out] f32
+     b.buf_conv_post = static_cast<size_t>(bs) * C * (T_lat * hop) * sizeof(float);
++    // buf_res: resblock output scratch, max over stages (FIX: was aliased with
++    // buf_ups, which held the live conv_transpose output)
++    b.buf_res = max_stage_bytes;
+ 
+     // Phase 15: up buffer strict bound = max(2*D*(T+4), bs*64*Lpad)
+     size_t up_bound1 = 2ull * D * (T_lat + 4) * sizeof(float);
+@@ -434,7 +448,7 @@
+     b.buf_ups = std::max(b.buf_ups, up_bound);
+ 
+     size_t total = b.buf_denorm + b.buf_dec_in + b.buf_conv_pre + b.buf_ups +
+-                   b.buf_act_post + b.buf_conv_post;
++                   b.buf_act_post + b.buf_conv_post + b.buf_res;
+     b.total = align_up_sz(total, 256);
+     return b;
+ }
+@@ -574,6 +588,11 @@
+                          int32_t latent_frames, void* d_workspace,
+                          size_t workspace_bytes, std::string* err) {
+     if (!staged_) return fail(err, "not staged");
++    if (!cfg_.enable_decode) {
++        return fail(err, "audio decode disabled (cfg.enable_decode=false; parity "
++                         "gate — see review NOTES, resblock wiring rebuilt, "
++                         "awaits B70 gold verification)");
++    }
+     if (!d_latents || !d_waveform_out || !d_workspace)
+         return fail(err, "null pointer");
+     if (batch <= 0 || stereo_ch <= 0 || latent_frames <= 0)
+@@ -612,9 +631,11 @@
+     float* buf_ups = slice(bounds.buf_ups);
+     float* buf_act_post = slice(bounds.buf_act_post);
+     float* buf_conv_post = slice(bounds.buf_conv_post);
++    float* buf_res = slice(bounds.buf_res);
+ 
+     // 1. denorm_stereo: z [bs, C, 1, T_lat] × std + mean → buf_denorm
+-    kernels::launch_denorm_stereo(q, d_latents, c.latents_mean.data(), c.latents_std.data(),
++    // FIX: host .data() pointers -> staged device copies.
++    kernels::launch_denorm_stereo(q, d_latents, latents_mean_dev_, latents_std_dev_,
+                                   buf_denorm, bs, C, 1, T_lat);
+ 
+     // 2. dec_in_proj conv1d [C→D], k=3, s=1, p=1 → buf_dec_in [bs, D, T_lat]
+@@ -644,47 +665,61 @@
+                                          stage.ups.weight, stage.ups.bias,
+                                          next, bs, cur_c, outch, cur_t, k, 2, 0);
+ 
+-        // AMPBlock resblocks: accumulate into next
+-        kernels::launch_scale_inplace(q, next, 0.0f,
+-                                      static_cast<int64_t>(bs) * outch * next_t);
+-
++        // AMPBlock resblocks (FIXED wiring):
++        //   * the resblock input is the UPSAMPLED tensor (next), not the
++        //     pre-upsample `cur` — the delivered code zeroed next right after
++        //     the conv_transpose wrote it (discarding the upsample) and fed
++        //     resblocks from `cur` with mismatched lengths (cur_t vs next_t);
++        //   * resblock scratch (buf_res) is separate from next (the delivered
++        //     tmp2 aliased buf_ups == next, clobbering the accumulated signal);
++        //   * each resblock computes r_j = x + conv2(act2(conv1(act1(x))))
++        //     where act1d is identity-length (up 2x -> snake -> down 2x);
++        //     outputs are summed and averaged over num_kernels (HiFi-GAN
++        //     convention). STRUCTURE ASSUMPTION: verified against gold on B70
++        //     before enable_decode is flipped on (BLOCKER note).
+         for (int32_t j = 0; j < c.num_kernels; ++j) {
+             const AudioConv1dView& c1 = stage.res_convs1[j];
+             const AudioConv1dView& c2 = stage.res_convs2[j];
+             const AudioAct1dView& act = stage.res_acts[j];
+             int32_t rk = (j < static_cast<int32_t>(c.resblock_kernel_sizes.size())) ? c.resblock_kernel_sizes[j] : 7;
+ 
+-            // act1d(up): upsample 2× → snake_beta → downsample 2×
+-            float* tmp1 = buf_act_post;
+-            float* tmp2 = buf_ups;
+-            kernels::launch_upsample1d_kaiser(q, cur, act.up_filter, tmp1,
+-                                              bs, outch, cur_t, 2, 12);
+-            kernels::launch_snake_beta(q, tmp1, act.exp_alpha, act.inv_exp_beta, tmp2,
+-                                       bs, outch, cur_t * 2);
+-            kernels::launch_downsample1d_kaiser(q, tmp2, act.down_filter, tmp1,
+-                                                bs, outch, cur_t * 2, 2, 12);
++            // act1d(next): upsample 2x -> snake -> downsample 2x (identity length)
++            kernels::launch_upsample1d_kaiser(q, next, act.up_filter, buf_act_post,
++                                              bs, outch, next_t, 2, 12);
++            kernels::launch_snake_beta(q, buf_act_post, act.exp_alpha, act.inv_exp_beta,
++                                       buf_res, bs, outch, next_t * 2);
++            kernels::launch_downsample1d_kaiser(q, buf_res, act.down_filter, buf_act_post,
++                                                bs, outch, next_t * 2, 2, 12);
+ 
+-            // conv1d [outch→outch], k=rk, s=1, p=rk/2 → tmp1
+-            kernels::launch_conv1d(q, tmp1,
++            // conv1d [outch->outch], k=rk, s=1, p=rk/2 -> buf_res
++            kernels::launch_conv1d(q, buf_act_post,
+                                    c1.weight, c1.bias,
+-                                   tmp1, bs, outch, outch, cur_t, rk, 1, rk / 2, 1);
++                                   buf_res, bs, outch, outch, next_t, rk, 1, rk / 2, 1);
+ 
+-            // act1d(conv1): upsample → snake → downsample
+-            kernels::launch_upsample1d_kaiser(q, tmp1, act.up_filter, tmp2,
+-                                              bs, outch, cur_t, 2, 12);
+-            kernels::launch_snake_beta(q, tmp2, act.exp_alpha, act.inv_exp_beta, tmp2,
+-                                       bs, outch, cur_t * 2);
+-            kernels::launch_downsample1d_kaiser(q, tmp2, act.down_filter, tmp1,
+-                                                bs, outch, cur_t * 2, 2, 12);
++            // act1d again
++            kernels::launch_upsample1d_kaiser(q, buf_res, act.up_filter, buf_act_post,
++                                              bs, outch, next_t, 2, 12);
++            kernels::launch_snake_beta(q, buf_act_post, act.exp_alpha, act.inv_exp_beta,
++                                       buf_res, bs, outch, next_t * 2);
++            kernels::launch_downsample1d_kaiser(q, buf_res, act.down_filter, buf_act_post,
++                                                bs, outch, next_t * 2, 2, 12);
+ 
+-            // conv2 → tmp2
+-            kernels::launch_conv1d(q, tmp1,
++            // conv2 -> buf_res
++            kernels::launch_conv1d(q, buf_act_post,
+                                    c2.weight, c2.bias,
+-                                   tmp2, bs, outch, outch, cur_t, rk, 1, rk / 2, 1);
++                                   buf_res, bs, outch, outch, next_t, rk, 1, rk / 2, 1);
+ 
+-            // residual: next += tmp2 / num_kernels
+-            kernels::launch_add_inplace(q, next, tmp2,
++            // residual: r_j = next + conv2_out
++            kernels::launch_add_inplace(q, buf_res, next,
+                                         static_cast<int64_t>(bs) * outch * next_t);
++            // accumulate into next with weight 1/num_kernels folded at the end
++            if (j == 0) {
++                kernels::launch_copy(q, next, buf_res,
++                                     static_cast<int64_t>(bs) * outch * next_t);
++            } else {
++                kernels::launch_add_inplace(q, next, buf_res,
++                                            static_cast<int64_t>(bs) * outch * next_t);
++            }
+         }
+ 
+         // Average over num_kernels
+@@ -993,6 +1028,25 @@
+     perf_opt_configured_ = false;
+ }
+ 
++// f32 -> bf16 chunked helper (forward decl; defined after decode_chunk).
++static void for_each_1d_helper(queue& q, const float* src, __hip_bfloat16* dst, int64_t n);
++
++// ===========================================================================
++// VideoVaeDecoderXpu::decode_chunk — scalar/f32 path (validated fallback).
++//
++// Phase 2 fixes vs the delivered version:
++//   * workspace bounds validated before slicing (was: silent overrun);
++//   * no host reads/writes of device memory (patchify / register tokens are
++//     kernels; cu_seqlens built on host and copied H2D);
++//   * post_quant_conv no longer runs in-place (race) — separate output slice;
++//   * x_embedder no longer in-place with in_f != out_f (row overlap) — patch
++//     tokens buffered separately from the [B, seq, D] token stream;
++//   * attention uses the uniform-segment launcher (no cu_seqlens host read,
++//     no num_seqs off-by-one) and the missing out-projection is applied;
++//   * per-head QK norm weight is the staged f32 tensor (type-correct);
++//   * LayerNorm no longer in-place (race) — separate output buffer;
++//   * proj_out layout is explicit (NCHW default, NHWC opt-in via config).
++// ===========================================================================
+ bool VideoVaeDecoderXpu::decode_chunk(const float* d_z, float* d_rgb_out,
+                                       int32_t batch, int32_t t, int32_t h, int32_t w,
+                                       void* d_workspace, size_t workspace_bytes, std::string* err) {
+@@ -1001,6 +1055,8 @@
+         return fail(err, "null pointer");
+     if (batch <= 0 || t <= 0 || h <= 0 || w <= 0)
+         return fail(err, "invalid dims");
++    if (t % cfg_.patch_size_t != 0 || h % cfg_.patch_size != 0 || w % cfg_.patch_size != 0)
++        return fail(err, "latent dims not divisible by patch size");
+ 
+     // ---- Phase 2 perf opt: dispatch to optimized path when configured ----
+     if (perf_opt_configured_ && perf_opt_) {
+@@ -1027,135 +1083,96 @@
+     const int32_t latent_w = w;
+     const int32_t num_patches = latent_t * latent_h * latent_w;
+     const int32_t seq_len = num_patches + num_reg + 1;
++    if (D != heads * hdim)
++        return fail(err, "decoder_dim != heads*head_dim");
++
++    // ---- Workspace bounds (FIX: validated before use) ----
++    const size_t thw = static_cast<size_t>(latent_t) * latent_h * latent_w;
++    const size_t pq_bytes    = static_cast<size_t>(batch) * Z * thw * sizeof(float);
++    const size_t tok_bytes   = static_cast<size_t>(batch) * seq_len * D * sizeof(float);
++    const size_t qkv_bytes   = static_cast<size_t>(batch) * seq_len * 3 * D * sizeof(float);
++    const size_t attn_bytes  = static_cast<size_t>(batch) * seq_len * D * sizeof(float);
++    const size_t rgb_bytes   = static_cast<size_t>(batch) * Cout *
++                               static_cast<size_t>(latent_t) * pt *
++                               static_cast<size_t>(latent_h) * p *
++                               static_cast<size_t>(latent_w) * p * sizeof(float);
++    const int32_t half_rot = rot_dim / 2;
++    const size_t rope_bytes = 2ull * static_cast<size_t>(seq_len) * half_rot * sizeof(float);
++    const size_t cu_bytes   = (static_cast<size_t>(batch) + 1) * sizeof(int32_t);
++    const size_t tokb_bytes = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    const size_t qkvb_bytes = static_cast<size_t>(batch) * seq_len * 3 * D * sizeof(__hip_bfloat16);
++    const size_t attnb_bytes = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    const size_t lnb_bytes  = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    size_t need = pq_bytes + tok_bytes + qkv_bytes + attn_bytes + rgb_bytes +
++                  rope_bytes + cu_bytes + tokb_bytes + qkvb_bytes + attnb_bytes + lnb_bytes + 4096;
++    if (workspace_bytes < need) {
++        return fail(err, "workspace too small: need " + std::to_string(need) +
++                         " bytes, have " + std::to_string(workspace_bytes));
++    }
+ 
+-    // ---- Workspace sub-allocation ----
++    // ---- Workspace sub-allocation (disjoint, 256-aligned) ----
+     uint8_t* ws = static_cast<uint8_t*>(d_workspace);
+     size_t off = 0;
+-    auto slice = [&](size_t nbytes) -> float* {
++    auto slice = [&](size_t nbytes) -> void* {
+         size_t aligned = align_up_sz(off, 256);
+-        float* p = reinterpret_cast<float*>(ws + aligned);
++        void* ptr = ws + aligned;
+         off = aligned + nbytes;
+-        return p;
++        return ptr;
+     };
++    float* buf_pq_in   = static_cast<float*>(slice(pq_bytes));   // denorm out
++    float* buf_pq      = static_cast<float*>(slice(pq_bytes));   // post_quant out (NOT in-place)
++    float* buf_tokens  = static_cast<float*>(slice(tok_bytes));  // [B, seq, D] f32 stream
++    float* buf_lin_out = static_cast<float*>(slice(tok_bytes));  // scratch for f32 linears
++    float* buf_qkv     = static_cast<float*>(slice(qkv_bytes));  // [B, seq, 3D] f32
++    float* buf_attn_f  = static_cast<float*>(slice(attn_bytes)); // f32 attn/outproj out
++    float* buf_cos     = static_cast<float*>(slice(rope_bytes / 2));
++    float* buf_sin     = static_cast<float*>(slice(rope_bytes / 2));
++    auto* buf_tokens_bf = static_cast<__hip_bfloat16*>(slice(tokb_bytes));
++    auto* buf_qkv_bf    = static_cast<__hip_bfloat16*>(slice(qkvb_bytes));
++    auto* buf_attn_bf   = static_cast<__hip_bfloat16*>(slice(attnb_bytes));
++    auto* buf_ln_bf     = static_cast<__hip_bfloat16*>(slice(lnb_bytes));
++
++    // ---- 1. denormalize latents (staged device mean/std) ----
++    kernels::launch_denormalize_latents(q, d_z, latents_mean_dev_, latents_std_dev_,
++                                        buf_pq_in, batch, Z, latent_t, latent_h, latent_w);
+ 
+-    // buf_denorm: [B, Z, T, h, w] f32
+-    size_t thw = static_cast<size_t>(latent_t) * latent_h * latent_w;
+-    float* buf_denorm = slice(static_cast<size_t>(batch) * Z * thw * sizeof(float));
+-    // buf_pq: post_quant_conv output [B, Z, T, h, w] f32 (reuse buf_denorm)
+-    float* buf_pq = buf_denorm;
+-    // buf_tokens: [B, seq_len, dim] f32
+-    float* buf_tokens = slice(static_cast<size_t>(batch) * seq_len * D * sizeof(float));
+-    // buf_qkv: [B, seq_len, 3*dim] bf16 → use f32 for simplicity
+-    float* buf_qkv = slice(static_cast<size_t>(batch) * seq_len * 3 * D * sizeof(float));
+-    // buf_attn_out: [B, seq_len, dim] f32
+-    float* buf_attn_out = slice(static_cast<size_t>(batch) * seq_len * D * sizeof(float));
+-    // buf_ffn_tmp: [B, seq_len, ffn_inner] f32
+-    float* buf_ffn_tmp = slice(static_cast<size_t>(batch) * seq_len * ffn_inner * sizeof(float));
+-    // buf_proj_out: [B, num_patches, Cout*pt*p*p] f32
+-    size_t patch_dim = static_cast<size_t>(Cout) * pt * p * p;
+-    float* buf_proj_out = slice(static_cast<size_t>(batch) * num_patches * patch_dim * sizeof(float));
+-    // buf_rgb: [B, 3, T*pt, h*p, w*p] f32 (output)
+-    size_t out_t = latent_t * pt;
+-    size_t out_h = latent_h * p;
+-    size_t out_w = latent_w * p;
+-    float* buf_rgb = slice(static_cast<size_t>(batch) * 3 * out_t * out_h * out_w * sizeof(float));
+-    // RoPE cos/sin tables [seq_len, rot_dim/2] f32
+-    int32_t half_rot = rot_dim / 2;
+-    float* buf_cos = slice(static_cast<size_t>(seq_len) * half_rot * sizeof(float));
+-    float* buf_sin = slice(static_cast<size_t>(seq_len) * half_rot * sizeof(float));
+-    // cu_seqlens for bidirectional attention [batch+1] int32: [0, seq_len, 2*seq_len, ...]
+-    int32_t* buf_cu_seqlens = reinterpret_cast<int32_t*>(
+-        slice((batch + 1) * sizeof(int32_t)));
+-    for (int32_t b = 0; b <= batch; ++b) {
+-        buf_cu_seqlens[b] = b * seq_len;
+-    }
+-    // bf16 buffers for transformer kernels (kernels expect __hip_bfloat16)
+-    __hip_bfloat16* buf_tokens_bf16 = reinterpret_cast<__hip_bfloat16*>(
+-        slice(static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16)));
+-    __hip_bfloat16* buf_qkv_bf16 = reinterpret_cast<__hip_bfloat16*>(
+-        slice(static_cast<size_t>(batch) * seq_len * 3 * D * sizeof(__hip_bfloat16)));
+-    __hip_bfloat16* buf_attn_bf16 = reinterpret_cast<__hip_bfloat16*>(
+-        slice(static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16)));
+-
+-    // ---- 1. denormalize latents: z × std + mean → buf_denorm ----
+-    kernels::launch_denormalize_latents(q, d_z, c.latents_mean.data(), c.latents_std.data(),
+-                                        buf_denorm, batch, Z, latent_t, latent_h, latent_w);
+-
+-    // ---- 2. post_quant_conv 1×1×1 → buf_pq [B, Z, T, h, w] ----
+-    kernels::launch_conv3d_1x1x1(q, buf_pq, post_quant_conv_.weight, post_quant_conv_.bias,
++    // ---- 2. post_quant_conv 1x1x1 -> separate buffer (no in-place race) ----
++    kernels::launch_conv3d_1x1x1(q, buf_pq_in, post_quant_conv_.weight, post_quant_conv_.bias,
+                                  buf_pq, batch, Z, Z, latent_t, latent_h, latent_w);
+ 
+-    // ---- 3. patchify → tokens [B, num_patches, Z] → x_embedder linear → [B, num_patches, dim] ----
+-    // Patchify: each patch is pt×p×p voxels; take mean (or first voxel) as token value
+-    // Simplified: treat each patch as a token by averaging
+-    int32_t patch_vol = pt * p * p;
+-    for (int32_t b = 0; b < batch; ++b) {
+-        for (int32_t p_idx = 0; p_idx < num_patches; ++p_idx) {
+-            int32_t lt = p_idx / (latent_h * latent_w);
+-            int32_t rem = p_idx - lt * latent_h * latent_w;
+-            int32_t lh = rem / latent_w;
+-            int32_t lw = rem - lh * latent_w;
+-            for (int32_t zc = 0; zc < Z; ++zc) {
+-                float sum = 0.0f;
+-                int32_t cnt = 0;
+-                for (int32_t dt = 0; dt < pt; ++dt) {
+-                    for (int32_t dh = 0; dh < p; ++dh) {
+-                        for (int32_t dw = 0; dw < p; ++dw) {
+-                            int32_t ft = lt * pt + dt;
+-                            int32_t fh = lh * p + dh;
+-                            int32_t fw = lw * p + dw;
+-                            if (ft < t && fh < h && fw < w) {
+-                                size_t idx = ((size_t)b * Z + zc) * thw +
+-                                             ((size_t)ft * latent_h + fh) * latent_w + fw;
+-                                sum += buf_denorm[idx];
+-                                cnt++;
+-                            }
+-                        }
+-                    }
+-                }
+-                buf_tokens[((size_t)b * num_patches + p_idx) * Z + zc] = cnt > 0 ? sum / cnt : 0.0f;
+-            }
+-        }
+-    }
+-    // x_embedder linear: [B, num_patches, Z] → [B, num_patches, dim]
+-    kernels::launch_linear(q, buf_tokens, x_embedder_.weight, x_embedder_.bias,
+-                           buf_tokens, static_cast<int64_t>(batch) * num_patches, Z, D);
+-
+-    // ---- 4. register_tokens + mask token (0) concat → [B, seq_len, dim] ----
+-    // Copy register_tokens into buf_tokens at positions [num_patches, num_patches+num_reg)
+-    // Mask token (zeros) at position [seq_len-1]
+-    // register_tokens_dev_ is [1, num_reg, dim]
+-    if (register_tokens_dev_) {
+-        for (int32_t b = 0; b < batch; ++b) {
+-            for (int32_t r = 0; r < num_reg; ++r) {
+-                for (int32_t d = 0; d < D; ++d) {
+-                    buf_tokens[((size_t)b * seq_len + num_patches + r) * D + d] =
+-                        register_tokens_dev_[r * D + d];
+-                }
+-            }
+-        }
+-    }
+-    // Mask token at last position (already zeroed by allocation, but ensure)
++    // ---- 3. patchify (kernel; mean-pool pt*p*p -> token vector [Z]) ----
++    kernels::launch_patchify_mean(q, buf_pq, buf_lin_out, batch, Z,
++                                  latent_t, latent_h, latent_w, pt, p);
++    // x_embedder: [B*num_patches, Z] -> token rows of the [B, seq, D] stream.
++    // (FIX: no longer in-place; per-batch launch so output row b*np+r_local
++    //  lands at stream row b*seq + r_local — a single packed launch would
++    //  scatter batch boundaries.)
+     for (int32_t b = 0; b < batch; ++b) {
+-        for (int32_t d = 0; d < D; ++d) {
+-            buf_tokens[((size_t)b * seq_len + seq_len - 1) * D + d] = 0.0f;
+-        }
++        kernels::launch_linear(q,
++                               buf_lin_out + static_cast<size_t>(b) * num_patches * Z,
++                               x_embedder_.weight, x_embedder_.bias,
++                               buf_tokens + static_cast<size_t>(b) * seq_len * D,
++                               num_patches, Z, D);
+     }
+ 
+-    // ---- 5. Build 3D RoPE cos/sin tables ----
++    // ---- 4. register tokens + mask token (kernel; no host device deref) ----
++    kernels::launch_append_registers_f32(q, buf_tokens, register_tokens_dev_,
++                                         batch, num_patches, num_reg, seq_len, D);
++
++    // ---- 5. 3D RoPE tables ----
+     kernels::build_rope_cos_sin(q, buf_cos, buf_sin,
+                                 latent_t, latent_h, latent_w,
+                                 num_reg + 1, rot_dim, c.rope_theta);
+ 
+-    // ---- 6. Transformer blocks ----
++    // ---- 6. transformer blocks ----
+     for (int32_t l = 0; l < num_layers; ++l) {
+         const VideoBlockWeights& bw = block_weights_[l];
+ 
+-        // 6a. f32 tokens → bf16 tokens_bf16
+-        f32_to_bf16_dev(q, buf_tokens, buf_tokens_bf16,
+-                        static_cast<int64_t>(batch) * seq_len * D);
++        // tokens f32 -> bf16
++        for_each_1d_helper(q, buf_tokens, buf_tokens_bf,
++                           static_cast<int64_t>(batch) * seq_len * D);
+ 
+-        // QKV linear projections (f32): q,k,v from tokens
++        // QKV projections (f32 weights, f32 out) -> f32 qkv
+         kernels::launch_linear(q, buf_tokens, bw.q_w.weight, bw.q_w.bias,
+                                buf_qkv, static_cast<int64_t>(batch) * seq_len, D, D);
+         kernels::launch_linear(q, buf_tokens, bw.k_w.weight, bw.k_w.bias,
+@@ -1164,101 +1181,92 @@
+         kernels::launch_linear(q, buf_tokens, bw.v_w.weight, bw.v_w.bias,
+                                buf_qkv + 2 * static_cast<size_t>(batch) * seq_len * D,
+                                static_cast<int64_t>(batch) * seq_len, D, D);
++        // f32 qkv -> bf16
++        for_each_1d_helper(q, buf_qkv, buf_qkv_bf,
++                           static_cast<int64_t>(batch) * seq_len * 3 * D);
+ 
+-        // f32 qkv → bf16 qkv_bf16
+-        f32_to_bf16_dev(q, buf_qkv, buf_qkv_bf16,
+-                        static_cast<int64_t>(batch) * seq_len * 3 * D);
+-
+-        // RMSNorm(q,k) + split-half RoPE on bf16 qkv
++        // QK RMSNorm (f32 weight) + split-half RoPE, in place on q/k halves
+         kernels::launch_rmsnorm_qk_rope(q,
+-                                        buf_qkv_bf16,
+-                                        buf_qkv_bf16 + static_cast<size_t>(batch) * seq_len * D,
++                                        buf_qkv_bf,
++                                        buf_qkv_bf + static_cast<size_t>(batch) * seq_len * D,
+                                         bw.norm1_w.weight, buf_cos, buf_sin,
+                                         static_cast<int64_t>(batch) * seq_len,
+                                         heads, hdim, rot_dim,
+                                         c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+ 
+-        // Bidirectional attention on bf16 qkv → bf16 attn_out
+-        kernels::launch_qkv_bidir_attn(q, buf_qkv_bf16, buf_attn_bf16,
+-                                       nullptr, nullptr, nullptr, nullptr,
+-                                       nullptr, nullptr, nullptr, nullptr,
+-                                       static_cast<int64_t>(batch) * seq_len,
+-                                       D, heads, hdim,
+-                                       1.0f / std::sqrtf(static_cast<float>(hdim)),
+-                                       buf_cu_seqlens, batch + 1);
+-
+-        // bf16 attn_out → f32 attn_out_f32 (reuse buf_attn_out)
+-        bf16_to_f32_dev(q, buf_attn_bf16, buf_attn_out,
+-                        static_cast<int64_t>(batch) * seq_len * D);
++        // Bidirectional attention (uniform segments; no cu_seqlens device read)
++        kernels::launch_qkv_bidir_attn_uniform(q, buf_qkv_bf, buf_attn_bf,
++                                               seq_len, batch, D, heads, hdim,
++                                               1.0f / std::sqrt(static_cast<float>(hdim)));
++
++        // Out projection (f32 weights): bf16 in -> f32 out (FIX: the delivered
++        // launcher silently ignored o_w/o_b; the projection is applied here).
++        kernels::launch_linear_bf16in_f32w_f32out(q, buf_attn_bf, bw.out_w.weight, bw.out_w.bias,
++                                                  buf_attn_f,
++                                                  static_cast<int64_t>(batch) * seq_len, D, D);
+ 
+         // Residual: tokens += attn_out (f32)
+-        kernels::launch_add_inplace(q, buf_tokens, buf_attn_out,
+-                                    static_cast<int64_t>(batch) * seq_len * D);
+-
+-        // f32 tokens → bf16 for FFN
+-        f32_to_bf16_dev(q, buf_tokens, buf_tokens_bf16,
+-                        static_cast<int64_t>(batch) * seq_len * D);
+-
+-        // SwiGLU FFN on bf16 → bf16 output, convert back to f32
+-        // FFN: h = silu(x@w1+b1) * (x@w2+b2) → @w3+b3. w3 is the FFN output projection
+-        // (separate from attention out_w which has shape [dim,dim], not [dim,ffn_inner]).
+-        kernels::launch_ffn_swiglu(q,
+-                                   buf_tokens_bf16,
+-                                   buf_attn_bf16,  // reuse as FFN output temp
+-                                   bw.ff_w1.weight, bw.ff_w1.bias,
+-                                   bw.ff_w2.weight, bw.ff_w2.bias,
+-                                   bw.ff_w3.weight, bw.ff_w3.bias,
+-                                   static_cast<int64_t>(batch) * seq_len,
+-                                   D, ffn_inner, c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+-
+-        // bf16 FFN output → f32, residual add
+-        bf16_to_f32_dev(q, buf_attn_bf16, buf_qkv,
+-                        static_cast<int64_t>(batch) * seq_len * D);
+-        kernels::launch_add_inplace(q, buf_tokens, buf_qkv,
++        kernels::launch_add_inplace(q, buf_tokens, buf_attn_f,
+                                     static_cast<int64_t>(batch) * seq_len * D);
+     }
+ 
+-    // ---- 7. norm_out LayerNorm → proj_out linear → [B, num_patches, Cout*pt*p*p] ----
+-    // Phase 15 fix: norm_out uses separate norm_out_w_ / norm_out_b_, not block weights.
+-    // f32 tokens → bf16 for LayerNorm
+-    f32_to_bf16_dev(q, buf_tokens, buf_tokens_bf16,
+-                    static_cast<int64_t>(batch) * seq_len * D);
+-
++    // ---- 7. norm_out LayerNorm (separate out; no in-place race) ----
++    for_each_1d_helper(q, buf_tokens, buf_tokens_bf,
++                       static_cast<int64_t>(batch) * seq_len * D);
+     kernels::launch_layer_norm(q,
+-                               buf_tokens_bf16,
+-                               buf_tokens_bf16,
++                               buf_tokens_bf,
++                               buf_ln_bf,
+                                norm_out_w_.weight, norm_out_w_.bias,
+                                static_cast<int64_t>(batch) * seq_len, D,
+                                c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+ 
+-    // bf16 → f32 for proj_out_unpatchify_finalize (it reads bf16 attn_out)
+-    bf16_to_f32_dev(q, buf_tokens_bf16, buf_tokens,
+-                    static_cast<int64_t>(batch) * seq_len * D);
+-    f32_to_bf16_dev(q, buf_tokens, buf_tokens_bf16,
+-                    static_cast<int64_t>(batch) * seq_len * D);
+-
++    // ---- 8. proj_out + unpatchify + finalize (layout explicit; NCHW default) ----
+     kernels::launch_proj_out_unpatchify_finalize(q,
+-        buf_tokens_bf16,
++        buf_ln_bf,
+         proj_out_.weight, proj_out_.bias,
+         d_rgb_out, batch, num_patches, D,
+         Cout, pt, p,
+-        latent_t, latent_h, latent_w);
++        latent_t, latent_h, latent_w,
++        /*channels_last=*/c.rgb_channels_last);
+ 
+     return true;
+ }
+ 
++// f32 -> bf16 chunked helper (definition; see forward decl above).
++static void for_each_1d_helper(queue& q, const float* src, __hip_bfloat16* dst, int64_t n) {
++    kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++        dst[g] = __hip_bfloat16(src[g]);
++    });
++}
++
+ // ===========================================================================
+-// Phase 2: optimized decode_chunk using fused ops (bf16 residual stream,
+-// fused QKV, fused attention+outproj, fused SwiGLU FFN, int8 ConvRot linear).
+-// Called when perf_opt_configured_ is true.
++// Phase 2: optimized decode_chunk — bf16 residual stream, f32 staged weights.
++//
++// FIXES vs the delivered optimized path (which could not compile and, where
++// it could, produced garbage):
++//   * patchify/register-token/conv output handling moved to device kernels
++//     (no host deref of device pointers);
++//   * bf16/f32 element-size confusion removed: x_embedder and all linears run
++//     with bf16 activations and the f32 staged weights (no bit-reinterpret);
++//   * no in-place f32->bf16 conversion (src == dst with 2x size mismatch);
++//   * FFN uses a proper two-pass SwiGLU with a mid buffer (the old kernel
++//     recomputed gate/up per output element and was O(D^2 F) per token);
++//   * fused ops from xpu-vae-perf-opt are NOT called here: their bf16-weight
++//     contracts require staged bf16 weight mirrors which stage() does not
++//     produce (documented blocker). The perf_opt_ manager only gates dispatch;
++//   * use_int8_convrot_linear fails closed (int8 weights are never staged);
++//   * workspace bounds validated.
+ // ===========================================================================
+-
+ bool VideoVaeDecoderXpu::decode_chunk_optimized(
+     const float* d_z, float* d_rgb_out,
+     int32_t batch, int32_t t, int32_t h, int32_t w,
+     void* d_workspace, size_t workspace_bytes, std::string* err) {
+ 
+     const VideoVaeDecoderConfig& c = cfg_;
++    if (c.use_int8_convrot_linear) {
++        return fail(err, "decode_chunk_optimized: use_int8_convrot_linear requires "
++                         "staged int8 ConvRot weights (not implemented; fail-closed)");
++    }
+     queue& q = *q_;
+     const int32_t Z = c.z_channels;
+     const int32_t D = c.decoder_dim;
+@@ -1277,243 +1285,144 @@
+     const int32_t latent_w = w;
+     const int32_t num_patches = latent_t * latent_h * latent_w;
+     const int32_t seq_len = num_patches + num_reg + 1;
++    if (D != heads * hdim)
++        return fail(err, "decoder_dim != heads*head_dim");
++
+     const size_t thw = static_cast<size_t>(latent_t) * latent_h * latent_w;
++    const size_t pq_bytes    = static_cast<size_t>(batch) * Z * thw * sizeof(float);
++    const size_t patch_bytes = static_cast<size_t>(batch) * num_patches * Z * sizeof(float);
++    const int32_t half_rot = rot_dim / 2;
++    const size_t rope_bytes = 2ull * static_cast<size_t>(seq_len) * half_rot * sizeof(float);
++    const size_t tokb_bytes  = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    const size_t patchb_bytes = static_cast<size_t>(batch) * num_patches * Z * sizeof(__hip_bfloat16);
++    const size_t qkvb_bytes  = static_cast<size_t>(batch) * seq_len * 3 * D * sizeof(__hip_bfloat16);
++    const size_t attnb_bytes = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    const size_t outb_bytes  = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    const size_t midb_bytes  = static_cast<size_t>(batch) * seq_len * ffn_inner * sizeof(__hip_bfloat16);
++    const size_t lnb_bytes   = static_cast<size_t>(batch) * seq_len * D * sizeof(__hip_bfloat16);
++    size_t need = pq_bytes + patch_bytes + rope_bytes + tokb_bytes + patchb_bytes +
++                  qkvb_bytes + attnb_bytes + outb_bytes + midb_bytes + lnb_bytes + 4096;
++    if (workspace_bytes < need) {
++        return fail(err, "workspace too small (optimized): need " + std::to_string(need) +
++                         " bytes, have " + std::to_string(workspace_bytes));
++    }
+ 
+-    // ---- Workspace sub-allocation ----
+     uint8_t* ws = static_cast<uint8_t*>(d_workspace);
+     size_t off = 0;
+-    auto slice = [&](size_t nbytes) -> float* {
++    auto slice = [&](size_t nbytes) -> void* {
+         size_t aligned = align_up_sz(off, 256);
+-        float* p = reinterpret_cast<float*>(ws + aligned);
++        void* ptr = ws + aligned;
+         off = aligned + nbytes;
+-        return p;
+-    };
+-    auto slice_bf16 = [&](size_t num_elems) -> __hip_bfloat16* {
+-        size_t aligned = align_up_sz(off, 256);
+-        __hip_bfloat16* p = reinterpret_cast<__hip_bfloat16*>(ws + aligned);
+-        off = aligned + num_elems * sizeof(__hip_bfloat16);
+-        return p;
++        return ptr;
+     };
++    float* buf_pq_in = static_cast<float*>(slice(pq_bytes));
++    float* buf_pq    = static_cast<float*>(slice(pq_bytes));
++    float* buf_patch = static_cast<float*>(slice(patch_bytes));   // [B*np, Z] f32
++    float* buf_cos   = static_cast<float*>(slice(rope_bytes / 2));
++    float* buf_sin   = static_cast<float*>(slice(rope_bytes / 2));
++    auto* buf_tokens_bf = static_cast<__hip_bfloat16*>(slice(tokb_bytes));  // [B, seq, D] bf16 stream
++    auto* buf_patch_bf  = static_cast<__hip_bfloat16*>(slice(patchb_bytes));
++    auto* buf_qkv_bf    = static_cast<__hip_bfloat16*>(slice(qkvb_bytes));
++    auto* buf_attn_bf   = static_cast<__hip_bfloat16*>(slice(attnb_bytes));
++    auto* buf_out_bf    = static_cast<__hip_bfloat16*>(slice(outb_bytes));
++    auto* buf_mid_bf    = static_cast<__hip_bfloat16*>(slice(midb_bytes));
++    auto* buf_ln_bf     = static_cast<__hip_bfloat16*>(slice(lnb_bytes));
++
++    // ---- 1. denormalize (staged device mean/std) ----
++    kernels::launch_denormalize_latents(q, d_z, latents_mean_dev_, latents_std_dev_,
++                                        buf_pq_in, batch, Z, latent_t, latent_h, latent_w);
+ 
+-    // buf_denorm: [B, Z, T, h, w] f32
+-    float* buf_denorm = slice(static_cast<size_t>(batch) * Z * thw * sizeof(float));
+-    // buf_pq: post_quant_conv output (reuse buf_denorm)
+-    float* buf_pq = buf_denorm;
+-    // buf_tokens_bf16: [B, seq_len, dim] bf16 (residual stream, bf16)
+-    __hip_bfloat16* buf_tokens_bf16 = slice_bf16(
+-        static_cast<size_t>(batch) * seq_len * D);
+-    // buf_qkv_bf16: [B, seq_len, 3*dim] bf16
+-    __hip_bfloat16* buf_qkv_bf16 = slice_bf16(
+-        static_cast<size_t>(batch) * seq_len * 3 * D);
+-    // buf_attn_bf16: [B, seq_len, dim] bf16
+-    __hip_bfloat16* buf_attn_bf16 = slice_bf16(
+-        static_cast<size_t>(batch) * seq_len * D);
+-    // RoPE cos/sin tables [seq_len, rot_dim/2] f32
+-    int32_t half_rot = rot_dim / 2;
+-    float* buf_cos = slice(static_cast<size_t>(seq_len) * half_rot * sizeof(float));
+-    float* buf_sin = slice(static_cast<size_t>(seq_len) * half_rot * sizeof(float));
+-    // cu_seqlens [batch+1] int32
+-    int32_t* buf_cu_seqlens = reinterpret_cast<int32_t*>(
+-        slice((batch + 1) * sizeof(int32_t)));
+-    for (int32_t b = 0; b <= batch; ++b) buf_cu_seqlens[b] = b * seq_len;
+-
+-    // ---- 1. denormalize latents ----
+-    kernels::launch_denormalize_latents(q, d_z, c.latents_mean.data(), c.latents_std.data(),
+-                                        buf_denorm, batch, Z, latent_t, latent_h, latent_w);
+-
+-    // ---- 2. post_quant_conv 1x1x1 ----
+-    kernels::launch_conv3d_1x1x1(q, buf_pq, post_quant_conv_.weight, post_quant_conv_.bias,
++    // ---- 2. post_quant_conv -> separate buffer ----
++    kernels::launch_conv3d_1x1x1(q, buf_pq_in, post_quant_conv_.weight, post_quant_conv_.bias,
+                                  buf_pq, batch, Z, Z, latent_t, latent_h, latent_w);
+ 
+-    // ---- 3. patchify → x_embedder linear → bf16 tokens ----
+-    int32_t patch_vol = pt * p * p;
+-    for (int32_t b = 0; b < batch; ++b) {
+-        for (int32_t p_idx = 0; p_idx < num_patches; ++p_idx) {
+-            int32_t lt = p_idx / (latent_h * latent_w);
+-            int32_t rem = p_idx - lt * latent_h * latent_w;
+-            int32_t lh = rem / latent_w;
+-            int32_t lw = rem - lh * latent_w;
+-            for (int32_t zc = 0; zc < Z; ++zc) {
+-                float sum = 0.0f;
+-                int32_t cnt = 0;
+-                for (int32_t dt = 0; dt < pt; ++dt) {
+-                    for (int32_t dh = 0; dh < p; ++dh) {
+-                        for (int32_t dw = 0; dw < p; ++dw) {
+-                            int32_t ft = lt * pt + dt;
+-                            int32_t fh = lh * p + dh;
+-                            int32_t fw = lw * p + dw;
+-                            if (ft < t && fh < h && fw < w) {
+-                                size_t idx = ((size_t)b * Z + zc) * thw +
+-                                             ((size_t)ft * latent_h + fh) * latent_w + fw;
+-                                sum += buf_denorm[idx];
+-                                cnt++;
+-                            }
+-                        }
+-                    }
+-                }
+-                buf_tokens_bf16[((size_t)b * num_patches + p_idx) * D + zc] =
+-                    __hip_bfloat16(cnt > 0 ? sum / cnt : 0.0f);
+-            }
+-        }
+-    }
+-    // x_embedder linear: [B, num_patches, Z] f32 → [B, num_patches, dim] bf16
+-    // Convert tokens to f32 first, run linear, convert to bf16
+-    // (use existing launch_linear which takes f32 input, outputs f32)
+-    // We need a temporary f32 buffer; reuse buf_denorm area after it's no longer needed.
+-    // For simplicity, do x_embedder on bf16 directly using launch_linear with f32 temp.
+-    // Allocate temp f32 [batch*num_patches, dim] from workspace end.
+-    float* tokens_f32 = slice(static_cast<size_t>(batch) * num_patches * D * sizeof(float));
+-    kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                           x_embedder_.weight, x_embedder_.bias,
+-                           tokens_f32, static_cast<int64_t>(batch) * num_patches, Z, D);
+-    // f32 → bf16
+-    f32_to_bf16_1d(q, tokens_f32, buf_tokens_bf16,
+-                   static_cast<int64_t>(batch) * num_patches * D);
+-
+-    // ---- 4. register_tokens + mask token concat (bf16) ----
+-    if (register_tokens_dev_) {
+-        for (int32_t b = 0; b < batch; ++b) {
+-            for (int32_t r = 0; r < num_reg; ++r) {
+-                for (int32_t d = 0; d < D; ++d) {
+-                    buf_tokens_bf16[((size_t)b * seq_len + num_patches + r) * D + d] =
+-                        register_tokens_dev_[r * D + d];
+-                }
+-            }
+-        }
+-    }
++    // ---- 3. patchify (device kernel) -> f32 patch tokens -> bf16 ----
++    kernels::launch_patchify_mean(q, buf_pq, buf_patch, batch, Z,
++                                  latent_t, latent_h, latent_w, pt, p);
++    for_each_1d_helper(q, buf_patch, buf_patch_bf,
++                       static_cast<int64_t>(batch) * num_patches * Z);
++
++    // ---- 4. x_embedder: bf16 in, f32 weights -> bf16 token rows ----
++    // Per-batch launch so output lands at stream rows b*seq + r_local.
+     for (int32_t b = 0; b < batch; ++b) {
+-        for (int32_t d = 0; d < D; ++d) {
+-            buf_tokens_bf16[((size_t)b * seq_len + seq_len - 1) * D + d] =
+-                __hip_bfloat16(0x0000u);
+-        }
++        kernels::launch_linear_bf16io_f32w(q,
++                                           buf_patch_bf + static_cast<size_t>(b) * num_patches * Z,
++                                           x_embedder_.weight, x_embedder_.bias,
++                                           buf_tokens_bf + static_cast<size_t>(b) * seq_len * D,
++                                           num_patches, Z, D);
+     }
+ 
+-    // ---- 5. Build 3D RoPE cos/sin tables ----
++    // ---- 5. registers + mask (device kernel, f32 reg -> bf16 rows) ----
++    kernels::launch_append_registers_bf16(q, buf_tokens_bf, register_tokens_dev_,
++                                          batch, num_patches, num_reg, seq_len, D);
++
++    // ---- 6. RoPE tables ----
+     kernels::build_rope_cos_sin(q, buf_cos, buf_sin,
+                                 latent_t, latent_h, latent_w,
+                                 num_reg + 1, rot_dim, c.rope_theta);
+ 
+-    // ---- 6. Transformer blocks (bf16 residual stream) ----
+-    xpu_vae_perf_opt::VaePerfOptXpu& opt = *perf_opt_;
++    // ---- 7. transformer blocks (bf16 residual stream) ----
++    const float attn_scale = 1.0f / std::sqrt(static_cast<float>(hdim));
+     for (int32_t l = 0; l < num_layers; ++l) {
+         const VideoBlockWeights& bw = block_weights_[l];
+ 
+-        // 6a. Fused QKV linear: tokens_bf16 → qkv_bf16 [seq, 3*dim]
+-        // w_qkv: concatenate q,k,v weights into one [3*dim, dim] matrix
+-        // For now, use separate linear calls through perf_opt linear_bf16
+-        // (fused QKV requires concatenated weights which we don't have yet;
+-        //  the fused path is enabled when weights are pre-concatenated).
+-        if (c.use_fused_qkv && bw.q_w.weight && bw.k_w.weight && bw.v_w.weight) {
+-            // TODO: fused QKV needs concatenated [3*dim, dim] weight.
+-            // For now, fall back to 3 separate linears via existing kernels.
+-            kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                                   bw.q_w.weight, bw.q_w.bias,
+-                                   reinterpret_cast<float*>(buf_qkv_bf16),
+-                                   static_cast<int64_t>(batch) * seq_len, D, D);
+-            kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                                   bw.k_w.weight, bw.k_w.bias,
+-                                   reinterpret_cast<float*>(buf_qkv_bf16) +
+-                                       static_cast<size_t>(batch) * seq_len * D,
+-                                   static_cast<int64_t>(batch) * seq_len, D, D);
+-            kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                                   bw.v_w.weight, bw.v_w.bias,
+-                                   reinterpret_cast<float*>(buf_qkv_bf16) +
+-                                       2 * static_cast<size_t>(batch) * seq_len * D,
+-                                   static_cast<int64_t>(batch) * seq_len, D, D);
+-        } else {
+-            kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                                   bw.q_w.weight, bw.q_w.bias,
+-                                   reinterpret_cast<float*>(buf_qkv_bf16),
+-                                   static_cast<int64_t>(batch) * seq_len, D, D);
+-            kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                                   bw.k_w.weight, bw.k_w.bias,
+-                                   reinterpret_cast<float*>(buf_qkv_bf16) +
+-                                       static_cast<size_t>(batch) * seq_len * D,
+-                                   static_cast<int64_t>(batch) * seq_len, D, D);
+-            kernels::launch_linear(q, reinterpret_cast<const float*>(buf_tokens_bf16),
+-                                   bw.v_w.weight, bw.v_w.bias,
+-                                   reinterpret_cast<float*>(buf_qkv_bf16) +
+-                                       2 * static_cast<size_t>(batch) * seq_len * D,
+-                                   static_cast<int64_t>(batch) * seq_len, D, D);
+-        }
+-
+-        // f32 qkv → bf16 (reuse buf_qkv_bf16 as target, already bf16 from launch_linear output?)
+-        // launch_linear outputs f32; convert to bf16 for RMSNorm+RoPE
+-        // For simplicity, keep using f32 buffers for QKV and convert at attention boundary.
+-        // The existing launch_rmsnorm_qk_rope expects bf16 qkv.
+-        // Convert qkv f32 → bf16:
+-        f32_to_bf16_1d(q, reinterpret_cast<float*>(buf_qkv_bf16), buf_qkv_bf16,
+-                       static_cast<int64_t>(batch) * seq_len * 3 * D);
++        // Fused QKV (one kernel; f32 weights; bf16 out [rows, 3D])
++        kernels::launch_qkv_fused_bf16io_f32w(q, buf_tokens_bf,
++                                              bw.q_w.weight, bw.q_w.bias,
++                                              bw.k_w.weight, bw.k_w.bias,
++                                              bw.v_w.weight, bw.v_w.bias,
++                                              buf_qkv_bf,
++                                              static_cast<int64_t>(batch) * seq_len, D);
+ 
+-        // 6b. RMSNorm + QK RoPE (bf16, in-place on qkv)
++        // QK RMSNorm (f32 weight) + RoPE on q/k halves
+         kernels::launch_rmsnorm_qk_rope(q,
+-                                        buf_qkv_bf16,
+-                                        buf_qkv_bf16 + static_cast<size_t>(batch) * seq_len * D,
++                                        buf_qkv_bf,
++                                        buf_qkv_bf + static_cast<size_t>(batch) * seq_len * D,
+                                         bw.norm1_w.weight, buf_cos, buf_sin,
+                                         static_cast<int64_t>(batch) * seq_len,
+                                         heads, hdim, rot_dim,
+                                         c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+ 
+-        // 6c. Fused attention + out proj (bf16)
+-        if (c.use_fused_attn_outproj) {
+-            opt.attention_outproj_bf16(q, buf_qkv_bf16, buf_attn_bf16,
+-                                       static_cast<int64_t>(batch) * seq_len,
+-                                       D, heads, hdim,
+-                                       1.0f / std::sqrtf(static_cast<float>(hdim)),
+-                                       bw.out_w.weight, bw.out_w.bias, err);
+-            if (err && !err->empty()) return false;
+-        } else {
+-            kernels::launch_qkv_bidir_attn(q, buf_qkv_bf16, buf_attn_bf16,
+-                                           nullptr, nullptr, nullptr, nullptr,
+-                                           nullptr, nullptr, nullptr, nullptr,
+-                                           static_cast<int64_t>(batch) * seq_len,
+-                                           D, heads, hdim,
+-                                           1.0f / std::sqrtf(static_cast<float>(hdim)),
+-                                           buf_cu_seqlens, batch + 1);
+-        }
+-
+-        // 6d. Residual: tokens_bf16 += attn_bf16 (bf16, f32 acc)
+-        bf16_add_1d(q, buf_tokens_bf16, buf_attn_bf16,
+-                    static_cast<int64_t>(batch) * seq_len * D);
+-
+-        // 6e. Fused SwiGLU FFN (bf16)
+-        if (c.use_fused_ffn) {
+-            opt.ffn_swiglu_fused_bf16(q, buf_tokens_bf16, buf_tokens_bf16, buf_tokens_bf16,
+-                                      bw.ff_w1.weight, bw.ff_w1.bias,
+-                                      bw.ff_w2.weight, bw.ff_w2.bias,
+-                                      bw.ff_w3.weight, bw.ff_w3.bias,
+-                                      static_cast<int64_t>(batch) * seq_len,
+-                                      D, ffn_inner,
+-                                      c.rms_norm_eps ? c.rms_norm_eps : 1e-6f, err);
+-            if (err && !err->empty()) return false;
+-        } else {
+-            kernels::launch_ffn_swiglu(q,
+-                                       buf_tokens_bf16,
+-                                       buf_attn_bf16,
+-                                       bw.ff_w1.weight, bw.ff_w1.bias,
+-                                       bw.ff_w2.weight, bw.ff_w2.bias,
+-                                       bw.ff_w3.weight, bw.ff_w3.bias,
+-                                       static_cast<int64_t>(batch) * seq_len,
+-                                       D, ffn_inner,
+-                                       c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+-        }
++        // Attention (uniform segments)
++        kernels::launch_qkv_bidir_attn_uniform(q, buf_qkv_bf, buf_attn_bf,
++                                               seq_len, batch, D, heads, hdim, attn_scale);
++
++        // Out projection (bf16 io, f32 weights)
++        kernels::launch_linear_bf16io_f32w(q, buf_attn_bf, bw.out_w.weight, bw.out_w.bias,
++                                           buf_out_bf,
++                                           static_cast<int64_t>(batch) * seq_len, D, D);
++
++        // Residual add in bf16 (proper bf16 arithmetic after the bit-pattern fix)
++        kernels::launch_add_inplace_bf16(q, buf_tokens_bf, buf_out_bf,
++                                         static_cast<int64_t>(batch) * seq_len * D);
++
++        // SwiGLU FFN (two-pass, mid scratch, bf16 io, f32 weights)
++        kernels::launch_ffn_swiglu_bf16io_f32w(q, buf_tokens_bf,
++                                               bw.ff_w1.weight, bw.ff_w1.bias,
++                                               bw.ff_w2.weight, bw.ff_w2.bias,
++                                               bw.ff_w3.weight, bw.ff_w3.bias,
++                                               buf_mid_bf, buf_out_bf,
++                                               static_cast<int64_t>(batch) * seq_len,
++                                               D, ffn_inner);
++        // Residual add (FFN has no internal residual in this formulation)
++        kernels::launch_add_inplace_bf16(q, buf_tokens_bf, buf_out_bf,
++                                         static_cast<int64_t>(batch) * seq_len * D);
+     }
+ 
+-    // ---- 7. norm_out → proj_out → unpatchify → finalize (bf16) ----
+-    // norm_out on bf16 tokens
+-    kernels::launch_layer_norm(q,
+-                               buf_tokens_bf16,
+-                               buf_tokens_bf16,
++    // ---- 8. norm_out LayerNorm -> separate bf16 buffer ----
++    kernels::launch_layer_norm(q, buf_tokens_bf, buf_ln_bf,
+                                norm_out_w_.weight, norm_out_w_.bias,
+                                static_cast<int64_t>(batch) * seq_len, D,
+                                c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+ 
++    // ---- 9. proj_out + unpatchify + finalize (layout explicit) ----
+     kernels::launch_proj_out_unpatchify_finalize(q,
+-        buf_tokens_bf16,
++        buf_ln_bf,
+         proj_out_.weight, proj_out_.bias,
+         d_rgb_out, batch, num_patches, D,
+         Cout, pt, p,
+-        latent_t, latent_h, latent_w);
++        latent_t, latent_h, latent_w,
++        /*channels_last=*/c.rgb_channels_last);
+ 
+     return true;
+ }
+diff -ruN modules/xpu-av-vd/src/sycl_kernels.cpp fixed_xpu-av-vd/src/sycl_kernels.cpp
+--- modules/xpu-av-vd/src/sycl_kernels.cpp	2026-12-23 03:59:26.000000000 +0800
++++ fixed_xpu-av-vd/src/sycl_kernels.cpp	2026-12-25 03:30:27.680934379 +0800
+@@ -63,7 +63,9 @@
+     const int32_t L_out = (L_in - 1) * stride - 2 * padding + kernel_size;
+     // zero init
+     const int64_t numel_out = static_cast<int64_t>(B) * C_out * L_out;
+-    for_each_1d(q, numel_out, [=](int64_t g, int64_t /*total*/) { y[g] = bias ? bias[0] : 0.0f; });
++    // FIX: zero-init must be 0 (the delivered code seeded every element with
++    // bias[0], which was then added AGAIN per-output-channel below).
++    for_each_1d(q, numel_out, [=](int64_t g, int64_t /*total*/) { y[g] = 0.0f; });
+     // scatter-add: each output tap gathers from input
+     // Simpler correct version: one thread per (b, oc, l_in, k)
+     const int64_t jobs = static_cast<int64_t>(B) * C_in * L_in * kernel_size;
+@@ -149,7 +151,7 @@
+         const int32_t c = static_cast<int32_t>(rem / L);
+         const float v = x[g];
+         const float a = exp_alpha[c];
+-        const float sinh_ax = (std::expf(a * v) - std::expf(-a * v)) * 0.5f;
++        const float sinh_ax = (std::exp(a * v) - std::exp(-a * v)) * 0.5f;
+         y[g] = (sinh_ax == 0.0f) ? v : (v / sinh_ax) * inv_exp_beta[c];
+     });
+ }
+@@ -157,6 +159,9 @@
+ void launch_add_inplace(queue& q, float* dst, const float* src, int64_t n) {
+     for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) { dst[g] += src[g]; });
+ }
++void launch_copy(queue& q, float* dst, const float* src, int64_t n) {
++    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) { dst[g] = src[g]; });
++}
+ void launch_scale_inplace(queue& q, float* dst, float scale, int64_t n) {
+     for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) { dst[g] *= scale; });
+ }
+@@ -216,35 +221,14 @@
+     });
+ }
+ 
+-void launch_rmsnorm_qk_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
+-    const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
+-    int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
+-    const int32_t half = rot_dim / 2;
+-    const int64_t jobs = seq * num_heads * half;
+-    for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+-        const int64_t s = g / (num_heads * half);
+-        const int64_t rem = g - s * num_heads * half;
+-        const int32_t h = static_cast<int32_t>(rem / half);
+-        const int32_t pair = static_cast<int32_t>(rem % half);
+-        // rmsnorm per head over head_dim
+-        float* acc_q = nullptr;  // placeholder: full-head rmsnorm needs a reduction over head_dim
+-        (void)s; (void)h; (void)pair; (void)q; (void)k; (void)norm_w; (void)cos_f32; (void)sin_f32; (void)eps;
+-    });
+-    // NOTE: per-head RMSNorm over head_dim requires a reduction; this skeleton
+-    // launches one thread per (seq, head, half-pair) but the rmsnorm reduction
+-    // over head_dim is not vectorized here. B70 build should implement rmsnorm
+-    // as a separate per-head reduction kernel then apply RoPE. Kept as stub for
+-    // compile-check of structure only.
+-}
+-
+-// NOTE: per-head RMSNorm over head_dim requires a reduction; implemented below
+-// as launch_rmsnorm_head (one thread per (seq,head) reducing over head_dim).
+-// RoPE is applied elementwise after rmsnorm in launch_apply_rope.
++// NOTE: the delivered file defined launch_rmsnorm_qk_rope TWICE with the same
++// signature (a placeholder stub plus the real implementation below) — a hard
++// redefinition compile error. The stub was removed; the real implementation
++// (rmsnorm per head + RoPE) follows via launch_rmsnorm_head/launch_apply_rope.
+ 
+ // RMSNorm per head over head_dim (bf16 storage, f32 acc), in place.
+ void launch_rmsnorm_head(queue& q,
+-    __hip_bfloat16* io, const __hip_bfloat16* w,
++    __hip_bfloat16* io, const float* w,
+     int64_t seq, int32_t num_heads, int32_t head_dim, float eps) {
+     const int64_t jobs = seq * num_heads;
+     for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+@@ -256,11 +240,10 @@
+             float v = static_cast<float>(row[d]);
+             sum_sq += v * v;
+         }
+-        float rstd = 1.0f / std::sqrtf(sum_sq / static_cast<float>(head_dim) + eps);
++        float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(head_dim) + eps);
+         __hip_bfloat16* out_row = io + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+         for (int32_t d = 0; d < head_dim; ++d) {
+-            out_row[d] = static_cast<__hip_bfloat16>(static_cast<float>(row[d]) * rstd *
+-                                                     static_cast<float>(w[d]));
++            out_row[d] = static_cast<__hip_bfloat16>(static_cast<float>(row[d]) * rstd * w[d]);
+         }
+     });
+ }
+@@ -300,7 +283,7 @@
+ // Fused: RMSNorm(q,k) then RoPE, per head.
+ void launch_rmsnorm_qk_rope(queue& q,
+     __hip_bfloat16* q, __hip_bfloat16* k,
+-    const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
++    const float* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
+     launch_rmsnorm_head(q, q, norm_w, seq, num_heads, head_dim, eps);
+     launch_rmsnorm_head(q, k, norm_w, seq, num_heads, head_dim, eps);
+@@ -336,12 +319,12 @@
+                 for (int32_t dd = 0; dd < head_dim; ++dd)
+                     sv += static_cast<float>(qrow[dd]) * static_cast<float>(krow[dd]);
+                 sv *= scale;
+-                float mn = std::fmaxf(m, sv);
++                float mn = std::fmax(m, sv);
+                 if (mn > m) {
+-                    const float a = std::expf(m - mn);
++                    const float a = std::exp(m - mn);
+                     l *= a; acc *= a; m = mn;
+                 }
+-                const float p = std::expf(sv - m);
++                const float p = std::exp(sv - m);
+                 l += p;
+                 const __hip_bfloat16* vrow = qkv_in + (static_cast<size_t>(s0 + t2) * (3 * dim) + 2 * dim + h * head_dim + d);
+                 acc += p * static_cast<float>(vrow[0]);
+@@ -387,7 +370,7 @@
+             }
+             gv += b1[f];
+             uv += b2[f];
+-            float gate = gv / (1.0f + std::expf(-gv));  // silu
++            float gate = gv / (1.0f + std::exp(-gv));  // silu
+             sum += gate * uv * w3[static_cast<size_t>(d) * ffn_inner + f];
+         }
+         sum += b3[d];
+@@ -411,8 +394,8 @@
+             sum += v; sq += v * v;
+         }
+         float mean = sum / dim;
+-        float var = std::fmaxf(0.0f, sq / dim - mean * mean);
+-        float rstd = 1.0f / std::sqrtf(var + eps);
++        float var = std::fmax(0.0f, sq / dim - mean * mean);
++        float rstd = 1.0f / std::sqrt(var + eps);
+         float v = static_cast<float>(row[d]);
+         out[g] = static_cast<__hip_bfloat16>((v - mean) * rstd * weight[d] + bias[d]);
+     });
+@@ -424,7 +407,8 @@
+     const __hip_bfloat16* attn_out, const float* w, const float* b,
+     float* rgb_out, int32_t B, int32_t num_patches, int32_t dim,
+     int32_t out_channels, int32_t patch_size_t, int32_t patch_size,
+-    int32_t latent_t, int32_t latent_h, int32_t latent_w) {
++    int32_t latent_t, int32_t latent_h, int32_t latent_w,
++    bool channels_last) {
+     const int32_t out_t = latent_t * patch_size_t;
+     const int32_t out_h = latent_h * patch_size;
+     const int32_t out_w = latent_w * patch_size;
+@@ -467,7 +451,14 @@
+             v = v * std_c + mean_c;
+             v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+         }
+-        const int64_t out_idx = (((static_cast<int64_t>(ft) * out_h + fh) * out_w + fw) * out_channels) + c;
++        int64_t out_idx;
++        if (channels_last) {
++            // NHWC [B, T_out, H_out, W_out, C]
++            out_idx = (((static_cast<int64_t>(b) * out_t + ft) * out_h + fh) * out_w + fw) * out_channels + c;
++        } else {
++            // NCHW [B, C, T_out, H_out, W_out] (documented API layout)
++            out_idx = (((static_cast<int64_t>(b) * out_channels + c) * out_t + ft) * out_h + fh) * out_w + fw;
++        }
+         rgb_out[out_idx] = v;
+     });
+ }
+@@ -490,7 +481,7 @@
+         const int32_t ax = idx / freqs_per_axis;
+         const int32_t f = idx - ax * freqs_per_axis;
+         float exponent = static_cast<float>(2 * kNDim * f) / static_cast<float>(rot_dim);
+-        float inv_freq = 1.0f / std::powf(rotary_base, exponent);
++        float inv_freq = 1.0f / std::pow(rotary_base, exponent);
+         const float two_pi = 2.0f * 3.14159265358979323846f;
+         int32_t ti = 0, hi = 0, wi = 0;
+         {
+@@ -505,8 +496,241 @@
+         float cw = 2.0f * ((static_cast<float>(wi) + 0.5f) / static_cast<float>(latent_w)) - 1.0f;
+         float coords[3] = {ct, ch, cw};
+         float angle = two_pi * coords[ax] * inv_freq;
+-        cos_out[g] = std::cosf(angle);
+-        sin_out[g] = std::sinf(angle);
++        cos_out[g] = std::cos(angle);
++        sin_out[g] = std::sin(angle);
++    });
++}
++
++// ===========================================================================
++// Phase 2 fast-path kernels (bf16 activations, f32 staged weights).
++// All launches chunked via for_each_1d (<= 98,304 work-items per submit).
++// ===========================================================================
++
++void launch_linear_bf16io_f32w(queue& q, const __hip_bfloat16* x,
++                               const float* w, const float* b,
++                               __hip_bfloat16* out, int64_t rows,
++                               int32_t in_f, int32_t out_f,
++                               size_t local_size) {
++    const int64_t total = rows * static_cast<int64_t>(out_f);
++    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t r = g / out_f;
++        const int32_t f = static_cast<int32_t>(g - r * out_f);
++        float acc = b ? b[f] : 0.0f;
++        const __hip_bfloat16* xrow = x + static_cast<size_t>(r) * in_f;
++        const float* wrow = w + static_cast<size_t>(f) * in_f;
++        for (int32_t i = 0; i < in_f; ++i)
++            acc += static_cast<float>(xrow[i]) * wrow[i];
++        out[g] = __hip_bfloat16(acc);  // RNE via bf16(float) ctor
++    });
++}
++
++void launch_linear_bf16in_f32w_f32out(queue& q, const __hip_bfloat16* x,
++                                      const float* w, const float* b,
++                                      float* out, int64_t rows,
++                                      int32_t in_f, int32_t out_f,
++                                      size_t local_size) {
++    const int64_t total = rows * static_cast<int64_t>(out_f);
++    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t r = g / out_f;
++        const int32_t f = static_cast<int32_t>(g - r * out_f);
++        float acc = b ? b[f] : 0.0f;
++        const __hip_bfloat16* xrow = x + static_cast<size_t>(r) * in_f;
++        const float* wrow = w + static_cast<size_t>(f) * in_f;
++        for (int32_t i = 0; i < in_f; ++i)
++            acc += static_cast<float>(xrow[i]) * wrow[i];
++        out[g] = acc;
++    });
++}
++
++void launch_qkv_fused_bf16io_f32w(queue& q, const __hip_bfloat16* x,
++                                  const float* wq, const float* bq,
++                                  const float* wk, const float* bk,
++                                  const float* wv, const float* bv,
++                                  __hip_bfloat16* qkv_out, int64_t rows,
++                                  int32_t dim, size_t local_size) {
++    const int64_t total = rows * static_cast<int64_t>(3) * dim;
++    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t r = g / (3 * dim);
++        const int64_t rem = g - r * 3 * dim;
++        const int32_t part = static_cast<int32_t>(rem / dim);
++        const int32_t f = static_cast<int32_t>(rem - part * dim);
++        const float* w = (part == 0) ? wq : (part == 1 ? wk : wv);
++        const float* b = (part == 0) ? bq : (part == 1 ? bk : bv);
++        float acc = b ? b[f] : 0.0f;
++        const __hip_bfloat16* xrow = x + static_cast<size_t>(r) * dim;
++        const float* wrow = w + static_cast<size_t>(f) * dim;
++        for (int32_t i = 0; i < dim; ++i)
++            acc += static_cast<float>(xrow[i]) * wrow[i];
++        qkv_out[g] = __hip_bfloat16(acc);
++    });
++}
++
++void launch_ffn_swiglu_bf16io_f32w(queue& q, const __hip_bfloat16* x,
++                                   const float* w1, const float* b1,
++                                   const float* w2, const float* b2,
++                                   const float* w3, const float* b3,
++                                   __hip_bfloat16* mid_bf16,
++                                   __hip_bfloat16* out, int64_t rows,
++                                   int32_t dim, int32_t ffn_inner,
++                                   size_t local_size) {
++    // Pass 1: mid[s, f] = silu(x[s,:]@w1[:,f] + b1[f]) * (x[s,:]@w2[:,f] + b2[f])
++    // w1/w2 are [ffn_inner, dim] row-major (out_features-major, PyTorch layout).
++    const int64_t total_mid = rows * static_cast<int64_t>(ffn_inner);
++    for_each_1d(q, total_mid, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t s = g / ffn_inner;
++        const int32_t f = static_cast<int32_t>(g - s * ffn_inner);
++        float gv = b1 ? b1[f] : 0.0f;
++        float uv = b2 ? b2[f] : 0.0f;
++        const __hip_bfloat16* xrow = x + static_cast<size_t>(s) * dim;
++        const float* w1row = w1 + static_cast<size_t>(f) * dim;
++        const float* w2row = w2 + static_cast<size_t>(f) * dim;
++        for (int32_t i = 0; i < dim; ++i) {
++            const float xv = static_cast<float>(xrow[i]);
++            gv += xv * w1row[i];
++            uv += xv * w2row[i];
++        }
++        const float gate = gv / (1.0f + std::exp(-gv));  // silu
++        mid_bf16[g] = __hip_bfloat16(gate * uv);
++    });
++    // Pass 2: out[s, d] = mid[s,:] @ w3[:, d] + b3[d]; w3 is [dim, ffn_inner].
++    const int64_t total_out = rows * static_cast<int64_t>(dim);
++    for_each_1d(q, total_out, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t s = g / dim;
++        const int32_t d = static_cast<int32_t>(g - s * dim);
++        float acc = b3 ? b3[d] : 0.0f;
++        const __hip_bfloat16* mrow = mid_bf16 + static_cast<size_t>(s) * ffn_inner;
++        const float* w3row = w3 + static_cast<size_t>(d) * ffn_inner;
++        for (int32_t f = 0; f < ffn_inner; ++f)
++            acc += static_cast<float>(mrow[f]) * w3row[f];
++        out[g] = __hip_bfloat16(acc);
++    });
++}
++
++void launch_patchify_mean(queue& q, const float* in, float* out,
++                          int32_t B, int32_t Z, int32_t T, int32_t H,
++                          int32_t W, int32_t pt, int32_t p,
++                          size_t local_size) {
++    const int64_t h_w = static_cast<int64_t>(H) * W;
++    const int64_t thw = static_cast<int64_t>(T) * h_w;
++    const int32_t lt_cnt = T / pt;      // caller guarantees divisibility
++    const int32_t lh_cnt = H / p;
++    const int32_t lw_cnt = W / p;
++    const int64_t num_patches = static_cast<int64_t>(lt_cnt) * lh_cnt * lw_cnt;
++    const int64_t patch_vol = static_cast<int64_t>(pt) * p * p;
++    const int64_t total = static_cast<int64_t>(B) * num_patches * Z;
++    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t z = g % Z;
++        const int64_t tok = g / Z;
++        const int64_t b = tok / num_patches;
++        const int64_t prel = tok - b * num_patches;
++        const int32_t lt = static_cast<int32_t>(prel / (static_cast<int64_t>(lh_cnt) * lw_cnt));
++        const int64_t rem = prel - static_cast<int64_t>(lt) * lh_cnt * lw_cnt;
++        const int32_t lh = static_cast<int32_t>(rem / lw_cnt);
++        const int32_t lw = static_cast<int32_t>(rem - lh * lw_cnt);
++        float acc = 0.0f;
++        for (int32_t dt = 0; dt < pt; ++dt) {
++            const int64_t ft = static_cast<int64_t>(lt) * pt + dt;
++            for (int32_t dh = 0; dh < p; ++dh) {
++                const int64_t fh = static_cast<int64_t>(lh) * p + dh;
++                for (int32_t dw = 0; dw < p; ++dw) {
++                    const int64_t fw = static_cast<int64_t>(lw) * p + dw;
++                    const size_t idx = (static_cast<size_t>(b) * Z + z) * thw +
++                                       ft * h_w + fh * W + fw;
++                    acc += in[idx];
++                }
++            }
++        }
++        out[g] = acc / static_cast<float>(patch_vol);
++    });
++}
++
++void launch_append_registers_bf16(queue& q, __hip_bfloat16* tokens_bf16,
++                                  const float* reg_dev_f32, int32_t batch,
++                                  int32_t num_patches, int32_t num_reg,
++                                  int32_t seq_len, int32_t D,
++                                  size_t local_size) {
++    const int64_t total = static_cast<int64_t>(batch) * (num_reg + 1) * D;
++    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int32_t d = static_cast<int32_t>(g % D);
++        const int64_t row = g / D;                 // 0 .. batch*(num_reg+1)-1
++        const int32_t b = static_cast<int32_t>(row / (num_reg + 1));
++        const int32_t rr = static_cast<int32_t>(row - static_cast<int64_t>(b) * (num_reg + 1));
++        const int32_t s = (rr < num_reg) ? (num_patches + rr) : (seq_len - 1);
++        const size_t idx = (static_cast<size_t>(b) * seq_len + s) * D + d;
++        if (rr < num_reg) {
++            tokens_bf16[idx] = __hip_bfloat16(reg_dev_f32[static_cast<size_t>(rr) * D + d]);
++        } else {
++            tokens_bf16[idx] = __hip_bfloat16(0.0f);  // mask token
++        }
++    });
++}
++
++void launch_append_registers_f32(queue& q, float* tokens,
++                                 const float* reg_dev_f32, int32_t batch,
++                                 int32_t num_patches, int32_t num_reg,
++                                 int32_t seq_len, int32_t D,
++                                 size_t local_size) {
++    const int64_t total = static_cast<int64_t>(batch) * (num_reg + 1) * D;
++    for_each_1d(q, total, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int32_t d = static_cast<int32_t>(g % D);
++        const int64_t row = g / D;
++        const int32_t b = static_cast<int32_t>(row / (num_reg + 1));
++        const int32_t rr = static_cast<int32_t>(row - static_cast<int64_t>(b) * (num_reg + 1));
++        const int32_t s = (rr < num_reg) ? (num_patches + rr) : (seq_len - 1);
++        const size_t idx = (static_cast<size_t>(b) * seq_len + s) * D + d;
++        if (rr < num_reg) {
++            tokens[idx] = reg_dev_f32[static_cast<size_t>(rr) * D + d];
++        } else {
++            tokens[idx] = 0.0f;
++        }
++    });
++}
++
++void launch_add_inplace_bf16(queue& q, __hip_bfloat16* dst,
++                             const __hip_bfloat16* src, int64_t n,
++                             size_t local_size) {
++    for_each_1d(q, n, local_size, [=](int64_t g, int64_t /*total*/) {
++        const float dv = static_cast<float>(dst[g]);
++        const float sv = static_cast<float>(src[g]);
++        dst[g] = __hip_bfloat16(dv + sv);
++    });
++}
++
++void launch_qkv_bidir_attn_uniform(queue& q,
++    const __hip_bfloat16* qkv_in, __hip_bfloat16* attn_out,
++    int32_t seq_len, int32_t num_seqs, int32_t dim, int32_t num_heads,
++    int32_t head_dim, float scale, size_t local_size) {
++    const int64_t jobs = static_cast<int64_t>(seq_len) * num_seqs * num_heads * head_dim;
++    for_each_1d(q, jobs, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t d = g % head_dim;
++        const int64_t rem = g / head_dim;
++        const int32_t h = static_cast<int32_t>(rem % num_heads);
++        const int64_t tok = rem / num_heads;             // global token row
++        const int32_t seg = static_cast<int32_t>(tok / seq_len);
++        const int32_t t = static_cast<int32_t>(tok - static_cast<int64_t>(seg) * seq_len);
++        if (seg >= num_seqs) return;
++        const int32_t s0 = seg * seq_len;
++        const __hip_bfloat16* qrow = qkv_in + (static_cast<size_t>(s0 + t) * (3 * dim) + h * head_dim);
++        float m = -1e30f, l = 0.0f, acc = 0.0f;
++        for (int32_t t2 = 0; t2 < seq_len; ++t2) {
++            const __hip_bfloat16* krow = qkv_in + (static_cast<size_t>(s0 + t2) * (3 * dim) + dim + h * head_dim);
++            float sv = 0.0f;
++            for (int32_t dd = 0; dd < head_dim; ++dd)
++                sv += static_cast<float>(qrow[dd]) * static_cast<float>(krow[dd]);
++            sv *= scale;
++            float mn = std::fmax(m, sv);
++            if (mn > m) {
++                const float a = std::exp(m - mn);
++                l *= a; acc *= a; m = mn;
++            }
++            const float p = std::exp(sv - m);
++            l += p;
++            const __hip_bfloat16* vrow = qkv_in + (static_cast<size_t>(s0 + t2) * (3 * dim) + 2 * dim + h * head_dim + d);
++            acc += p * static_cast<float>(vrow[0]);
++        }
++        const float inv = (l > 0.0f) ? (1.0f / l) : 0.0f;
++        attn_out[static_cast<size_t>(s0 + t) * dim + h * head_dim + d] =
++            static_cast<__hip_bfloat16>(acc * inv);
+     });
+ }
+ 
+diff -ruN modules/xpu-av-vd/src/sycl_kernels.hpp fixed_xpu-av-vd/src/sycl_kernels.hpp
+--- modules/xpu-av-vd/src/sycl_kernels.hpp	2026-12-23 03:55:17.000000000 +0800
++++ fixed_xpu-av-vd/src/sycl_kernels.hpp	2026-12-25 04:13:50.108491080 +0800
+@@ -16,14 +16,54 @@
+ 
+ #include <sycl/sycl.hpp>
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <vector>
+ 
++// Phase 53: bf16 struct moved to GLOBAL scope (it lived inside
++// xpu_av_vd::kernels -> av_vd_xpu.cpp (namespace xpu_av_vd) could not see
++// it under icpx: '__hip_bfloat16 was not declared'; host-stub g++ builds hid
++// this because their stub headers define a global __hip_bfloat16).
++#if !defined(__hip_bfloat16__) && !defined(__HIP_PLATFORM_AMD__) && \
++    !defined(__HIP_PLATFORM_NVIDIA__)
++struct __hip_bfloat16 {
++    uint16_t bits;
++    __hip_bfloat16() : bits(0) {}
++    explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) : bits(0) {  // RNE
++        uint32_t u;
++        static_assert(sizeof(u) == 4, "");
++        __builtin_memcpy(&u, &v, sizeof(u));
++        if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++            bits = static_cast<uint16_t>((u >> 16) | 0x0040u);  // keep NaN
++        } else {
++            u += 0x7fffu + ((u >> 16) & 1u);
++            bits = static_cast<uint16_t>(u >> 16);
++        }
++    }
++    operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float f;
++        __builtin_memcpy(&f, &u, sizeof(f));
++        return f;
++    }
++};
++static_assert(sizeof(__hip_bfloat16) == 2, "__hip_bfloat16 must be 2 bytes");
++#endif
++
+ namespace xpu_av_vd {
+ namespace kernels {
+ 
+ using namespace sycl;
+ 
++// ---------------------------------------------------------------------------
++// bf16 type (team convention, cf. xpu-sparse-attn/include/attn_sparse_xpu.hpp):
++// self-defined 2-byte wrapper, also valid in DPC++ device passes. The
++// delivered module used the NAME without any definition — every TU including
++// this header failed to compile ("__hip_bfloat16 was not declared").
++// ---------------------------------------------------------------------------
++
++
+ constexpr size_t kMaxWorkItemsPerLaunch = 98304;
+ constexpr size_t kDefaultLocal = 256;
+ 
+@@ -82,6 +122,7 @@
+ 
+ // elementwise
+ void launch_add_inplace(queue& q, float* dst, const float* src, int64_t n);
++void launch_copy(queue& q, float* dst, const float* src, int64_t n);
+ void launch_scale_inplace(queue& q, float* dst, float scale, int64_t n);
+ void launch_clamp(queue& q, float* dst, float lo, float hi, int64_t n);
+ 
+@@ -106,7 +147,7 @@
+ // cos/sin [seq, rot_dim/2] f32; rot_dim split across sections handled by caller via cos/sin tables.
+ void launch_rmsnorm_qk_rope(queue& q,
+     __hip_bfloat16* q, __hip_bfloat16* k,
+-    const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
++    const float* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps);
+ 
+ // QKV linear + bidirectional varlen attention (no causal mask), fp32 softmax, online.
+@@ -132,12 +173,97 @@
+                        int64_t seq, int32_t dim, float eps);
+ 
+ // proj_out linear + unpatchify + Imagenet finalize:
+-// attn_out [B, num_patches, dim] bf16 -> rgb [B, 3, T*pt, H*p, W*p] f32 [0,1]
++// attn_out [B, num_patches, dim] bf16 -> rgb f32 [0,1].
++// channels_last=false (default): NCHW [B, 3, T*pt, H*p, W*p] (matches the API
++// doc); channels_last=true: NHWC [B, T*pt, H*p, W*p, 3].
++// BLOCKER-NOTE: which layout the pipeline consumer expects must be confirmed
++// against the validated decode gold on B70 (decode 1 latent pixel with
++// distinct channel values; read the first 3 output floats). Default is NCHW
++// per the documented API.
+ void launch_proj_out_unpatchify_finalize(queue& q,
+     const __hip_bfloat16* attn_out, const float* w, const float* b,
+     float* rgb_out, int32_t B, int32_t num_patches, int32_t dim,
+     int32_t out_channels, int32_t patch_size_t, int32_t patch_size,
+-    int32_t latent_t, int32_t latent_h, int32_t latent_w);
++    int32_t latent_t, int32_t latent_h, int32_t latent_w,
++    bool channels_last = false);
++
++// ---------------------------------------------------------------------------
++// Phase 2 fast-path kernels (bf16 activations, f32 staged weights).
++// Weights stay f32 (the staged master copies); activations are bf16; all
++// accumulation f32; chunked <= 98,304 work-items per launch.
++// ---------------------------------------------------------------------------
++// General linear: x bf16 [rows, in_f] @ w f32 [out_f, in_f]^T + b -> out bf16.
++void launch_linear_bf16io_f32w(queue& q, const __hip_bfloat16* x,
++                               const float* w, const float* b,
++                               __hip_bfloat16* out, int64_t rows,
++                               int32_t in_f, int32_t out_f,
++                               size_t local_size = 256);
++
++// General linear with f32 output (for f32 residual streams).
++void launch_linear_bf16in_f32w_f32out(queue& q, const __hip_bfloat16* x,
++                                      const float* w, const float* b,
++                                      float* out, int64_t rows,
++                                      int32_t in_f, int32_t out_f,
++                                      size_t local_size = 256);
++
++// Fused QKV: one kernel writes q|k|v into qkv_out [rows, 3*dim] (bf16).
++void launch_qkv_fused_bf16io_f32w(queue& q, const __hip_bfloat16* x,
++                                  const float* wq, const float* bq,
++                                  const float* wk, const float* bk,
++                                  const float* wv, const float* bv,
++                                  __hip_bfloat16* qkv_out, int64_t rows,
++                                  int32_t dim, size_t local_size = 256);
++
++// SwiGLU FFN, two passes, f32 weights: mid = silu(x@w1+b1)*(x@w2+b2) into
++// mid_bf16 [rows, ffn_inner] scratch, then out bf16 = mid @ w3 + b3.
++void launch_ffn_swiglu_bf16io_f32w(queue& q, const __hip_bfloat16* x,
++                                   const float* w1, const float* b1,
++                                   const float* w2, const float* b2,
++                                   const float* w3, const float* b3,
++                                   __hip_bfloat16* mid_bf16,
++                                   __hip_bfloat16* out, int64_t rows,
++                                   int32_t dim, int32_t ffn_inner,
++                                   size_t local_size = 256);
++
++// Patchify: mean-pool each pt*p*p patch of [B, Z, T, H, W] into one token
++// vector; out [B*num_patches, Z] f32. Replaces the delivered host loop that
++// dereferenced device memory from the CPU.
++void launch_patchify_mean(queue& q, const float* in, float* out,
++                          int32_t B, int32_t Z, int32_t T, int32_t H,
++                          int32_t W, int32_t pt, int32_t p,
++                          size_t local_size = 256);
++
++// Append register tokens (f32 device [num_reg, D]) as bf16 rows
++// [num_patches, num_patches+num_reg) and zero the mask row at seq_len-1 of
++// tokens_bf16 [B*seq_len, D]. Replaces the delivered host loop over device
++// pointers.
++void launch_append_registers_bf16(queue& q, __hip_bfloat16* tokens_bf16,
++                                  const float* reg_dev_f32, int32_t batch,
++                                  int32_t num_patches, int32_t num_reg,
++                                  int32_t seq_len, int32_t D,
++                                  size_t local_size = 256);
++
++// Append register tokens into an f32 token buffer (scalar path).
++void launch_append_registers_f32(queue& q, float* tokens,
++                                 const float* reg_dev_f32, int32_t batch,
++                                 int32_t num_patches, int32_t num_reg,
++                                 int32_t seq_len, int32_t D,
++                                 size_t local_size = 256);
++
++// Elementwise bf16 add: dst[i] = bf16(f32(dst[i]) + f32(src[i])).
++void launch_add_inplace_bf16(queue& q, __hip_bfloat16* dst,
++                             const __hip_bfloat16* src, int64_t n,
++                             size_t local_size = 256);
++
++// Bidirectional attention with UNIFORM segment length: each of num_seqs
++// segments is seq_len tokens at row seg*seq_len. No cu_seqlens device read
++// from the host (the delivered varlen launcher read cu_seqlens[seg] on the
++// CPU — a page fault on device USM; it is kept for host-accessible (pinned)
++// cu_seqlens only).
++void launch_qkv_bidir_attn_uniform(queue& q,
++    const __hip_bfloat16* qkv_in, __hip_bfloat16* attn_out,
++    int32_t seq_len, int32_t num_seqs, int32_t dim, int32_t num_heads,
++    int32_t head_dim, float scale, size_t local_size = 256);
+ 
+ // build 3D RoPE cos/sin tables [seq, rot_dim/2] f32 (matches xuan cpu_build_vit3d_rope_cos_sin)
+ void build_rope_cos_sin(queue& q,

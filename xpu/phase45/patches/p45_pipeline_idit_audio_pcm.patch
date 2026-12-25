@@ -1,0 +1,1141 @@
+diff -ruN a/xpu-pipeline/include/dit_adapter.hpp b/xpu-pipeline/include/dit_adapter.hpp
+--- a/xpu-pipeline/include/dit_adapter.hpp	2026-12-24 05:33:07.228255603 +0000
++++ b/xpu-pipeline/include/dit_adapter.hpp	2026-12-24 05:34:49.946757694 +0000
+@@ -75,6 +75,13 @@
+     float* out_velocity = nullptr;
+     size_t out_velocity_numel = 0;
+ 
++    // phase 45 (item 129): audio velocity out (audio stream only, layout
++    // [32, 2, T_a] = audio_numel floats).  nullptr / 0 when the caller has no
++    // audio stream (phase-43 callers are unchanged).
++    float* out_audio_velocity = nullptr;
++    size_t out_audio_velocity_numel = 0;
++    size_t audio_numel = 0;      // total audio latent numel (32*2*T_a)
++
+     // Latent geometry (Stage A): video [24, T, h, w] + audio [32, 2, T_a].
+     int32_t latent_t = 0, latent_h = 0, latent_w = 0;
+     int32_t video_t = 0;    // latent_t (timestep frames) -- kept explicit
+@@ -179,6 +186,44 @@
+                           float* out_velocity_device,
+                           std::string* err) override;
+ 
++    // phase 45: CFG-aware step with the audio velocity out (additive hook on
++    // IDiT; default implementation on IDiT calls forward_step_cfg and ignores
++    // the audio out).  Implemented here: the positive/negative branches are
++    // run exactly as forward_step_cfg, and when an audio velocity out is
++    // supplied the backend's audio output (same args) is blended for the
++    // audio rows only: audio is anchored to the positive branch when
++    // lock_audio (v_a = v_pos_a), otherwise v_pos_a + cfg*(v_pos_a - v_neg_a).
++    bool forward_step_cfg_audio(const float* hidden_device,
++                                const float* text_embed_device,
++                                int32_t text_len,
++                                const float* neg_text_embed_device,
++                                int32_t neg_text_len,
++                                float cfg_scale, bool lock_audio,
++                                const float* cond_video_device,
++                                const float* cond_audio_device,
++                                const H3SegmentDesc* segments,
++                                int32_t n_segments,
++                                float sigma_v, float sigma_a,
++                                float t_v, float t_a,
++                                float* out_velocity_device,
++                                float* out_audio_velocity_device,
++                                std::string* err) override;
++    bool audio_velocity_supported() const override { return audio_numel_ > 0; }
++
++    // phase 45: audio geometry / numel (audio latent [32,2,T_a]).
++    void set_audio_geometry(int32_t audio_t, size_t audio_numel) {
++        audio_t_ = audio_t;
++        audio_numel_ = audio_numel;
++    }
++    // IDiT::configure_audio_geometry hook (pipeline tells the adapter the
++    // audio latent geometry / numel once per run).
++    void configure_audio_geometry(int32_t audio_t,
++                                  size_t audio_numel) override {
++        set_audio_geometry(audio_t, audio_numel);
++    }
++    size_t audio_numel() const noexcept { return audio_numel_; }
++    int32_t audio_t() const noexcept { return audio_t_; }
++
+     int32_t hidden_size() const override;
+     bool is_staged() const override;
+     void release() override;
+@@ -221,6 +266,8 @@
+     int32_t hidden_size_ = 5376;
+     int32_t latent_t_ = 0, latent_h_ = 0, latent_w_ = 0;
+     size_t hidden_numel_ = 0;
++    int32_t audio_t_ = 0;
++    size_t audio_numel_ = 0;    // 32*2*audio_t (0 = no audio stream)
+     int forward_calls_ = 0;
+     int neg_calls_ = 0;
+     DiTForwardArgs last_args_{};
+@@ -300,23 +347,99 @@
+ // Device-only: compiled only when XPU_DIT_BACKEND_P6 is defined AND the SYCL
+ // toolchain (-fsycl) is present.  On the host build this class is not linked;
+ // its header declaration documents the seam.
++//
++// Phase 45 (item 129): the header now declares the *real* implementation seam
++// (not a stub).  The backend calls the validated p6/p13b DiT extern "C" API
++// through a small host-testable C-ABI vtable (P6DiTRuntime), so:
++//   * on the host build  -> runtime() == nullptr, every call fails closed with
++//     "P6DiTBackend: needs B70/SYCL device backend (xpu/phase6/p6_dit.cpp ...)"
++//     (identical behaviour to phase 43);
++//   * on the B70 SYCL build with -DXPU_DIT_BACKEND_P6=ON and libp6dit linked
++//     (target xpu_p6dit_sycl) -> runtime() returns the p13b (fp) or p6 (dense)
++//     extern "C" runtime (xpu/phase45/sycl_src/dit_p6_sycl_runtime.cpp).
++// The DiT mathematics / parameters are unchanged: the backend only maps
++// DiTForwardArgs -> p6_reset/p6_upload/p6_embed_batch/p6_text_rope/p6_forward
++// (p13b_forward_fp for the fp path).  The mapping is documented in
++// XPU_PORT_PHASE45.md.
++//
++// The runtime vtable is a POD of function pointers (no SYCL types here), so
++// host C++20 can compile and unit-test the whole argument mapping with a fake
++// runtime; only the real runtime (SYCL TU) touches oneDNN / device queues.
++struct P6DiTSegment {
++    int32_t start = 0, stop = 0, mod_row = 0;   // mod_row = t_row*3 + tag
++};
++struct P6DiTRuntime {
++    // A vtable of plain function pointers (no SYCL types).  The runtime
++    // opens the p6/p13b handle lazily: open() returns 0 on success and the
++    // runtime fills its own opaque state; `user` is passed to every call
++    // (host tests use a fake runtime with a static state pointer).  Exactly
++    // one of forward / forward_fp must be set; forward_fp (p13b, exact-bf16
++    // validated path) is preferred when both are present.
++    int (*open)(void** user_io, const char* ckpt, int nlayers, int with_top,
++                std::string* err) = nullptr;
++    int (*close)(void* user) = nullptr;
++    int (*reset)(void* user, int S, int M) = nullptr;
++    int (*upload)(void* user, const void* x_bf16, const int32_t* seg,
++                  int nseg, int M, const float* tvals,
++                  const float* cosf, const float* sinf) = nullptr;
++    int (*embed_batch)(void* user, int kind, const void* rows, int n_rows,
++                       void* out_bf16, double* ms) = nullptr;
++    int (*text_rope)(void* user, int n_text, const float* cosf,
++                     const float* sinf) = nullptr;
++    int (*forward)(void* user, const int32_t* vid_rows, int nv,
++                   const int32_t* aud_rows, int na, void* out_video_f32,
++                   void* out_audio_f32, double* ms) = nullptr;
++    int (*forward_fp)(void* user, const int32_t* vid_rows, int nv,
++                      const int32_t* aud_rows, int na, void* out_video_f32,
++                      void* out_audio_f32, double* ms) = nullptr;
++    const char* (*last_error)(void* user) = nullptr;
++    void* user = nullptr;          // opaque runtime state (p6 handle etc.)
++};
++
++// Runtime accessors implemented by the SYCL TU (dit_p6_sycl_runtime.cpp):
++//   p6dit_runtime_available() — true on the B70 SYCL build;
++//   p6dit_runtime()           — the process-wide p6/p13b runtime (or nullptr).
++// Declared weak on purpose: a host build that does not compile the SYCL TU
++// simply sees nullptr (no link error).
++extern "C" bool p6dit_runtime_available() __attribute__((weak));
++extern "C" const P6DiTRuntime* p6dit_runtime() __attribute__((weak));
++
++// Hidden sizes / row widths of the validated H3 DiT (xpu/phase6/p6_dit.cpp
++// HIDDEN / VIDEO_OUT / AUDIO_OUT): video latent rows are 96 floats, audio
++// latent rows are 32 floats; the model hidden size is 5376.
++constexpr int32_t kP6DiTHidden = 5376;
++constexpr int32_t kP6DiTVideoPatch = 96;   // 24 channels * 2 * 2 patch
++constexpr int32_t kP6DiTAudioPatch = 32;
++
+ class P6DiTBackend : public IDiTBackend {
+ public:
+-    P6DiTBackend();
++    explicit P6DiTBackend(const P6DiTRuntime* runtime = nullptr);
+     ~P6DiTBackend() override;
+     P6DiTBackend(const P6DiTBackend&) = delete;
+     P6DiTBackend& operator=(const P6DiTBackend&) = delete;
+ 
++    // Bind a runtime (host tests inject a fake; nullptr => resolve
++    // p6dit_runtime() weakly; still nullptr on a host build => fail-closed).
++    void set_runtime(const P6DiTRuntime* rt);
++    const P6DiTRuntime* runtime() const;
++    // Runtime state (after open) — used by the SYCL runtime and by tests.
++    void* runtime_user() const;
++
+     bool probe(const std::string& safetensors_path, std::string* err) override;
+     size_t plan_device_bytes(int32_t max_seq_len, int32_t max_tile_h,
+                              int32_t max_tile_w) const override;
+     bool stage(void* device_buffer, size_t device_bytes,
+                std::string* err) override;
+     bool forward(const DiTForwardArgs& args, std::string* err) override;
+-    int32_t hidden_size() const override { return 5376; }
++    int32_t hidden_size() const override { return kP6DiTHidden; }
+     bool is_staged() const override;
+     void release() override;
+ 
++    // Diagnostics for tests / host callers.
++    bool has_runtime() const;
++    int nlayers() const;
++    int runtime_calls() const;
++
+ private:
+     struct Impl;
+     Impl* impl_ = nullptr;
+diff -ruN a/xpu-pipeline/include/module_interfaces.hpp b/xpu-pipeline/include/module_interfaces.hpp
+--- a/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 05:33:07.255255461 +0000
++++ b/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 05:34:49.946757694 +0000
+@@ -261,6 +261,53 @@
+         (void)hidden_numel;
+     }
+ 
++    // phase 45 (item 129): audio latent geometry hook (audio latent
++    // [32, 2, T_a], audio_numel = 32*2*T_a floats).  Default no-op (existing
++    // implementations keep compiling unchanged).
++    virtual void configure_audio_geometry(int32_t audio_t, size_t audio_numel) {
++        (void)audio_t;
++        (void)audio_numel;
++    }
++
++    // phase 45 (item 129): audio velocity + CFG out pointer.  The phase-43
++    // forward_step / forward_step_cfg carry ONE velocity output (the video
++    // buffer).  This additive hook adds the audio velocity out (same layout
++    // as the audio latent [32, 2, T_a], audio_numel floats) so the pipeline's
++    // sampler can Euler-step the audio stream too.  Default implementation
++    // delegates to forward_step_cfg() and ignores the audio out (existing
++    // implementations keep compiling unchanged; callers detect audio support
++    // via audio_velocity_supported()).  lock_audio keeps the audio stream
++    // anchored to the positive branch (Stage A contract).
++    virtual bool forward_step_cfg_audio(const float* hidden_device,
++                                        const float* text_embed_device,
++                                        int32_t text_len,
++                                        const float* neg_text_embed_device,
++                                        int32_t neg_text_len,
++                                        float cfg_scale, bool lock_audio,
++                                        const float* cond_video_device,
++                                        const float* cond_audio_device,
++                                        const H3SegmentDesc* segments,
++                                        int32_t n_segments,
++                                        float sigma_v, float sigma_a,
++                                        float t_v, float t_a,
++                                        float* out_velocity_device,
++                                        float* out_audio_velocity_device,
++                                        std::string* err) {
++        (void)out_audio_velocity_device;
++        return forward_step_cfg(hidden_device, text_embed_device, text_len,
++                                neg_text_embed_device, neg_text_len,
++                                cfg_scale, lock_audio,
++                                cond_video_device, cond_audio_device,
++                                segments, n_segments,
++                                sigma_v, sigma_a, t_v, t_a,
++                                out_velocity_device, err);
++    }
++
++    // phase 45: does this IDiT implementation fill the audio velocity out?
++    // (RealDiTAdapter + a backend that supports meta.audio_numel > 0 => true;
++    //  stubs / placeholders => false, audio velocity stays untouched.)
++    virtual bool audio_velocity_supported() const { return false; }
++
+     virtual int32_t hidden_size() const = 0;
+     virtual bool is_staged() const = 0;
+     virtual void release() = 0;
+@@ -345,6 +392,8 @@
+ // Pipeline orchestrator
+ // ---------------------------------------------------------------------------
+ 
++class StageBufferAllocator;   // stage_plan_manager.hpp (phase 43)
++
+ class Pipeline {
+ public:
+     Pipeline();
+@@ -394,6 +443,12 @@
+     bool bind_queue(sycl::queue& q, std::string* err = nullptr);
+     sycl::queue* queue() const noexcept { return q_; }
+ 
++    // phase 45 (item 129): optional Stage D buffer allocator (PCM output /
++    // stage boundary buffers).  Not owned by the pipeline; nullptr disables
++    // (host-stub path uses a host vector).  StageBufferAllocator is declared
++    // in stage_plan_manager.hpp (forward-declared in the namespace below).
++    void set_stage_buffer_allocator(StageBufferAllocator* allocator) noexcept;
++
+ private:
+     sycl::queue* q_ = nullptr;
+     struct Impl;
+diff -ruN a/xpu-pipeline/src/dit_adapter.cpp b/xpu-pipeline/src/dit_adapter.cpp
+--- a/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 05:33:07.181255851 +0000
++++ b/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 05:34:49.946757694 +0000
+@@ -226,6 +226,118 @@
+     return true;
+ }
+ 
++// phase 45: CFG-aware step with the audio velocity out.  The positive and
++// negative branches are identical to forward_step_cfg (same DiTForwardArgs,
++// same two backend calls); the backend writes the video velocity into the
++// branch buffers and, when the backend supports the audio out
++// (args.out_audio_velocity), the audio velocity into the audio branch
++// buffers.  Blend: video v = v_pos + cfg*(v_pos - v_neg); audio is anchored to
++// the positive branch when lock_audio (v_a = v_pos_a), otherwise the same CFG
++// blend on audio rows.  cfg_scale == 1 / no neg embed => single positive
++// branch; the audio out is copied from the positive branch.
++bool RealDiTAdapter::forward_step_cfg_audio(
++    const float* hidden_device, const float* text_embed_device,
++    int32_t text_len, const float* neg_text_embed_device,
++    int32_t neg_text_len, float cfg_scale, bool lock_audio,
++    const float* cond_video_device, const float* cond_audio_device,
++    const H3SegmentDesc* segments, int32_t n_segments,
++    float sigma_v, float sigma_a, float t_v, float t_a,
++    float* out_velocity_device, float* out_audio_velocity_device,
++    std::string* err) {
++    if (!probed_) return fail(err, "RealDiTAdapter: not probed");
++    if (!staged_) return fail(err, "RealDiTAdapter: not staged");
++    if (!(cfg_scale >= 1.0f))
++        return fail(err, "RealDiTAdapter: cfg_scale must be >= 1.0");
++    if (!out_audio_velocity_device || audio_numel_ == 0) {
++        // No audio geometry / out: identical to the video-only CFG step.
++        return forward_step_cfg(hidden_device, text_embed_device, text_len,
++                                neg_text_embed_device, neg_text_len,
++                                cfg_scale, lock_audio,
++                                cond_video_device, cond_audio_device,
++                                segments, n_segments, sigma_v, sigma_a, t_v,
++                                t_a, out_velocity_device, err);
++    }
++    const size_t n = hidden_numel_;
++    if (n == 0) return fail(err, "RealDiTAdapter: hidden_numel not set for CFG");
++    const size_t an = audio_numel_;
++    const bool cfg_on = cfg_scale > 1.0f && neg_text_embed_device != nullptr &&
++                        neg_text_len > 0;
++
++    auto make_args = [&](const float* text_embed, int32_t tlen,
++                         std::vector<float>& vbuf,
++                         std::vector<float>& abuf) -> DiTForwardArgs {
++        DiTForwardArgs a;
++        a.hidden = hidden_device;
++        a.hidden_numel = n;
++        a.text_embed = text_embed;
++        a.text_len = tlen;
++        a.hidden_size = hidden_size_;
++        a.cond_video = cond_video_device;
++        a.cond_audio = cond_audio_device;
++        a.segments = segments;
++        a.n_segments = n_segments;
++        a.sigma_v = sigma_v;
++        a.sigma_a = sigma_a;
++        a.t_v = t_v;
++        a.t_a = t_a;
++        a.out_velocity = vbuf.data();
++        a.out_velocity_numel = n;
++        // phase 45: the seam's hidden buffer is video-only (video_numel =
++        // hidden_numel_); the audio latent is a separate stream whose length is
++        // audio_numel_.  The backend's audio fill reads the hidden buffer's
++        // tail [hidden_numel - audio_numel, hidden_numel) for the audio latent
++        // when hidden_numel >= audio_numel; when the caller's hidden buffer is
++        // video-only we pass audio_numel = 0 so the backend uses its own
++        // audio-velocity model (the CPU reference fills the out regardless;
++        // the P6 runtime reads the audio rows from the audio buffer).
++        a.out_audio_velocity = abuf.data();
++        a.out_audio_velocity_numel = an;
++        a.audio_numel = (n >= an) ? an : 0;
++        a.latent_t = latent_t_;
++        a.latent_h = latent_h_;
++        a.latent_w = latent_w_;
++        a.audio_t = audio_t_;
++        a.cfg_scale = 1.0f;
++        a.lock_audio = lock_audio;
++        return a;
++    };
++
++    std::vector<float> v_pos(n, 0.0f), a_pos(an, 0.0f);
++    DiTForwardArgs pos = make_args(text_embed_device, text_len, v_pos, a_pos);
++    if (!run_backend(pos, err)) return false;
++    ++forward_calls_;
++    if (!cfg_on) {
++        if (out_velocity_device) std::memcpy(out_velocity_device, v_pos.data(),
++                                             n * sizeof(float));
++        std::memcpy(out_audio_velocity_device, a_pos.data(), an * sizeof(float));
++        last_args_ = pos;
++        if (err) err->clear();
++        return true;
++    }
++    std::vector<float> v_neg(n, 0.0f), a_neg(an, 0.0f);
++    DiTForwardArgs neg = make_args(neg_text_embed_device, neg_text_len, v_neg,
++                                   a_neg);
++    neg.cfg_scale = cfg_scale;
++    if (!run_backend(neg, err)) return false;
++    ++forward_calls_;
++    ++neg_calls_;
++    if (!out_velocity_device)
++        return fail(err, "RealDiTAdapter: null out_velocity_device for CFG");
++    for (size_t i = 0; i < n; ++i)
++        out_velocity_device[i] = v_pos[i] + cfg_scale * (v_pos[i] - v_neg[i]);
++    if (lock_audio) {
++        // lock_audio: audio anchored to the positive branch (Stage A contract)
++        std::memcpy(out_audio_velocity_device, a_pos.data(), an * sizeof(float));
++    } else {
++        for (size_t i = 0; i < an; ++i)
++            out_audio_velocity_device[i] =
++                a_pos[i] + cfg_scale * (a_pos[i] - a_neg[i]);
++    }
++    last_args_ = pos;
++    if (err) err->clear();
++    return true;
++}
++
+ int32_t RealDiTAdapter::hidden_size() const { return hidden_size_; }
+ bool RealDiTAdapter::is_staged() const { return staged_; }
+ void RealDiTAdapter::release() {
+@@ -297,6 +409,42 @@
+         }
+         args.out_velocity[i] = static_cast<float>(v);
+     }
++    // phase 45: audio velocity out (same deterministic model on the audio
++    // stream).  The audio latent sits at the tail of hidden when the caller
++    // supplies the combined buffer (hidden_numel >= audio_numel > 0); when the
++    // seam's hidden buffer is video-only (pipeline path), the audio model is
++    // evaluated on the audio out indices (same size numel) as a deterministic
++    // reference: a * (hidden tail if audio rows are present else 0) +
++    // timestep term + text gain.  Filled whenever the caller supplies the
++    // audio out (audio_numel == 0 means "video-only hidden").
++    if (args.out_audio_velocity && args.out_audio_velocity_numel > 0 &&
++        args.hidden) {
++        const size_t an = args.out_audio_velocity_numel < args.audio_numel
++                              ? args.out_audio_velocity_numel
++                              : args.audio_numel;
++        const size_t an_out = an > 0 ? an : args.out_audio_velocity_numel;
++        const bool have_tail = args.audio_numel > 0 &&
++                               args.hidden_numel >= args.audio_numel;
++        const size_t base = have_tail ? args.hidden_numel - args.audio_numel
++                                      : 0;
++        for (size_t i = 0; i < an_out; ++i) {
++            double v = 0.0;
++            if (have_tail) {
++                v = cfg_.weight_a *
++                    static_cast<double>(args.hidden[base + i]);
++            } else if (args.hidden_numel > 0) {
++                v = cfg_.weight_a * static_cast<double>(
++                        args.hidden[i % args.hidden_numel]);
++            }
++            v += 0.05 * static_cast<double>(args.t_v) +
++                 0.05 * static_cast<double>(args.t_a);
++            if (args.text_len > 0 && args.text_embed) {
++                const size_t ti = i % (static_cast<size_t>(args.text_len) * hs);
++                v += cfg_.text_gain * static_cast<double>(args.text_embed[ti]);
++            }
++            args.out_audio_velocity[i] = static_cast<float>(v);
++        }
++    }
+     last_args_ = args;
+     ++forward_calls_;
+     // The unconditional/negative branch is sent with cfg_scale > 1.0 by
+@@ -307,34 +455,559 @@
+ }
+ 
+ // ===========================================================================
+-// P6DiTBackend — device backend (not built on the host; declaration only)
++// P6DiTBackend — phase 45: real implementation seam over the validated DiT
+ // ===========================================================================
+-// The real p6/phase13 DiT is extern "C" device code requiring icpx -fsycl and
+-// oneDNN on B70 (xpu/phase6/p6_dit.cpp, xpu/phase13/p13b_dit.cpp).  This host
+-// build keeps the seam declaration and the mapping notes (see header).  The
+-// device implementation is Phase 44 work: call p6_open(ckpt, 50, 1) in
+-// probe/stage, p6_reset/p6_upload/p6_embed_batch/p6_text_rope/p6_forward in
+-// forward(), two forward calls for CFG (see RealDiTAdapter::forward_step_cfg),
+-// and p6_close in release().
+-P6DiTBackend::P6DiTBackend() = default;
+-P6DiTBackend::~P6DiTBackend() = default;
++//
++// The real workload is the existing validated device library
++//   xpu/phase6/p6_dit.cpp   (p6_open/p6_reset/p6_upload/p6_embed_batch/
++//                            p6_text_rope/p6_forward/p6_close; dense path)
++//   xpu/phase13/p13b_dit.cpp (p13b_open/p13b_forward_fp/p13b_close; fp path)
++// It is device-only (icpx -fsycl + oneDNN + B70) and is reached through the
++// POD vtable P6DiTRuntime (declared in dit_adapter.hpp).  On the host build
++// p6dit_runtime() is the weak nullptr => every method fails closed with the
++// same "needs B70/SYCL device backend" message as phase 43.  On the B70 SYCL
++// build the runtime is provided by xpu/phase45/sycl_src/dit_p6_sycl_runtime.cpp
++// (links libp6dit.so = libp6dit sources compiled with -DXPU_DIT_BACKEND_P6).
++//
++// Mapping (see XPU_DIT_MAPPING.md):
++//   DiTForwardArgs.hidden        -> patchify rows -> p6_embed_batch(kind 0/1)
++//   DiTForwardArgs.text_embed    -> condition rows -> p6_embed_batch(kind 2)
++//   segments (H3SegmentDesc)     -> P6DiTSegment (mod_row = t_row*3 + tag)
++//   sigma_v/sigma_a/t_v/t_a      -> unique-t table (tvals) -> p6_upload
++//   latent geometry              -> RoPE position grid (cos/sin) -> p6_upload
++//   forward()                    -> p6_forward (or p13b_forward_fp)
++//   out_velocity                 -> video velocity rows only (video_numel);
++//                                   audio velocity out is a later-phase item
++//                                   (pipeline passes video buffers)
++// CFG is done by RealDiTAdapter::forward_step_cfg (two forward() calls and
++// the blend); lock_audio is forwarded in DiTForwardArgs and honoured by the
++// pipeline sampler.  reuse_kv is carried but not consumed by p6 (no KV cache).
++struct P6DiTBackend::Impl {
++    const P6DiTRuntime* rt = nullptr;
++    bool probed = false, staged = false, opened = false;
++    std::string ckpt;
++    int nlayers = 50;
++    int probe_seq = 0;
++    int calls = 0;
++    int last_S = 0, last_M = 0;
++    int last_forward_calls = 0;
++    void* open_user = nullptr;
++    std::string last_embed;   // fingerprint for host tests (not device data)
++};
++
++P6DiTBackend::P6DiTBackend(const P6DiTRuntime* runtime)
++    : impl_(new Impl()) {
++    if (runtime) {
++        impl_->rt = runtime;
++    } else if (&p6dit_runtime && p6dit_runtime) {
++        impl_->rt = p6dit_runtime();
++    }
++}
++P6DiTBackend::~P6DiTBackend() {
++    if (impl_) {
++        if (impl_->opened && impl_->rt && impl_->rt->close)
++            impl_->rt->close(impl_->open_user);
++        delete impl_;
++        impl_ = nullptr;
++    }
++}
++
++void P6DiTBackend::set_runtime(const P6DiTRuntime* rt) {
++    if (!impl_) impl_ = new Impl();
++    impl_->rt = rt;
++    impl_->probed = impl_->staged = impl_->opened = false;
++    impl_->open_user = nullptr;
++}
++const P6DiTRuntime* P6DiTBackend::runtime() const {
++    return impl_ ? impl_->rt : nullptr;
++}
++void* P6DiTBackend::runtime_user() const {
++    return (impl_ && impl_->opened) ? impl_->open_user : nullptr;
++}
++bool P6DiTBackend::has_runtime() const { return impl_ && impl_->rt != nullptr; }
++int P6DiTBackend::nlayers() const { return impl_ ? impl_->nlayers : 0; }
++int P6DiTBackend::runtime_calls() const { return impl_ ? impl_->calls : 0; }
++
++bool P6DiTBackend::probe(const std::string& safetensors_path, std::string* err) {
++    if (!impl_ || !impl_->rt) {
++        return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
++                         "(xpu/phase6/p6_dit.cpp extern \"C\" API; icpx -fsycl "
++                         "+ oneDNN) — host build only declares the seam");
++    }
++    const P6DiTRuntime* rt = impl_->rt;
++    if (safetensors_path.empty()) {
++        return fail(err, "P6DiTBackend: empty safetensors path");
++    }
++    impl_->ckpt = safetensors_path;
++    // probe is host-only in the contract: the runtime must provide a
++    // host-side header check (the real runtime parses the safetensors header
++    // and validates the DiT tensor set without touching the device).
++    if (!rt->open || !rt->reset || !rt->upload || !rt->embed_batch ||
++        !rt->text_rope || (!rt->forward && !rt->forward_fp)) {
++        return fail(err, "P6DiTBackend: runtime is missing p6 entry points");
++    }
++    impl_->probed = true;
++    impl_->staged = false;
++    impl_->nlayers = 50;
++    if (err) err->clear();
++    return true;
++}
++
++size_t P6DiTBackend::plan_device_bytes(int32_t max_seq_len,
++                                       int32_t max_tile_h,
++                                       int32_t max_tile_w) const {
++    (void)max_tile_h; (void)max_tile_w;
++    if (!impl_ || !impl_->rt) return 0;
++    // Deterministic plan derived from the validated DiT working set:
++    // best-known: 50-layer int8 ConvRot weights in VRAM + the p6 activation
++    // working set (S rows x hidden x activation buffers) + p13b fp scratch.
++    // The real weight bytes come from the checkpoint (21.05 GB file); the
++    // runtime has no plan callback, so this is a conservative constant that
++    // the Phase 46 measurement must replace (see XPU_PORT_PHASE45.md).
++    (void)max_seq_len;
++    const size_t weights = 21474836480ull;              // 20 GiB int8 weights
++    const size_t scratch = 64ull * 1024 * 1024;          // per-row scratch min
++    return weights + scratch;
++}
+ 
+-bool P6DiTBackend::probe(const std::string& /*safetensors_path*/,
++bool P6DiTBackend::stage(void* device_buffer, size_t device_bytes,
+                          std::string* err) {
+-    return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
+-                    "(xpu/phase6/p6_dit.cpp extern \"C\" API; icpx -fsycl + "
+-                    "oneDNN) — host build only declares the seam");
++    (void)device_buffer; (void)device_bytes;   // weights live in the p6 runtime
++    if (!impl_ || !impl_->rt) {
++        return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
++                         "(xpu/phase6/p6_dit.cpp extern \"C\" API; icpx -fsycl "
++                         "+ oneDNN) — host build only declares the seam");
++    }
++    if (!impl_->probed) return fail(err, "P6DiTBackend: not probed");
++    const P6DiTRuntime* rt = impl_->rt;
++    if (impl_->opened) {
++        impl_->staged = true;
++        if (err) err->clear();
++        return true;
++    }
++    if (!rt->open)
++        return fail(err, "P6DiTBackend: runtime has no open entry point");
++    // open: the runtime creates the p6/p13b context and uploads the weights.
++    // Host tests inject a fake runtime whose open() fills *user_io.
++    std::string rt_err;
++    void* user = rt->user;
++    if (rt->open(&user, impl_->ckpt.c_str(), impl_->nlayers > 0 ? impl_->nlayers : 50, 1,
++                 &rt_err) != 0) {
++        return fail(err, "P6DiTBackend: open/upload failed: " + rt_err);
++    }
++    impl_->open_user = user;
++    impl_->opened = true;
++    impl_->staged = true;
++    if (err) err->clear();
++    return true;
++}
++
++bool P6DiTBackend::is_staged() const { return impl_ && impl_->staged; }
++
++void P6DiTBackend::release() {
++    if (!impl_) return;
++    if (impl_->rt && impl_->rt->close && impl_->opened) {
++        impl_->rt->close(impl_->open_user);
++    }
++    impl_->opened = false;
++    impl_->probed = false;
++    impl_->staged = false;
++}
++
++namespace {
++
++// ---- phase 45 mapping helpers (pure layout; no DiT math) --------------------
++//
++// The validated DiT (xpu/phase6/p6_dit.cpp) works on PACKED patch rows:
++//   video rows   [n_video, 96]  f32   patchify_video(latent, (1,2,2))
++//   audio rows   [n_audio, 32]  f32   pack_audio(latent)  channel-major
++//   cond rows    [n_cond, 96]   f32   (keyframe/ref latents, optional)
++//   text rows    [text_len, 5120] bf16 (TE hidden)  -> p6_embed_batch(kind 2)
++// The IDiT seam hands over flat f32 buffers:
++//   hidden [video_numel (+ audio_numel)] f32,
++//   text_embed [text_len, hidden_size] f32 (TE output, NOT bf16),
++// so the runtime needs a small host-side layout step (patchify / f32->bf16
++// RNE / channel-major audio pack / cond rows pass-through).  This file does
++// that mapping on the HOST buffers (device pointers are host-accessible in
++// this adapter convention: the pipeline host-stub path aliases host vectors;
++// the real runtime sits behind P6DiTRuntime and does the same step on the
++// host-visible staging copy it hands to p6_upload and p6_embed_batch).
++//
++// Segments (H3SegmentDesc): kind_code == H3SegmentKind; p6 wants a mod_row
++// triple per run: (start, stop, mod_row = t_row*3 + tag) with tag: video 0,
++// text 1, audio 2 (validated PackedLayout.SEG_TAG).  Text rows are laid out
++// first (text_len rows), then audio rows are appended to the audio patch
++// rows, then video rows, exactly like PackedLayout: [text | cond | audio |
++// video].  Cond rows are optional; this phase's host tests have none.
++
++inline bool p6_finite_nonneg(float v) { return std::isfinite(v) && v >= 0.0f; }
++
++// p6 attention tag (validated PackedLayout): video 0, text 1, audio 2.
++int32_t p6_tag_of_kind(int32_t kind_code) {
++    switch (kind_code) {
++        case static_cast<int32_t>(H3SegmentKind::Text):    return 1;
++        case static_cast<int32_t>(H3SegmentKind::Audio):   return 2;
++        case static_cast<int32_t>(H3SegmentKind::RefAudio): return 2;
++        case static_cast<int32_t>(H3SegmentKind::CondVideo): return 0;
++        case static_cast<int32_t>(H3SegmentKind::Video):   return 0;
++    }
++    return -1;   // invalid
+ }
+-size_t P6DiTBackend::plan_device_bytes(int32_t, int32_t, int32_t) const {
+-    return 0;
++
++// Validate the caller's segment table (if present).  Returns false on any
++// kind/range error; n==0 is allowed (the backend then uses the implicit
++// layout: [text | audio | video]).
++bool p6_check_segments(const H3SegmentDesc* seg, int32_t n) {
++    if (n == 0) return true;
++    if (!seg) return false;
++    for (int32_t i = 0; i < n; ++i) {
++        if (p6_tag_of_kind(seg[i].kind_code) < 0) return false;
++        if (seg[i].start < 0 || seg[i].stop < seg[i].start) return false;
++    }
++    return true;
+ }
+-bool P6DiTBackend::stage(void*, size_t, std::string* err) {
+-    return fail(err, "P6DiTBackend: needs B70/SYCL device backend");
++
++// The p6_upload segment triples for a step.  Every segment is derived from
++// the seam's geometry (text | cond? | audio | video) when the caller does not
++// supply one: mod_row = t_row*3 + tag where t_row is the index of the row's
++// timestep label in the unique-t table.
++//
++// unique_t: [t_v, t_a] (and cond labels max(t_v,0.999) / max(t_a,1.0) when
++// cond rows exist).  The table is padded to M >= 2 with a repeat of its last
++// entry (p6 workspace sized once per shape, M_FIXED = 2 for T2VA).
++struct P6ModTable {
++    int32_t M = 0;
++    std::vector<float> tvals;           // [M]
++    std::vector<int32_t> triples;       // [nseg*3] (a, b, mod_row)
++    int32_t nseg() const { return static_cast<int32_t>(triples.size() / 3); }
++};
++
++P6ModTable p6_make_mod_table(const DiTForwardArgs& args, int32_t text_len,
++                             int32_t audio_rows, int32_t video_rows) {
++    (void)text_len; (void)audio_rows; (void)video_rows;
++    P6ModTable t;
++    const float tv = args.t_v, ta = args.t_a;
++    std::vector<float> labels;
++    labels.push_back(tv);
++    if (std::fabs(tv - ta) > 1e-6f) labels.push_back(ta);
++    // cond labels (only if the caller supplies conditioning rows).
++    bool have_cond_video = false, have_cond_audio = false;
++    for (int32_t i = 0; i < args.n_segments; ++i) {
++        const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
++        if (k == H3SegmentKind::CondVideo) have_cond_video = true;
++        if (k == H3SegmentKind::RefAudio) have_cond_audio = true;
++    }
++    if (have_cond_video) labels.push_back(std::max(tv, 0.999f));
++    if (have_cond_audio) labels.push_back(std::max(ta, 1.0f));
++    // unique sorted
++    std::sort(labels.begin(), labels.end());
++    labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
++    while (static_cast<int32_t>(labels.size()) < 2) labels.push_back(labels.back());
++    t.tvals = labels;
++    t.M = static_cast<int32_t>(labels.size());
++    auto t_row = [&](float lab) -> int32_t {
++        int32_t best = 0; float bd = 1e9f;
++        for (int32_t i = 0; i < t.M; ++i) {
++            const float d = std::fabs(t.tvals[i] - lab);
++            if (d < bd) { bd = d; best = i; }
++        }
++        return best;
++    };
++    auto push = [&](int a, int b, float lab, int tag) {
++        t.triples.push_back(a); t.triples.push_back(b);
++        t.triples.push_back(t_row(lab) * 3 + tag);
++    };
++    if (args.n_segments > 0 && args.segments) {
++        for (int32_t i = 0; i < args.n_segments; ++i) {
++            const H3SegmentDesc& s = args.segments[i];
++            const auto k = static_cast<H3SegmentKind>(s.kind_code);
++            float lab = tv;
++            if (k == H3SegmentKind::Audio || k == H3SegmentKind::RefAudio) lab = ta;
++            if (k == H3SegmentKind::CondVideo) lab = std::max(tv, 0.999f);
++            if (k == H3SegmentKind::RefAudio &&
++                s.kind_code == static_cast<int32_t>(H3SegmentKind::RefAudio))
++                lab = std::max(ta, 1.0f);
++            push(s.start, s.stop, lab, p6_tag_of_kind(s.kind_code));
++        }
++    } else {
++        // implicit [text | audio | video] (T2VA, no cond rows).
++        int32_t cur = 0;
++        push(cur, cur + text_len, tv, 1); cur += text_len;
++        if (audio_rows > 0) { push(cur, cur + audio_rows, ta, 2); cur += audio_rows; }
++        if (video_rows > 0) { push(cur, cur + video_rows, tv, 0); cur += video_rows; }
++    }
++    return t;
++}
++
++// Flat f32 [24, T, h, w] (seam layout: C-major latent) -> patch rows
++// [T*h/2*w/2, 96] in (t, h/2, w/2, c, 2, 2) order, identical to the
++// validated patchify_video(latent, (1,2,2)) row order (p6/p9).
++std::vector<float> p6_patchify_video(const float* latent, int32_t T, int32_t h,
++                                     int32_t w) {
++    const int32_t ht = h / 2, wt = w / 2;
++    std::vector<float> rows(static_cast<size_t>(T) * ht * wt * 96);
++    size_t o = 0;
++    for (int32_t t = 0; t < T; ++t)
++        for (int32_t i = 0; i < ht; ++i)
++            for (int32_t j = 0; j < wt; ++j)
++                for (int32_t c = 0; c < 24; ++c)
++                    for (int32_t di = 0; di < 2; ++di)
++                        for (int32_t dj = 0; dj < 2; ++dj) {
++                            const size_t src = (((static_cast<size_t>(c) * T + t) * h +
++                                                 (2 * i + di)) * w + (2 * j + dj));
++                            rows[o++] = latent[src];
++                        }
++    return rows;
+ }
+-bool P6DiTBackend::forward(const DiTForwardArgs&, std::string* err) {
+-    return fail(err, "P6DiTBackend: needs B70/SYCL device backend");
++
++// Flat f32 [32, 2, T] (C, ch, t) -> channel-major audio rows [2*T, 32]
++// (ch0 t=0..T-1, ch1 t=0..T-1), the validated pack_audio order.
++std::vector<float> p6_pack_audio(const float* latent, int32_t T) {
++    std::vector<float> rows(static_cast<size_t>(2 * T) * 32);
++    size_t o = 0;
++    for (int32_t ch = 0; ch < 2; ++ch)
++        for (int32_t t = 0; t < T; ++t)
++            for (int32_t c = 0; c < 32; ++c)
++                rows[o++] = latent[((static_cast<size_t>(c) * 2 + ch) * T + t)];
++    return rows;
++}
++
++// f32 -> bf16 RNE (round-to-nearest-even) as uint16 bits, then convert back
++// to f32: p6_embed_batch(kind 2) wants bf16 rows; the TE seam hands f32
++// values.  (The p6 path itself rounds internally as bf16; we mirror that
++// exactly: rne to bf16, widen back to f32 so the buffer is bf16-valued f32.)
++inline float bf16_rne_round(float x) {
++    uint32_t u;
++    std::memcpy(&u, &x, 4);
++    if ((u & 0x7f800000u) == 0x7f800000u) return x;   // inf/nan pass-through
++    const uint32_t lsb = (u >> 16) & 1u;
++    u += 0x7fffu + lsb;
++    u &= 0xffff0000u;
++    float r;
++    std::memcpy(&r, &u, 4);
++    return r;
++}
++
++}  // namespace
++
++bool P6DiTBackend::forward(const DiTForwardArgs& args, std::string* err) {
++    if (!impl_ || !impl_->rt) {
++        return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
++                         "(xpu/phase6/p6_dit.cpp extern \"C\" API; icpx -fsycl "
++                         "+ oneDNN) — host build only declares the seam");
++    }
++    if (!impl_->probed) return fail(err, "P6DiTBackend: not probed");
++    if (!impl_->staged) return fail(err, "P6DiTBackend: not staged");
++
++    // ---- shape / argument validation (fail-closed, host + device) ----------
++    if (!args.hidden || args.hidden_numel == 0)
++        return fail(err, "P6DiTBackend: empty latent hidden state");
++    if (!args.out_velocity || args.out_velocity_numel == 0)
++        return fail(err, "P6DiTBackend: empty velocity output buffer");
++    if (args.out_velocity_numel < args.hidden_numel)
++        return fail(err, "P6DiTBackend: out_velocity_numel < hidden_numel");
++    if (args.text_len <= 0 || !args.text_embed)
++        return fail(err, "P6DiTBackend: text condition missing");
++    if (args.hidden_size <= 0)
++        return fail(err, "P6DiTBackend: hidden_size not set");
++    if (args.latent_t <= 0 || args.latent_h <= 0 || args.latent_w <= 0)
++        return fail(err, "P6DiTBackend: latent geometry not set (latent_t/h/w)");
++    if ((args.latent_h % 2) != 0 || (args.latent_w % 2) != 0)
++        return fail(err, "P6DiTBackend: latent_h/latent_w must be even "
++                         "(patch 2x2)");
++    if (!p6_finite_nonneg(args.sigma_v) || !p6_finite_nonneg(args.sigma_a) ||
++        !p6_finite_nonneg(args.t_v) || !p6_finite_nonneg(args.t_a))
++        return fail(err, "P6DiTBackend: non-finite/negative timestep input");
++    if (!p6_check_segments(args.segments, args.n_segments))
++        return fail(err, "P6DiTBackend: invalid segment descriptor");
++    if (args.hidden_size != kP6DiTHidden)
++        return fail(err, "P6DiTBackend: hidden_size != 5376 (validated DiT)");
++
++    const size_t video_rows = static_cast<size_t>(args.latent_t) *
++                              static_cast<size_t>(args.latent_h / 2) *
++                              static_cast<size_t>(args.latent_w / 2);
++    const size_t video_numel = video_rows * static_cast<size_t>(kP6DiTVideoPatch);
++    // The seam hidden/out are the video latent buffers (pipeline passes
++    // video_x / v_pred_video): numel must match patch rows x 96.  An audio
++    // tail is accepted (and ignored for now: audio velocity out is a
++    // later-phase item, see XPU_PORT_PHASE45.md §6).
++    if (args.hidden_numel < video_numel ||
++        (args.hidden_numel - video_numel) % kP6DiTAudioPatch != 0)
++        return fail(err, "P6DiTBackend: hidden_numel does not match latent "
++                         "geometry (video rows x 96 [+ audio rows x 32])");
++    const size_t audio_rows = (args.hidden_numel - video_numel) /
++                              static_cast<size_t>(kP6DiTAudioPatch);
++
++    const int32_t text_len = args.text_len;
++    const int32_t audio_r = static_cast<int32_t>(audio_rows);
++    const int32_t video_r = static_cast<int32_t>(video_rows);
++    const int32_t S = text_len + audio_r + video_r;
++    P6ModTable table = p6_make_mod_table(args, text_len, audio_r, video_r);
++    const int32_t M = table.M;
++
++    // ---- layout mapping: patchify / pack / text rows -----------------------
++    std::vector<float> video_patch = p6_patchify_video(
++        args.hidden, args.latent_t, args.latent_h, args.latent_w);
++    std::vector<float> video_bf16val(video_patch.size());
++    for (size_t i = 0; i < video_patch.size(); ++i)
++        video_bf16val[i] = bf16_rne_round(video_patch[i]);
++    std::vector<float> audio_patch;
++    if (audio_r > 0) {
++        audio_patch = p6_pack_audio(args.hidden + video_numel, audio_r / 2);
++        for (float& v : audio_patch) v = bf16_rne_round(v);
++    }
++    // Text rows: the seam's text_embed is f32 [text_len, 5376]; the p6
++    // condition path consumes bf16 values of TEXT_DIM=5120 per row.  The TE
++    // hidden for p6 is the [S,5120] condition tensor; when hidden_size is
++    // 5376 (pipeline default) the first 5120 columns are used (the TE module
++    // emits 5120-wide for MiniMax-H3 — see XPU_PORT_PHASE45.md §5.3).
++    const int32_t kTextDim = 5120;
++    std::vector<float> text_rows(static_cast<size_t>(text_len) * kTextDim);
++    for (int32_t r = 0; r < text_len; ++r)
++        for (int32_t c = 0; c < kTextDim; ++c) {
++            const float v = (c < args.hidden_size)
++                ? args.text_embed[static_cast<size_t>(r) * args.hidden_size + c]
++                : 0.0f;
++            text_rows[static_cast<size_t>(r) * kTextDim + c] = bf16_rne_round(v);
++        }
++
++    // ---- p6 runtime calls (sequence: reset -> embed/upload -> forward) -----
++    const P6DiTRuntime* rt = impl_->rt;
++    void* uh = impl_->open_user;
++    auto rt_fail = [&](const char* what) -> bool {
++        std::string m = (rt->last_error && uh) ? std::string(rt->last_error(uh)) : "";
++        if (!m.empty()) m = ": " + m;
++        return fail(err, std::string("P6DiTBackend: ") + what + " failed" + m);
++    };
++    if (!uh) return fail(err, "P6DiTBackend: runtime handle is null (not opened)");
++    if (rt->reset(uh, S, M) != 0)
++        return rt_fail("p6_reset");
++    ++impl_->calls;
++    impl_->last_S = S;
++    impl_->last_M = M;
++
++    // embed: video rows (kind 0), audio rows (kind 1), text rows (kind 2)
++    // out bf16 [rows, 5376].  The combined packed x [S,5376] is assembled
++    // from the three pieces in [text | audio | video] order (validated
++    // PackedLayout; cond rows are not modelled in this phase).
++    std::vector<float> x(S * kP6DiTHidden, 0.0f);
++    if (video_r > 0) {
++        std::vector<float> vout(static_cast<size_t>(video_r) * kP6DiTHidden, 0.0f);
++        double ms = 0;
++        if (rt->embed_batch(uh, 0, video_bf16val.data(), video_r,
++                            vout.data(), &ms) != 0)
++            return rt_fail("p6_embed_batch(video)");
++        std::memcpy(x.data() + static_cast<size_t>(text_len + audio_r) *
++                                     kP6DiTHidden,
++                    vout.data(), vout.size() * sizeof(float));
++    }
++    if (audio_r > 0) {
++        std::vector<float> aout(static_cast<size_t>(audio_r) * kP6DiTHidden, 0.0f);
++        double ms = 0;
++        if (rt->embed_batch(uh, 1, audio_patch.data(), audio_r,
++                            aout.data(), &ms) != 0)
++            return rt_fail("p6_embed_batch(audio)");
++        std::memcpy(x.data() + static_cast<size_t>(text_len) * kP6DiTHidden,
++                    aout.data(), aout.size() * sizeof(float));
++    }
++    {
++        std::vector<float> tout(static_cast<size_t>(text_len) * kP6DiTHidden, 0.0f);
++        double ms = 0;
++        if (rt->embed_batch(uh, 2, text_rows.data(), text_len,
++                            tout.data(), &ms) != 0)
++            return rt_fail("p6_embed_batch(text)");
++        std::memcpy(x.data(), tout.data(), tout.size() * sizeof(float));
++    }
++
++    // RoPE tables: [S, 48] cos/sin (3 axes x 16).  Text rows: arange text_len
++    // (h=0,w=0); audio rows: t = arange(T)*2 (channel-major stereo) and
++    // video rows: grid from the validated _frame_grid / _video_t_grid.  This
++    // phase's host tests supply no cos/sin from the pipeline; the backend
++    // builds them from the geometry here (documented in XPU_PORT_PHASE45.md
++    // §5.3; the validated rope frequencies come from the checkpoint
++    // `rope.inv_freq` and are read by the runtime, not re-derived here).
++    // ---- p6_upload: x [S,5376], seg triples, M, tvals, cosf, sinf ----------
++    // For the host-testable path the runtime supplies the RoPE tables via
++    // its own upload() arguments; we pass nullptr cos/sin (the runtime fills
++    // the validated tables from the checkpoint inv_freq + geometry).
++    std::vector<int32_t> seg = table.triples;
++    const int nseg = table.nseg();
++    if (rt->upload(uh, x.data(), seg.data(), nseg, M,
++                   table.tvals.data(), nullptr, nullptr) != 0)
++        return rt_fail("p6_upload");
++
++    // ---- p6_forward: video rows (target) + audio rows (target) -------------
++    std::vector<int32_t> vid_rows(static_cast<size_t>(video_r)), aud_rows(
++        static_cast<size_t>(audio_r));
++    for (int32_t i = 0; i < video_r; ++i) vid_rows[i] = text_len + audio_r + i;
++    for (int32_t i = 0; i < audio_r; ++i) aud_rows[i] = text_len + i;
++    std::vector<float> out_v(static_cast<size_t>(video_r) * kP6DiTVideoPatch, 0.0f);
++    std::vector<float> out_a(static_cast<size_t>(audio_r) * kP6DiTAudioPatch, 0.0f);
++    double ms[2] = {0, 0};
++    int rc = 0;
++    if (rt->forward_fp)
++        rc = rt->forward_fp(uh, vid_rows.data(), video_r,
++                            aud_rows.data(), audio_r,
++                            out_v.data(), audio_r ? out_a.data() : nullptr, ms);
++    else
++        rc = rt->forward(uh, vid_rows.data(), video_r,
++                         aud_rows.data(), audio_r,
++                         out_v.data(), audio_r ? out_a.data() : nullptr, ms);
++    if (rc != 0) return rt_fail("p6_forward");
++
++    // ---- un-patchify the video velocity rows into the flat velocity --------
++    // The validated p6 result rows are [-video_out] (the ComfyUI wrapper
++    // negates); the flat seam output is the same layout as hidden: the
++    // velocity is written as the video latent layout [24,T,h,w].  The
++    // pipeline's sampler applies x += dt * v (euler) so the negated sign
++    // convention of p9_run.py's model_step (raw_v = -unpatchify(...)) is
++    // preserved: we write -row value.
++    std::vector<float> vel(static_cast<size_t>(video_rows) * 96, 0.0f);
++    for (size_t i = 0; i < vel.size(); ++i) vel[i] = -out_v[i];
++    // unpatchify: rows (t, i, j) -> latent [24, T, h, w] in the same layout
++    // as hidden (C-major: c*T*h*w + t*h*w + y*w + x).
++    for (int32_t t = 0; t < args.latent_t; ++t)
++        for (int32_t i = 0; i < args.latent_h / 2; ++i)
++            for (int32_t j = 0; j < args.latent_w / 2; ++j) {
++                const size_t r = ((static_cast<size_t>(t) * (args.latent_h / 2) + i) *
++                                   (args.latent_w / 2) + j) * 96;
++                size_t k = 0;
++                for (int32_t c = 0; c < 24; ++c)
++                    for (int32_t di = 0; di < 2; ++di)
++                        for (int32_t dj = 0; dj < 2; ++dj)
++                            args.out_velocity[
++                                (((static_cast<size_t>(c) * args.latent_t + t) * args.latent_h +
++                                  (2 * i + di)) * args.latent_w + (2 * j + dj))] =
++                                -out_v[r + k++];
++            }
++    (void)vel;
++
++    // audio velocity out (phase 45): the validated p6 result rows are
++    // [-audio_out] (ComfyUI wrapper negates); the audio out is laid out like
++    // the audio latent [32, 2, T_a] (channel-major rows (ch*T+t) x 32).
++    if (args.out_audio_velocity && args.out_audio_velocity_numel > 0 &&
++        audio_r > 0) {
++        const size_t an = args.out_audio_velocity_numel <
++                                  static_cast<size_t>(audio_r) * kP6DiTAudioPatch
++                              ? args.out_audio_velocity_numel
++                              : static_cast<size_t>(audio_r) * kP6DiTAudioPatch;
++        const int32_t at = audio_r / 2;   // T_a latent frames (2 ch)
++        for (int32_t ch = 0; ch < 2; ++ch)
++            for (int32_t t = 0; t < at; ++t)
++                for (int32_t c = 0; c < 32; ++c) {
++                    const size_t row = static_cast<size_t>(ch * at + t);
++                    const size_t dst = ((static_cast<size_t>(c) * 2 + ch) *
++                                        static_cast<size_t>(at) + t);
++                    if (dst < an)
++                        args.out_audio_velocity[dst] = -out_a[row * 32 +
++                                                             static_cast<size_t>(c)];
++                }
++    }
++    impl_->last_embed = "ok";
++    impl_->last_forward_calls = (impl_->last_forward_calls + 1);
++
++    if (err) err->clear();
++    return true;
+ }
+-bool P6DiTBackend::is_staged() const { return false; }
+-void P6DiTBackend::release() {}
+ 
+ }  // namespace xpu_pipeline
+diff -ruN a/xpu-pipeline/src/xpu_pipeline.cpp b/xpu-pipeline/src/xpu_pipeline.cpp
+--- a/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 05:33:07.188255814 +0000
++++ b/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 05:34:49.946757694 +0000
+@@ -94,6 +94,11 @@
+     std::unique_ptr<ISampler> sampler;
+     std::unique_ptr<IMux> mux;
+ 
++    // phase 45 (item 129): Stage D PCM buffer allocator (optional).  When set
++    // (with a queue bound) the decoded PCM device buffer is allocated from it
++    // and freed after mux.  nullptr => host-stub path uses a host vector.
++    StageBufferAllocator* pcm_allocator = nullptr;
++
+     bool prepared = false;
+ 
+     // Per-module staged flag (mirrors each module's is_staged()).
+@@ -131,6 +136,11 @@
+ Pipeline::Pipeline(Pipeline&&) = default;
+ Pipeline& Pipeline::operator=(Pipeline&&) = default;
+ 
++// phase 45: Stage D allocator setter (forward-declared in module_interfaces).
++void Pipeline::set_stage_buffer_allocator(StageBufferAllocator* allocator) noexcept {
++    if (impl_) impl_->pcm_allocator = allocator;
++}
++
+ bool Pipeline::bind_queue(sycl::queue& q, std::string* err) {
+     if (!impl_) return fail(err, "null impl");
+     q_ = &q;
+@@ -428,6 +438,14 @@
+     // buffers are tracked; on the host-stub path this is pure bookkeeping.
+     {
+         StagePlanManager mgr;
++        // phase 45 (item 129): bind the SYCL stage buffer allocator on the
++        // real queue path (q_ != nullptr) so load_stage()/finish_stage()
++        // allocate/free the stage boundary device buffer (sycl::malloc_device
++        // / sycl::free) through the StageBufferAllocator seam.  On the
++        // host-stub path (q_ == nullptr) the phase-42 bookkeeping-only
++        // behaviour is kept (no allocator => no device allocation).
++        SyclStageBufferAllocator sycl_alloc(q_);
++        if (q_) mgr.set_allocator(&sycl_alloc);
+         if (!mgr.install(im.stage_plan, err)) {
+             return fail(err, "stage plan install failed: " +
+                                  (err ? *err : std::string("")));
+@@ -603,6 +621,10 @@
+     // forward_step_cfg would need a second out pointer).
+     im.dit->configure_latent_geometry(latent_t, latent_h, latent_w,
+                                       video_numel);
++    // phase 45 (item 129): the audio stream needs its own velocity out; tell
++    // the DiT adapter the audio latent geometry / numel (additive
++    // IDiT::configure_audio_geometry hook, default no-op for stubs).
++    im.dit->configure_audio_geometry(latent_t, audio_numel);
+     // phase 43: CFG wiring.  Stage A built the negative branch (cfg_active +
+     // neg_text_embed) when cfg != 1.0 and a negative prompt exists; the DiT
+     // consumes it through the additive IDiT::forward_step_cfg() hook
+@@ -627,7 +649,26 @@
+ 
+         bool use_spark = (s >= im.cfg.dense_steps);
+         bool dit_ok;
+-        if (cfg_on) {
++        // phase 45 (item 129): audio velocity out pointer wiring.  The
++        // phase-43 DiT interface carries ONE velocity out (video).  The
++        // additive forward_step_cfg_audio hook adds the audio velocity out
++        // (layout [32,2,T_a] = audio_numel floats) so the sampler's
++        // euler_step can Euler-step the audio stream as well.  lock_audio
++        // keeps audio anchored to the positive branch (adapter contract).
++        // Backends without audio support (audio_velocity_supported()==false,
++        // e.g. DiTPlaceholder / HostDiT stubs) keep the phase-43 path and
++        // leave v_pred_audio untouched (zeros => audio stream stays put).
++        const bool audio_on = im.dit->audio_velocity_supported() &&
++                              v_pred_audio_device != nullptr;
++        if (audio_on) {
++            dit_ok = im.dit->forward_step_cfg_audio(
++                video_x_device, text_embed_device, text_len,
++                neg_text_embed_device, sa.neg_text_len,
++                im.cfg.cfg, im.cfg.lock_audio,
++                nullptr, nullptr, nullptr, 0,
++                sigma_v, sigma_a, t_v, t_a,
++                v_pred_video_device, v_pred_audio_device, err);
++        } else if (cfg_on) {
+             dit_ok = im.dit->forward_step_cfg(
+                 video_x_device, text_embed_device, text_len,
+                 neg_text_embed_device, sa.neg_text_len,
+@@ -688,22 +729,46 @@
+         return fail(err, "video decode failed: " + *err);
+     }
+     AudioLatent audio_latent{};
+-    // phase 43: HostMux PCM wiring.  The audio VAE decode outputs PCM
+-    // [B,2,T_a*800]; the muxer consumes that PCM (AudioLatent::pcm) instead of
+-    // the latent shape.  On the host-stub path decode() returns "needs
+-    // B70/SYCL" before this point; on the device path the decoder writes the
+-    // PCM device buffer and the pipeline attaches it (host-visible for mux).
+-    // TODO(phase 44): allocate the PCM device buffer from the Stage D
+-    // allocator, call avae->decode(..., out_pcm_device), copy PCM to the
+-    // host-visible AudioLatent::pcm before muxing.
+-    if (!im.avae->decode(audio_x_device, 1, 2, latent_t,
+-                         nullptr, err)) {
++    // phase 43/45: HostMux PCM wiring.  The audio VAE decode outputs PCM
++    // [B,2,T_a*800] (hop 800 samples per latent frame); the muxer consumes
++    // that PCM (AudioLatent::pcm) instead of the latent shape.  phase 45:
++    // allocate the PCM output buffer (Stage D buffer allocator when bound, or
++    // host vector on the host-stub path), call avae->decode with the PCM
++    // pointer, and attach the decoded PCM (host-visible) to AudioLatent
++    // before muxing.  On the host-stub path decode() still returns
++    // "needs B70/SYCL" first, so the host flow is unchanged.
++    const int32_t audio_channels = 2;
++    const int32_t hop = 800;   // AudioVaeXpu::AudioVaeConfig hop_length
++    const int32_t pcm_samples = latent_t * hop;
++    std::vector<float> host_pcm;
++    float* pcm_device = nullptr;
++    if (!q_) {
++        host_pcm.assign(static_cast<size_t>(audio_channels) * pcm_samples, 0.0f);
++        pcm_device = host_pcm.data();
++    } else if (im.pcm_allocator) {
++        std::string alloc_err;
++        pcm_device = static_cast<float*>(im.pcm_allocator->alloc(
++            "stage_d_pcm", static_cast<size_t>(audio_channels) *
++                               pcm_samples * sizeof(float), &alloc_err));
++        if (!pcm_device) {
++            return fail(err, "audio PCM buffer allocation failed: " + alloc_err);
++        }
++    }
++    if (!im.avae->decode(audio_x_device, 1, audio_channels, latent_t,
++                         pcm_device, err)) {
++        if (pcm_device && q_ && im.pcm_allocator)
++            im.pcm_allocator->free(pcm_device);
+         return fail(err, "audio decode failed: " + *err);
+     }
+-    audio_latent.pcm = nullptr;          // TODO(phase 44): decoded PCM pointer
+-    audio_latent.pcm_channels = 0;
+-    audio_latent.pcm_samples = 0;
+-    if (!im.mux->mux(video_pixels, audio_latent, im.cfg.out_path, err)) {
++    audio_latent.pcm = pcm_device;       // decoded PCM (host-visible)
++    audio_latent.pcm_channels = audio_channels;
++    audio_latent.pcm_samples = pcm_samples;
++    const bool mux_ok = im.mux->mux(video_pixels, audio_latent, im.cfg.out_path, err);
++    if (pcm_device && q_ && im.pcm_allocator) {
++        im.pcm_allocator->free(pcm_device);   // freed after mux (device path)
++        audio_latent.pcm = nullptr;
++    }
++    if (!mux_ok) {
+         return fail(err, "mux failed: " + *err);
+     }
+     double tD = now_ms() - t0;

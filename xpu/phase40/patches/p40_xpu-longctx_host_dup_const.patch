@@ -1,0 +1,39 @@
+--- a/xpu-longctx/src/sycl_kernels.cpp	2026-12-23 14:39:19.902783313 +0000
++++ b/xpu-longctx/src/sycl_kernels.cpp	2026-12-24 02:18:31.837106516 +0000
+@@ -35,8 +35,8 @@
+ // ===========================================================================
+ [[sycl::reqd_sub_group_size(32)]]
+ void prefix_kv_copy_kernel(
+-    const __global const __hip_bfloat16* k_src, int64_t k_stride,
+-    const __global const __hip_bfloat16* v_src, int64_t v_stride,
++    const __hip_bfloat16* k_src, int64_t k_stride,
++    const __hip_bfloat16* v_src, int64_t v_stride,
+     __global __hip_bfloat16* k_dst, __global __hip_bfloat16* v_dst,
+     int32_t H, int32_t D, int32_t s_prefix, nd_item<1> it) {
+     const int64_t numel = static_cast<int64_t>(H) * s_prefix * D;
+@@ -90,9 +90,9 @@
+ // ===========================================================================
+ [[sycl::reqd_sub_group_size(32)]]
+ void qchunked_flash_attn_kernel(
+-    const __global const __hip_bfloat16* q, int64_t q_stride,
+-    const __global const __hip_bfloat16* k, int64_t k_stride,
+-    const __global const __hip_bfloat16* v, int64_t v_stride,
++    const __hip_bfloat16* q, int64_t q_stride,
++    const __hip_bfloat16* k, int64_t k_stride,
++    const __hip_bfloat16* v, int64_t v_stride,
+     __global void* out, int64_t out_stride,   // __hip_bfloat16* 或 _Float16*
+     int32_t S, int32_t H, int32_t D, float attn_scale,
+     int32_t block_q, int32_t block_kv,
+@@ -100,9 +100,9 @@
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal,
+     bool causal, bool sliding_window, int32_t window_tokens,
+     bool prefix_reuse, int32_t s_prefix,
+-    const __global const uint64_t* exact_mask,   // [H, NQ, NK] bits, nullable
+-    const __global const float* k_blk_mean,      // [H, NK, D] fp32, nullable
+-    const __global const float* v_blk_sum,       // [H, NK, D] fp32, nullable
++    const uint64_t* exact_mask,   // [H, NQ, NK] bits, nullable
++    const float* k_blk_mean,      // [H, NK, D] fp32, nullable
++    const float* v_blk_sum,       // [H, NK, D] fp32, nullable
+     bool output_bf16, int32_t latent_h, int32_t latent_w,
+     nd_item<1> it,
+     local_accessor<__hip_bfloat16, 2> smem_k,

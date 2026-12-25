@@ -1,0 +1,89 @@
+{
+  "phase": 42,
+  "item": 126,
+  "date_utc": "2026-12-24",
+  "cpu_only": true,
+  "gpu_kernels_run": 0,
+  "sycl_device_queue_opened": false,
+  "real_weights_loaded": false,
+  "base_snapshot": "/tmp/xuan-xpu-p40/snap (phase 40 mixed snapshot, 29 modules)",
+  "work_snapshot": "/tmp/xuan-xpu-p42 (b70, cleaned at end; records kept in xpu/phase42 + samples/p42_pipeline_stage_a)",
+  "host_build": {
+    "configure_rc": 0,
+    "build_rc": 0,
+    "compiler": "g++ 13.3.0 (host, oneAPI 2026.2.1 setvars sourced)",
+    "preset": "-DXPU_BUILD_SYCL=OFF -DXPU_BUILD_HOST=ON -DXPU_BUILD_PYTHON=ON -DXPU_BUILD_TESTS=ON -DXPU_VAE_USE_ONEDNN=OFF"
+  },
+  "ctest": {
+    "before_phase42": 20,
+    "after_phase42": 21,
+    "passed": 21,
+    "failed": 0,
+    "new_tests": ["xpu_pipeline_stages_test (115 assertions)"],
+    "all_original_20_pass": true
+  },
+  "te_run_tests": {"passed": 4, "total": 4, "result": "ALL HOST TESTS PASS"},
+  "new_test_assertions": {"xpu_pipeline_stages_test": 115, "failed": 0},
+  "staged_plan_b70_like": {
+    "inputs_MiB": {"te": 24320, "dit": 20000, "video_vae": 15872, "audio_vae": 358, "budget": 32768, "headroom": 256},
+    "all_sum_MiB": 60550,
+    "old_design": "sum(all module plans) + headroom > 32768 -> rejected",
+    "staged": {
+      "max_stage_MiB": 24322,
+      "persistent_MiB": 25,
+      "peak_MiB": 24348,
+      "required_MiB": 24604,
+      "budget_MiB": 32768,
+      "fits": true,
+      "stages": [
+        {"name": "stage_a_encode", "resident": "TE 24.32 GiB + text_embed workspace", "resident_MiB": 24322},
+        {"name": "stage_b1_sample", "resident": "DiT 20000 MiB + v_pred + cond workspace", "resident_MiB": 20172},
+        {"name": "stage_d_decode", "resident": "max(video_vae, audio_vae) + scratch (sequential load)", "resident_MiB": 16039}
+      ]
+    },
+    "overflow_case_24GiB": {
+      "budget_MiB": 24576,
+      "required_MiB": 24604,
+      "rejected": true,
+      "first_overflow_stage": "stage_a_encode",
+      "error": "stage plan over budget: required 24604 MiB (peak 24348 MiB + headroom 256 MiB) > budget 24576 MiB; first overflowing stage: stage_a_encode (resident 24322 MiB + persistent 25 MiB)"
+    }
+  },
+  "stage_a": {
+    "geometry_1344x768x124": {"latent_t": 31, "latent_h": 48, "latent_w": 84, "video_numel": 24*31*48*84, "audio_numel": 32*2*31},
+    "te": "ITextEncoder::encode called in run() via stage_a_encode (test: FakeTextEncoder encode_calls >= 1)",
+    "cfg": "cfg != 1.0 && negative_prompt non-empty -> negative branch tokenized+encoded; cfg == 1.0 -> identity (no extra TE encode)",
+    "fail_closed": "configure() validates device resource config + Stage A geometry; TE encode failure aborts unless allow_fallback"
+  },
+  "gap_list": {
+    "dit_real": "IDiT real implementation does NOT exist (Phase 43 P0, largest item, >= 2 weeks)",
+    "p3_adapters_host_compile": "xpu-pipeline-integration host_modules.cpp with XPU_PIPELINE_USE_REAL_MODULES fails on host g++ (62 errors: fail not visible, EncodeResult::hidden_bf16 missing, sycl_compat include order/shadowing). Phase 43 item.",
+    "vae_decoder_adapter": "VideoVaeDecoderAdapter / AudioVaeEncoderAdapter seam declarations added as placeholders (needs B70/SYCL); real wiring Phase 43",
+    "mux_audio": "HostMux::mux still passes AudioLatent (latent) as PCM -> Phase 43",
+    "two_pass_cfg": "PipelineConfig::two_pass/pass2_* still not executed in run(); CFG branch is built in Stage A but the DiT forward_step signature has no cfg/uncond arg yet"
+  },
+  "changed_files": [
+    "xpu-pipeline/include/pipeline_stages.hpp (new)",
+    "xpu-pipeline/include/stage_plan_manager.hpp (new)",
+    "xpu-pipeline/src/pipeline_stages.cpp (new)",
+    "xpu-pipeline/src/stage_plan_manager.cpp (new)",
+    "xpu-pipeline/src/xpu_pipeline.cpp (modified)",
+    "xpu-pipeline/CMakeLists.txt (modified)",
+    "xpu-pipeline-integration/CMakeLists.txt (modified)",
+    "xpu-pipeline-integration/tests/test_pipeline_stages.cpp (new)",
+    "xpu-cli-runner/src/cli_runner.cpp (modified: --use-real-modules spec from CLIConfig)",
+    "xpu-superbuild/CMakeLists.txt (modified: register xpu_pipeline_stages_test)"
+  ],
+  "patches": ["xpu/phase42/patches/p42_pipeline_stages.patch"],
+  "b70_state_end": {
+    "uptime": "1 day 18:41 (continuous, no reboot)",
+    "gpu_util": "0% (N/A on this driver readout; memory 228-415 MiB idle)",
+    "reset_count_current_ring": 29,
+    "reset_note": "phase 41 ended with count 30; the dmesg ring has wrapped (oldest entry now 58796, the 30th reset at 58788 was overwritten) -> no new reset; no engine reset since p41",
+    "oops_gpf": 0,
+    "zombie": 0,
+    "healthy_containers": 3,
+    "host_ram_available_gib": 29,
+    "no_gpu_job": true
+  }
+}

@@ -1,0 +1,15 @@
+diff --git a/xpu-superbuild/CMakeLists.txt b/xpu-superbuild/CMakeLists.txt
+index 40e402a..da76b11 100644
+--- a/xpu-superbuild/CMakeLists.txt
++++ b/xpu-superbuild/CMakeLists.txt
+@@ -114,7 +114,9 @@ if(BUILD_TESTING)
+         xpu_preprocess_test
+         test_stage_runtime
+         test_vmm_staging_allocator
+-        xpu_xmx_kernels_test)
++        xpu_xmx_kernels_test
++        xpu_sparse_attn_test
++        xpu_vae_perf_opt_test)
+     foreach(_t IN LISTS _xpup19_tests)
+         if(TARGET ${_t})
+             add_test(NAME ${_t} COMMAND $<TARGET_FILE:${_t}>)

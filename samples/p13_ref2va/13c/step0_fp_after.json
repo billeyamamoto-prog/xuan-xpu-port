@@ -1,0 +1,12 @@
+{
+ "S": 11221,
+ "layers": 50,
+ "gold_velocity_video_rms": 1.4846718311309814,
+ "sanity_noise_v_vs_gold_x": 0.0,
+ "fp_block_ms": 15657.045995999999,
+ "fp_final_ms": 13.258681999999999,
+ "fp_wall_s": 15.670790910720825,
+ "fp_velocity_video_rel": 0.037336882289309474,
+ "fp_velocity_video_cos": 0.9993262251290423,
+ "fp_velocity_video_rms": 1.4734989404678345
+}

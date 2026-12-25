@@ -1,0 +1,10 @@
+== 2026-12-23T13:05:30Z after cleanup (/tmp/xuan-xpu-p24 removed)
+ 21:05:30 up 1 day,  4:25,  3 users,  load average: 0.34, 0.32, 0.38
+reset_count=23
+zombie=0
+healthy=3
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+/tmp/xuan-xpu-p23
+p23 kept
+p24 removed

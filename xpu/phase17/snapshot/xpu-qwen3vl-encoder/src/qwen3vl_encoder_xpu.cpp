@@ -1,0 +1,664 @@
+// qwen3vl_encoder_xpu.cpp — Qwen3-VL text encoder host driver (Intel XPU SYCL prototype).
+//
+// Mirrors xuan's Qwen3VLEncoder::encode (Apache-2.0, src/codecs/qwen3vl/):
+// embed -> per layer [input_ln -> ConvRot-quant -> Q/K/V int8 gemm ->
+//   QK RMSNorm + M-RoPE -> GQA attn -> o_proj + residual ->
+//   post_attn_ln -> ConvRot-quant -> gate/up int8 gemm -> SwiGLU ->
+//   down_proj int8 gemm + residual] x num_hidden_layers.
+//
+// Original code, Apache-2.0. PROTOTYPE: NOT compiled here (no DPC++/B70).
+// Build + validate on B70 with oneAPI DPC++ 2026.2 (BUILD.md).
+//
+// Port rules: kernels see device pointers only; weights copied once to device
+// via caller-provided buffer; single kernel <= 98,304 work-items.
+#include "qwen3vl_encoder_xpu.hpp"
+#include "sycl_kernels.hpp"
+
+#ifdef XPU_USE_XMX_KERNELS
+#include "xmx_kernels.hpp"
+#endif
+
+#include <algorithm>
+#include <bit>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <numeric>
+#include <sstream>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace xpu_qwen3vl {
+namespace {
+
+using DType = int;  // 0=F32,1=F16,2=BF16,3=F64,4=I8,5=U8
+constexpr int kDtF32 = 0, kDtF16 = 1, kDtBF16 = 2, kDtF64 = 3, kDtI8 = 4, kDtU8 = 5;
+constexpr int kDtBytes[] = {4, 2, 2, 8, 1, 1};
+
+// phase 17: the driver-level code calls fail() at namespace scope; the module
+// only had SafetensorsView::fail (static member).  Add the free helper.
+inline bool fail(std::string* err, const std::string& msg) {
+    if (err) *err = msg;
+    return false;
+}
+
+inline int dtype_of(const std::string& s) {
+    if (s == "F32") return kDtF32;
+    if (s == "F16") return kDtF16;
+    if (s == "BF16") return kDtBF16;
+    if (s == "F64") return kDtF64;
+    if (s == "I8") return kDtI8;
+    if (s == "U8") return kDtU8;
+    return -1;
+}
+
+inline float read_elem_f32(const uint8_t* base, int dt, size_t idx) {
+    switch (dt) {
+        case kDtF32: return std::bit_cast<float>(*reinterpret_cast<const uint32_t*>(base + idx * 4));
+        case kDtF64: return static_cast<float>(std::bit_cast<double>(*reinterpret_cast<const uint64_t*>(base + idx * 8)));
+        case kDtF16: {
+            uint16_t h = std::bit_cast<uint16_t>(*reinterpret_cast<const uint16_t*>(base + idx * 2));
+            uint32_t sign = uint32_t(h & 0x8000u) << 16;
+            uint32_t exp = (h >> 10) & 0x1Fu, mant = h & 0x03FFu;
+            if (exp == 0) {
+                if (mant == 0) return std::bit_cast<float>(sign);
+                for (exp = 1; (mant & 0x0400u) == 0; mant <<= 1) --exp;
+                return std::bit_cast<float>(sign | ((exp + 112u) << 23) | (mant << 13));
+            }
+            return std::bit_cast<float>(sign | ((exp == 31u ? 0x7F800000u : ((exp + 112u) << 23))) | (mant << 13));
+        }
+        case kDtBF16: return std::bit_cast<float>(uint32_t(std::bit_cast<uint16_t>(*reinterpret_cast<const uint16_t*>(base + idx * 2))) << 16);
+        default: return 0.0f;
+    }
+}
+
+// ---- minimal safetensors mmap reader (host, pure CPU) ----
+struct STensor {
+    int dt = -1;
+    std::vector<int64_t> shape;
+    const uint8_t* data = nullptr;
+    size_t nbytes = 0;
+    size_t numel() const {
+        size_t n = 1;
+        for (int64_t d : shape) n *= static_cast<size_t>(d < 0 ? 0 : d);
+        return n;
+    }
+};
+
+class SafetensorsView {
+public:
+    SafetensorsView() = default;  // phase 17: `SafetensorsView st;` needs a default ctor
+    ~SafetensorsView() { close(); }
+    SafetensorsView(const SafetensorsView&) = delete;
+    SafetensorsView& operator=(const SafetensorsView&) = delete;
+
+    bool open(const std::string& path, std::string* err) {
+        close();
+        std::ifstream fs(path, std::ios::binary | std::ios::ate);
+        if (!fs) return fail(err, "open failed: " + path);
+        size_t fsize = static_cast<size_t>(fs.tellg());
+        fs.seekg(0);
+        buf_.resize(fsize);
+        if (!fs.read(reinterpret_cast<char*>(buf_.data()), fsize)) return fail(err, "read failed");
+        if (fsize < 10) return fail(err, "file too small");
+        uint64_t hlen = 0;
+        std::memcpy(&hlen, buf_.data(), 8);
+        if (hlen == 0 || 8 + hlen > fsize) return fail(err, "bad safetensors header length");
+        header_ = std::string(reinterpret_cast<const char*>(buf_.data() + 8), hlen);
+        data_base_ = buf_.data() + 8 + hlen;
+        return parse_header(header_, err);
+    }
+    void close() { buf_.clear(); data_base_ = nullptr; tensors_.clear(); order_.clear(); meta_.clear(); }
+
+    bool has(const std::string& k) const { return tensors_.count(k); }
+    const STensor& at(const std::string& k) const { return tensors_.at(k); }
+    const std::vector<std::string>& keys() const { return order_; }
+    const std::vector<std::pair<std::string, std::string>>& metadata() const { return meta_; }
+    std::string read_utf8_tensor(const std::string& k) const {
+        const auto& t = at(k);
+        return std::string(reinterpret_cast<const char*>(t.data), t.nbytes);
+    }
+
+private:
+    static bool fail(std::string* err, const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    }
+    static size_t ws(const std::string& s, size_t i) {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        return i;
+    }
+    static bool pstr(const std::string& s, size_t& i, std::string& out) {
+        i = ws(s, i);
+        if (i >= s.size() || s[i] != '"') return false;
+        ++i; out.clear();
+        while (i < s.size() && s[i] != '"') {
+            if (s[i] == '\\' && i + 1 < s.size()) ++i;
+            out.push_back(s[i]); ++i;
+        }
+        return i < s.size();
+    }
+    bool parse_header(const std::string& s, std::string* err) {
+        size_t i = ws(s, 0);
+        if (i >= s.size() || s[i] != '{') return fail(err, "header not json object");
+        ++i;
+        while (true) {
+            i = ws(s, i);
+            if (i < s.size() && s[i] == '}') return true;
+            std::string key;
+            if (!pstr(s, i, key)) return fail(err, "bad key");
+            i = ws(s, i + 1);
+            if (i >= s.size() || s[i] != ':') return fail(err, "expected ':'");
+            i = ws(s, i + 1);
+            if (i < s.size() && s[i] == '{') {
+                if (!parse_object(s, i, key)) return false;
+            } else {
+                int depth = 0;
+                while (i < s.size() && (depth > 0 || (s[i] != ',' && s[i] != '}'))) {
+                    if (s[i] == '{' || s[i] == '[') ++depth;
+                    else if (s[i] == '}' || s[i] == ']') --depth;
+                    ++i;
+                }
+            }
+            i = ws(s, i);
+            if (i < s.size() && s[i] == ',') ++i;
+            else if (i < s.size() && s[i] == '}') return true;
+        }
+    }
+    bool parse_object(const std::string& s, size_t& i, const std::string& key) {
+        ++i;  // consume '{'
+        if (key == "__metadata__") {
+            while (true) {
+                i = ws(s, i);
+                if (i < s.size() && s[i] == '}') { ++i; return true; }
+                std::string mk, mv;
+                if (!pstr(s, i, mk)) return false;
+                i = ws(s, i + 1);
+                if (i >= s.size() || s[i] != ':') return false;
+                size_t vi = i + 1;  // phase 17: pstr takes size_t&
+                if (!pstr(s, vi, mv)) return false;
+                i = vi;
+                meta_.emplace_back(mk, mv);
+                i = ws(s, i + 1);
+                if (i < s.size() && s[i] == ',') ++i;
+            }
+        }
+        STensor t;
+        uint64_t off0 = 0, off1 = 0;
+        while (true) {
+            i = ws(s, i);
+            if (i < s.size() && s[i] == '}') { ++i; break; }
+            std::string fk, fv;
+            if (!pstr(s, i, fk)) return false;
+            i = ws(s, i + 1);
+            if (i >= s.size() || s[i] != ':') return false;
+            i = ws(s, i + 1);
+            if (fk == "dtype") {
+                if (!pstr(s, i, fv)) return false;
+                t.dt = dtype_of(fv);
+            } else if (fk == "shape") {
+                if (i >= s.size() || s[i] != '[') return false;
+                ++i;
+                while (true) {
+                    i = ws(s, i);
+                    if (i < s.size() && s[i] == ']') { ++i; break; }
+                    t.shape.push_back(std::strtoll(s.c_str() + i, nullptr, 10));
+                    while (i < s.size() && s[i] != ',' && s[i] != ']') ++i;
+                    if (i < s.size() && s[i] == ',') ++i;
+                }
+            } else if (fk == "data_offsets") {
+                if (i >= s.size() || s[i] != '[') return false;
+                ++i;
+                off0 = std::strtoull(s.c_str() + i, nullptr, 10);
+                while (i < s.size() && s[i] != ',') ++i;
+                off1 = std::strtoull(s.c_str() + i + 1, nullptr, 10);
+                while (i < s.size() && s[i] != ']') ++i;
+                ++i;
+            } else {
+                while (i < s.size() && s[i] != ',' && s[i] != '}') ++i;
+            }
+            i = ws(s, i);
+            if (i < s.size() && s[i] == ',') ++i;
+        }
+        size_t elems = 1;
+        for (int64_t d : t.shape) elems *= static_cast<size_t>(d < 0 ? 0 : d);
+        t.nbytes = elems * static_cast<size_t>(kDtBytes[t.dt < 0 ? 0 : t.dt]);
+        if (off1 < off0 || off1 - off0 != t.nbytes) return fail(nullptr, "bad offsets");
+        t.data = data_base_ + off0;
+        order_.push_back(key);
+        tensors_[key] = t;
+        return true;
+    }
+
+    std::vector<uint8_t> buf_;
+    std::string header_;
+    const uint8_t* data_base_ = nullptr;
+    std::vector<std::string> order_;
+    std::vector<std::pair<std::string, std::string>> meta_;
+    std::map<std::string, STensor> tensors_;
+};
+
+// ---- helpers ----
+inline bool forbidden_quant(const std::string& s) {
+    std::string l = s;
+    for (auto& c : l) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* tok : {"int4", "uint4", "w4a8", "w4a4", "w4a16", "fp4", "nf4", "nvfp4", "mxfp4", "4bit", "4-bit", "awq", "gptq"})
+        if (l.find(tok) != std::string::npos) return true;
+    return false;
+}
+
+template <typename T>
+T getenv_flag(const char* name, T def) {
+    const char* v = std::getenv(name);
+    return v ? static_cast<T>(std::atoi(v)) : def;
+}
+
+}  // namespace
+
+// ===========================================================================
+// Qwen3VLEncoderXpu
+// ===========================================================================
+bool Qwen3VLEncoderXpu::open_and_probe(const std::string& path, std::string* err) {
+    probed_ = false;
+    cfg_ = Qwen3VLConfig{};
+    SafetensorsView st;
+    if (!st.open(path, err)) return false;
+
+    // Reject forbidden quant formats (xuan policy).
+    for (const auto& k : st.keys()) {
+        if (forbidden_quant(k)) return fail(err, "forbidden quant key: " + k);
+    }
+
+    // Metadata: __metadata__.minimax_h3_te
+    const auto& meta = st.metadata();  // vector<pair<string,string>>
+    bool meta_found = false;
+    std::string mjson_storage;
+    for (const auto& kv : meta) {
+        if (kv.first == "minimax_h3_te") { mjson_storage = kv.second; meta_found = true; break; }
+    }
+    if (!meta_found) return fail(err, "Missing __metadata__.minimax_h3_te");
+    const std::string& mjson = mjson_storage;
+    double num_layers_d = 0.0;
+    // parse num_hidden_layers from mjson (mini json)
+    {
+        size_t pos = 0;
+        const std::string needle = "\"num_hidden_layers\"";
+        pos = mjson.find(needle);
+        if (pos == std::string::npos) return fail(err, "num_hidden_layers not in metadata");
+        pos = mjson.find(':', pos + needle.size());
+        if (pos == std::string::npos) return fail(err, "bad metadata");
+        ++pos;
+        while (pos < mjson.size() && std::isspace(static_cast<unsigned char>(mjson[pos]))) ++pos;
+        num_layers_d = std::strtod(mjson.c_str() + pos, nullptr);
+    }
+    int32_t meta_layers = static_cast<int32_t>(num_layers_d);
+    size_t spos = 0;
+    auto find_key = [&](const std::string& j, const std::string& k, size_t& out) -> bool {
+        const std::string n = "\"" + k + "\"";
+        size_t p = j.find(n);
+        if (p == std::string::npos) return false;
+        p = j.find(':', p + n.size());
+        if (p == std::string::npos) return false;
+        ++p;
+        while (p < j.size() && std::isspace(static_cast<unsigned char>(j[p]))) ++p;
+        out = p;
+        return true;
+    };
+    find_key(mjson, "output", spos);
+    std::string output_mode;
+    if (spos < mjson.size() && mjson[spos] == '"') {
+        ++spos;
+        while (spos < mjson.size() && mjson[spos] != '"') { output_mode.push_back(mjson[spos]); ++spos; }
+    }
+    cfg_.te_output_mode = output_mode;
+
+    // embed_tokens
+    (void)output_mode;
+
+    // phase 17: emb_key was never defined in this function.  Try the standard
+    // Qwen3-VL embedding tensor names.
+    const std::string emb_key = st.has("model.embed_tokens.weight")
+                                    ? "model.embed_tokens.weight"
+                                    : "embed_tokens.weight";
+    if (!st.has(emb_key)) return fail(err, "missing " + emb_key);
+    const STensor& emb = st.at(emb_key);
+    if (emb.dt != kDtBF16 || emb.shape.size() != 2) return fail(err, "invalid embed_tokens");
+    cfg_.vocab_size = static_cast<int32_t>(emb.shape[0]);
+    cfg_.hidden_size = static_cast<int32_t>(emb.shape[1]);
+    cfg_.has_final_norm = st.has("model.norm.weight");
+
+    // count layers
+    int32_t layers = 0;
+    while (st.has("model.layers." + std::to_string(layers) + ".input_layernorm.weight")) ++layers;
+    if (layers <= 0) return fail(err, "no model.layers.*");
+    if (meta_layers > 0 && layers != meta_layers) return fail(err, "layer count mismatch");
+    cfg_.num_hidden_layers = layers;
+
+    // layer 0 dims
+    auto lk = [&](int32_t i, const std::string& k) {
+        return "model.layers." + std::to_string(i) + "." + k;
+    };
+    const std::string l0 = lk(0, "");
+    const std::vector<std::string> req = {
+        l0 + "self_attn.q_norm.weight", l0 + "self_attn.k_norm.weight",
+        l0 + "self_attn.q_proj.weight", l0 + "self_attn.k_proj.weight",
+        l0 + "self_attn.v_proj.weight", l0 + "self_attn.o_proj.weight",
+        l0 + "mlp.gate_proj.weight", l0 + "mlp.up_proj.weight", l0 + "mlp.down_proj.weight",
+        l0 + "self_attn.q_proj.comfy_quant",
+    };
+    for (const auto& r : req) if (!st.has(r)) return fail(err, "missing layer0 key: " + r);
+    cfg_.head_dim = static_cast<int32_t>(st.at(l0 + "self_attn.q_norm.weight").shape[0]);
+    cfg_.q_dim = static_cast<int32_t>(st.at(l0 + "self_attn.q_proj.weight").shape[0]);
+    cfg_.kv_dim = static_cast<int32_t>(st.at(l0 + "self_attn.k_proj.weight").shape[0]);
+    cfg_.intermediate_size = static_cast<int32_t>(st.at(l0 + "mlp.gate_proj.weight").shape[0]);
+    if (cfg_.head_dim <= 0 || (cfg_.q_dim % cfg_.head_dim) != 0 || (cfg_.kv_dim % cfg_.head_dim) != 0)
+        return fail(err, "q/kv_dim not divisible by head_dim");
+    cfg_.num_heads = cfg_.q_dim / cfg_.head_dim;
+    cfg_.num_kv_heads = cfg_.kv_dim / cfg_.head_dim;
+
+    // quant spec from comfy_quant (uint8 JSON)
+    {
+        const std::string qjson = st.read_utf8_tensor(l0 + "self_attn.q_proj.comfy_quant");
+        if (forbidden_quant(qjson)) return fail(err, "forbidden comfy_quant");
+        size_t p = 0;
+        if (find_key(qjson, "format", p) && p < qjson.size() && qjson[p] == '"') {
+            ++p;
+            while (p < qjson.size() && qjson[p] != '"') { p++; }  // value not needed beyond format check
+        }
+        // require int8_tensorwise convrot (xuan policy); parse groupsize loosely
+        if (qjson.find("int8_tensorwise") == std::string::npos ||
+            qjson.find("convrot") == std::string::npos) {
+            return fail(err, "expected int8_tensorwise convrot comfy_quant: " + qjson);
+        }
+        cfg_.convrot_groupsize = 64;  // default; could parse from json
+    }
+    cfg_.rope_theta = 5000000.0f;
+    cfg_.mrope_section = {24, 20, 20};
+
+    probed_ = true;
+    return true;
+}
+
+size_t Qwen3VLEncoderXpu::plan_device_bytes(int32_t max_seq_len) const {
+    if (!probed_) return 0;
+    const Qwen3VLConfig& c = cfg_;
+    size_t bytes = 0;
+    // embed tokens [vocab, hidden] bf16
+    bytes += static_cast<size_t>(c.vocab_size) * c.hidden_size * 2;
+    // per layer: norms (4 x hidden bf16) + 7 quant weights (qweight int8 [N,K] + w_scale f32 [N])
+    const size_t per_layer_weights =
+        4 * static_cast<size_t>(c.hidden_size) * 2;  // norms
+    const size_t qw[] = {
+        static_cast<size_t>(c.q_dim) * c.hidden_size,      // q_proj
+        static_cast<size_t>(c.kv_dim) * c.hidden_size,     // k_proj
+        static_cast<size_t>(c.kv_dim) * c.hidden_size,     // v_proj
+        static_cast<size_t>(c.hidden_size) * c.q_dim,      // o_proj
+        static_cast<size_t>(c.intermediate_size) * c.hidden_size,  // gate
+        static_cast<size_t>(c.intermediate_size) * c.hidden_size,  // up
+        static_cast<size_t>(c.hidden_size) * c.intermediate_size,  // down
+    };
+    for (size_t w : qw) {
+        bytes += w * 1;                          // int8 weight
+        bytes += (w / c.hidden_size) * 4;        // w_scale f32 [N]  (N = w/hidden_size? not exactly; use N out)
+    }
+    // simpler: w_scale [N] where N = first dim of each weight
+    // (approx above fine for budgeting)
+    bytes *= static_cast<size_t>(c.num_hidden_layers);
+    // activations per layer (max_seq)
+    const size_t S = static_cast<size_t>(max_seq_len);
+    const size_t act_per_layer =
+        S * c.hidden_size * 4 +   // hidden_f32
+        S * c.hidden_size * 2 +   // norm_buf bf16
+        S * c.q_dim * 2 +         // q
+        S * c.kv_dim * 2 +        // k
+        S * c.kv_dim * 2 +        // v
+        S * c.q_dim * 2 +         // attn_out
+        S * c.hidden_size * 2 +   // proj_out
+        S * c.intermediate_size * 2 +  // mlp_gate
+        S * c.intermediate_size * 2 +  // mlp_up
+        S * c.intermediate_size * 2; // mlp_act
+    bytes += act_per_layer;  // reused across layers (single buffer set)
+    // quant_a [pad(S,128), max(K)] int8 + scale [S] f32
+    size_t maxK = std::max({static_cast<size_t>(c.hidden_size), static_cast<size_t>(c.q_dim), static_cast<size_t>(c.intermediate_size)});
+    bytes += ((S + 127) / 128) * 128 * maxK * 1 + S * 4;
+    // rope cos/sin [S, head_dim/2] f32 x2
+    bytes += 2 * S * (c.head_dim / 2) * 4;
+    // token ids [S] int32 + pos [3,S] int64
+    bytes += S * 4 + 3 * S * 8;
+    // attention scratch
+    bytes += 32ull * 1024 * 1024;
+    // align
+    return (bytes + 255) & ~255;
+}
+
+bool Qwen3VLEncoderXpu::stage(queue& q, void* device_buffer, size_t device_bytes,
+                              std::string* err) {
+    if (!probed_) return fail(err, "not probed");
+    if (!device_buffer || device_bytes < plan_device_bytes(cfg_.max_seq_len))
+        return fail(err, "device buffer too small");
+    q_ = &q;
+    staged_ = true;
+    // TODO(B70): sub-allocate device_buffer into rb_ views and issue one
+    // q.memcpy per weight tensor (single device copy). This is a compile-checked
+    // skeleton; fill in the sub-allocator + memcpy on the B70 with oneAPI 2026.2.
+    return true;
+}
+
+void Qwen3VLEncoderXpu::release() {
+    staged_ = false;
+    q_ = nullptr;
+    rb_ = RuntimeBuffers{};
+}
+
+bool Qwen3VLEncoderXpu::encode(const int32_t* token_ids, int32_t S,
+                               const int64_t* mrope_pos_3xs,
+                               EncodeResult& out, std::string* err) {
+    if (!staged_) return fail(err, "not staged");
+    if (!rb_.embed_tokens)
+        return fail(err, "device weights not bound — implement stage() sub-allocation + memcpy on B70");
+    const Qwen3VLConfig& c = cfg_;
+    const int32_t gs = c.convrot_groupsize;
+    const bool a_tiled = (S > 8);
+    const float attn_scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
+    queue& q = *q_;
+
+    // ---- XMX fast path instance (B70 only; compiled out without
+    //      -DXPU_USE_XMX_KERNELS) ----
+#ifdef XPU_USE_XMX_KERNELS
+    xpu_xmx::XmxConfig xcfg;
+    xpu_xmx::XmxKernels xmx(xcfg);
+    std::string xerr;
+    const bool xmx_enabled = c.use_xmx;
+#else
+    const bool xmx_enabled = false;
+#endif  // XPU_USE_XMX_KERNELS
+
+    // 1. embed lookup -> hidden [S, hidden] fp32
+    q.memcpy(rb_.token_ids, token_ids, S * 4);
+    kernels::launch_embed_lookup_bf16_to_f32(q, rb_.embed_tokens, rb_.token_ids,
+                                             rb_.hidden_f32, S, c.vocab_size, c.hidden_size);
+
+    // 2. M-RoPE cos/sin
+    kernels::launch_build_mrope_cos_sin_f32(q, mrope_pos_3xs,
+                                            rb_.rope_cos, rb_.rope_sin,
+                                            S, c.head_dim, c.rope_theta,
+                                            c.mrope_section[0], c.mrope_section[1],
+                                            c.mrope_section[2], true);
+
+    for (int32_t l = 0; l < c.num_hidden_layers; ++l) {
+        // input layernorm -> norm_buf (bf16)
+        kernels::launch_rmsnorm_f32_convrot_quant_i8(
+            q, rb_.hidden_f32, rb_.input_ln_w[l], rb_.quant_a, rb_.quant_scale,
+            S, c.hidden_size, gs, c.rms_norm_eps, a_tiled);
+        // Q/K/V proj (int8 ConvRot gemm). Try XMX gemm_int8_bf16_out first.
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                xmx_ok = xmx.gemm_int8_bf16_out(
+                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+                    rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
+                    nullptr, rb_.q, c.q_dim, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                             rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
+                                             rb_.q, S, c.q_dim, c.hidden_size, a_tiled);
+            }
+        }
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                xmx_ok = xmx.gemm_int8_bf16_out(
+                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+                    rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
+                    nullptr, rb_.k, c.kv_dim, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                             rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
+                                             rb_.k, S, c.kv_dim, c.hidden_size, a_tiled);
+            }
+        }
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                xmx_ok = xmx.gemm_int8_bf16_out(
+                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+                    rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
+                    nullptr, rb_.v, c.kv_dim, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                             rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
+                                             rb_.v, S, c.kv_dim, c.hidden_size, a_tiled);
+            }
+        }
+        // QK RMSNorm + M-RoPE (scalar only — XMX rmsnorm_rope_inplace with
+        // rot_dim=0 does RMSNorm but not RoPE, and TE needs RoPE; keep scalar
+        // to avoid double-RMSNorm / missing-RoPE bugs).
+        kernels::launch_qk_rmsnorm_mrope_bf16(
+            q, rb_.q, rb_.k, rb_.q_norm_w[l], rb_.k_norm_w[l],
+            rb_.rope_cos, rb_.rope_sin,
+            S, c.num_heads, c.num_kv_heads, c.head_dim, c.rms_norm_eps, c.mrope_section);
+        // GQA causal attention
+        kernels::launch_gqa_causal_attn_wmma_bf16(
+            q, rb_.q, rb_.k, rb_.v, rb_.attn_out,
+            S, c.num_heads, c.num_kv_heads, attn_scale, true);
+        // o_proj + residual. Try XMX gemm_convrot_int8_bf16_out (bf16 act).
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                xmx_ok = xmx.gemm_convrot_int8_bf16_out(
+                    rb_.attn_out, S, c.q_dim,
+                    rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
+                    nullptr, rb_.proj_out, c.hidden_size, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.attn_out, rb_.quant_scale,
+                                             rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
+                                             rb_.proj_out, S, c.hidden_size, c.q_dim, a_tiled);
+            }
+        }
+        kernels::launch_residual_add_bf16_to_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
+
+        // post-attn layernorm -> quant
+        kernels::launch_rmsnorm_f32_convrot_quant_i8(
+            q, rb_.hidden_f32, rb_.post_attn_ln_w[l], rb_.quant_a, rb_.quant_scale,
+            S, c.hidden_size, gs, c.rms_norm_eps, a_tiled);
+        // gate + up
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                xmx_ok = xmx.gemm_int8_bf16_out(
+                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+                    rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
+                    nullptr, rb_.mlp_gate, c.intermediate_size, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                             rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
+                                             rb_.mlp_gate, S, c.intermediate_size, c.hidden_size, a_tiled);
+            }
+        }
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                xmx_ok = xmx.gemm_int8_bf16_out(
+                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+                    rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
+                    nullptr, rb_.mlp_up, c.intermediate_size, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                             rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
+                                             rb_.mlp_up, S, c.intermediate_size, c.hidden_size, a_tiled);
+            }
+        }
+        // swiglu + convrot + quant -> down_proj. Try XMX swiglu_gated_residual for
+        // the silu(gate)*up part, then scalar ConvRot+quant+down_proj.
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                // XMX swiglu_gated_residual: out = bf16_rne(silu(gate)*up)
+                // writes to a temp bf16 buffer; we reuse mlp_act as the swiglu out.
+                xmx_ok = xmx.swiglu_gated_residual(
+                    rb_.mlp_gate, rb_.mlp_up, nullptr, nullptr, nullptr,
+                    rb_.mlp_act, static_cast<int64_t>(S) * c.intermediate_size,
+                    q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_swiglu_convrot_quant_i8(q, rb_.mlp_gate, rb_.mlp_up,
+                                                        rb_.quant_a, rb_.quant_scale,
+                                                        S, c.intermediate_size, gs, a_tiled);
+            }
+        }
+        {
+            bool xmx_ok = false;
+#ifdef XPU_USE_XMX_KERNELS
+            if (xmx_enabled) {
+                // down_proj: int8 act (quant_a) after swiglu+convrot+quant.
+                xmx_ok = xmx.gemm_int8_bf16_out(
+                    rb_.quant_a, S, c.intermediate_size, rb_.quant_scale,
+                    rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
+                    nullptr, rb_.proj_out, c.hidden_size, q, &xerr);
+            }
+#endif
+            if (!xmx_ok) {
+                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+                                             rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
+                                             rb_.proj_out, S, c.hidden_size, c.intermediate_size, a_tiled);
+            }
+        }
+        kernels::launch_residual_add_bf16_to_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
+    }
+
+    // final hidden -> bf16 on host
+    const size_t total = static_cast<size_t>(S) * c.hidden_size;
+    kernels::launch_f32_to_bf16(q, rb_.hidden_f32, rb_.proj_out, total);
+    out.hidden_bf16.resize(total);
+    q.memcpy(out.hidden_bf16.data(), rb_.proj_out, total * 2);
+    q.wait();
+    out.seq_len = S;
+    out.hidden_size = c.hidden_size;
+    return true;
+}
+
+}  // namespace xpu_qwen3vl

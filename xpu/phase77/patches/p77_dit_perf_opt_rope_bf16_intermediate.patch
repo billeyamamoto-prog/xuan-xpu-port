@@ -1,0 +1,176 @@
+--- a/src/dit_perf_opt.cpp
++++ b/src/dit_perf_opt.cpp
+@@ -810,23 +810,30 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                float qv = qh[d] * q_inv * static_cast<float>(w.qn[d]);
+-                float kv = kh[d] * k_inv * static_cast<float>(w.kn[d]);
++                // PHASE77: dense p13d vendor-matching bf16-intermediate arithmetic
++                // (norm output bf16, cos/sin bf16, x*c bf16, add f32, f16 out)
++                float qv = (float)(__hip_bfloat16)((qh[d] * q_inv) * static_cast<float>(w.qn[d]));
++                float kv = (float)(__hip_bfloat16)((kh[d] * k_inv) * static_cast<float>(w.kn[d]));
+                 if (d < half_rot) {
+-                    const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                    const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                    const float q0 = qv, q1 = qh[d + half_rot] * q_inv *
+-                                        static_cast<float>(w.qn[d + half_rot]);
+-                    const float k0 = kv, k1 = kh[d + half_rot] * k_inv *
+-                                        static_cast<float>(w.kn[d + half_rot]);
+-                    qv = q0 * c - q1 * sn;
+-                    kv = k0 * c - k1 * sn;
++                    const float c = cosf ? (float)(__hip_bfloat16)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                    const float sn = sinf ? (float)(__hip_bfloat16)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                    const float q1 = (float)(__hip_bfloat16)((qh[d + half_rot] * q_inv) *
++                                        static_cast<float>(w.qn[d + half_rot]));
++                    const float k1 = (float)(__hip_bfloat16)((kh[d + half_rot] * k_inv) *
++                                        static_cast<float>(w.kn[d + half_rot]));
++                    const float qp0 = (float)(__hip_bfloat16)(qv * c);
++                    const float kp0 = (float)(__hip_bfloat16)(kv * c);
++                    const float qp1 = (float)(__hip_bfloat16)(q1 * c);
++                    const float kp1 = (float)(__hip_bfloat16)(k1 * c);
++                    const float q0v = qv, k0v = kv;   // pre-rope bf16 values
++                    qv = qp0 + q1 * (-sn);
++                    kv = kp0 + k1 * (-sn);
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                     k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(q0 * sn + q1 * c);
++                        (__hip_half)(qp1 + q0v * sn);
+                     k_persistent[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(k0 * sn + k1 * c);
++                        (__hip_half)(kp1 + k0v * sn);
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+@@ -2144,22 +2151,34 @@
+                     const float k_inv = static_cast<float>(
+                         1.0 / std::sqrt(ksum / static_cast<double>(D) + kRmsEps));
+                     // ---- lanes over dims: rmsnorm + rope + gather ----
++                    // PHASE77 (reconcile): match the dense p13d vendor-matching
++                    // arithmetic exactly (validated in p10 dense rope): the
++                    // RMSNorm output is materialised to bf16 first, cos/sin are
++                    // bf16, x*c is rounded to bf16, the addcmul happens in f32
++                    // and rounds once to the f16 output.  Previous f32-only
++                    // norm/rope differed by ~3-4 f16 ulp on k/q (parity gate
++                    // k relL2 3.24e-3; v was 2.07e-4 because v has no rope).
+                     for (int32_t d = static_cast<int32_t>(lid); d < D; d += static_cast<int32_t>(wg_size)) {
+-                        const float qv0 = qrow[d] * q_inv * static_cast<float>(qn[d]);
+-                        const float kv0 = krow[d] * k_inv * static_cast<float>(kn[d]);
++                        // bf16-materialised RMSNorm outputs (dense order: (v*rstd)*nw, bf16)
++                        const float qv0 = (float)(T)((qrow[d] * q_inv) * static_cast<float>(qn[d]));
++                        const float kv0 = (float)(T)((krow[d] * k_inv) * static_cast<float>(kn[d]));
+                         if (d < half_rot) {
+-                            const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                            const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                            const float q1 = qrow[d + half_rot] * q_inv *
+-                                             static_cast<float>(qn[d + half_rot]);
+-                            const float k1 = krow[d + half_rot] * k_inv *
+-                                             static_cast<float>(kn[d + half_rot]);
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qv0 * c - q1 * sn);
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)(kv0 * c - k1 * sn);
++                            const float c = cosf ? (float)(T)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                            const float sn = sinf ? (float)(T)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                            const float q1 = (float)(T)((qrow[d + half_rot] * q_inv) *
++                                                        static_cast<float>(qn[d + half_rot]));
++                            const float k1 = (float)(T)((krow[d + half_rot] * k_inv) *
++                                                        static_cast<float>(kn[d + half_rot]));
++                            const float qp0 = (float)(T)(qv0 * c);
++                            const float kp0 = (float)(T)(kv0 * c);
++                            const float qp1 = (float)(T)(q1 * c);
++                            const float kp1 = (float)(T)(k1 * c);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qp0 + q1 * (-sn));
++                            k_out[orow * inner + hh * D + d] = (__hip_half)(kp0 + k1 * (-sn));
+                             q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(qv0 * sn + q1 * c);
++                                (__hip_half)(qp1 + qv0 * sn);
+                             k_out[orow * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(kv0 * sn + k1 * c);
++                                (__hip_half)(kp1 + kv0 * sn);
+                         } else if (d >= kRotDim) {
+                             q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qv0;
+                             k_out[orow * inner + hh * D + d] = (__hip_half)kv0;
+@@ -2189,21 +2208,26 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                const float qv = qrow[d] * q_inv * static_cast<float>(qn[d]);
+-                const float kv = krow[d] * k_inv * static_cast<float>(kn[d]);
++                // PHASE77: dense p13d vendor-matching bf16-intermediate arithmetic
++                const float qv = (float)(T)((qrow[d] * q_inv) * static_cast<float>(qn[d]));
++                const float kv = (float)(T)((krow[d] * k_inv) * static_cast<float>(kn[d]));
+                 if (d < half_rot) {
+-                    const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                    const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                    const float q0 = qv, q1 = qrow[d + half_rot] * q_inv *
+-                                        static_cast<float>(qn[d + half_rot]);
+-                    const float k0 = kv, k1 = krow[d + half_rot] * k_inv *
+-                                        static_cast<float>(kn[d + half_rot]);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(q0 * c - q1 * sn);
+-                    k_out[orow * inner + h * D + d] = (__hip_half)(k0 * c - k1 * sn);
++                    const float c = cosf ? (float)(T)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                    const float sn = sinf ? (float)(T)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                    const float q1 = (float)(T)((qrow[d + half_rot] * q_inv) *
++                                                static_cast<float>(qn[d + half_rot]));
++                    const float k1 = (float)(T)((krow[d + half_rot] * k_inv) *
++                                                static_cast<float>(kn[d + half_rot]));
++                    const float qp0 = (float)(T)(qv * c);
++                    const float kp0 = (float)(T)(kv * c);
++                    const float qp1 = (float)(T)(q1 * c);
++                    const float kp1 = (float)(T)(k1 * c);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(qp0 + q1 * (-sn));
++                    k_out[orow * inner + h * D + d] = (__hip_half)(kp0 + k1 * (-sn));
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(q0 * sn + q1 * c);
++                        (__hip_half)(qp1 + qv * sn);
+                     k_out[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(k0 * sn + k1 * c);
++                        (__hip_half)(kp1 + kv * sn);
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+@@ -2325,7 +2349,7 @@
+                 float row_max = base[0];
+ 
+                 // ---- 4) rowwise int8 quant -> sq[ffn] ----
+-                const float sc = row_max / 127.0f;
++                float sc = row_max / 127.0f;
+                 if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                     float qv = std::nearbyint(sw[k] / sc);
+@@ -2460,7 +2484,7 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 if (!p71_par) row_max = base[0];
+                 // ---- 4) rowwise int8 quant -> sq8_out ----
+-                const float sc = row_max / 127.0f;
++                float sc = row_max / 127.0f;
+                 if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+@@ -2604,7 +2628,7 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 if (!p71_par) row_max = gbuf[0];
+                 // ---- 4) rowwise int8 quant from sw -> sq8_out ----
+-                const float sc = row_max / 127.0f;
++                float sc = row_max / 127.0f;
+                 if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+@@ -2770,7 +2794,7 @@
+                                           access::address_space::global_space>(d_rmax[wid]);
+                     row_max = am.load();
+                 }
+-                const float sc = row_max / 127.0f;
++                float sc = row_max / 127.0f;
+                 if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 if (lid == 0) qscale[static_cast<size_t>(wid)] = sc;
+                 // ---- pass 4: re-run ConvRot group-by-group and quantize ----
+@@ -2932,7 +2956,7 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 if (!p71_par) row_max = gbuf[0];
+                 // ---- 4) rowwise int8 quant from swr -> sq8_out ----
+-                const float sc = row_max / 127.0f;
++                float sc = row_max / 127.0f;
+                 if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {

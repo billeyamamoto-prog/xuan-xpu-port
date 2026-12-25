@@ -1,0 +1,157 @@
+diff -ruN '--exclude=*.tar.gz' xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp /tmp/p17snap/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp
+--- a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 02:35:33.000000000 +0000
++++ b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 06:46:39.804743306 +0000
+@@ -39,6 +39,7 @@
+ // ---------------------------------------------------------------------------
+ 
+ struct Qwen3VLConfig {
++    std::string te_output_mode;  // phase 17: driver sets cfg_.te_output_mode (metadata "output")
+     int32_t vocab_size = 0;
+     int32_t hidden_size = 0;
+     int32_t num_hidden_layers = 0;
+diff -ruN '--exclude=*.tar.gz' xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp /tmp/p17snap/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp
+--- a/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 02:51:51.000000000 +0000
++++ b/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 06:46:39.804743306 +0000
+@@ -39,6 +39,13 @@
+ constexpr int kDtF32 = 0, kDtF16 = 1, kDtBF16 = 2, kDtF64 = 3, kDtI8 = 4, kDtU8 = 5;
+ constexpr int kDtBytes[] = {4, 2, 2, 8, 1, 1};
+ 
++// phase 17: the driver-level code calls fail() at namespace scope; the module
++// only had SafetensorsView::fail (static member).  Add the free helper.
++inline bool fail(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
++}
++
+ inline int dtype_of(const std::string& s) {
+     if (s == "F32") return kDtF32;
+     if (s == "F16") return kDtF16;
+@@ -84,6 +91,7 @@
+ 
+ class SafetensorsView {
+ public:
++    SafetensorsView() = default;  // phase 17: `SafetensorsView st;` needs a default ctor
+     ~SafetensorsView() { close(); }
+     SafetensorsView(const SafetensorsView&) = delete;
+     SafetensorsView& operator=(const SafetensorsView&) = delete;
+@@ -171,7 +179,9 @@
+                 if (!pstr(s, i, mk)) return false;
+                 i = ws(s, i + 1);
+                 if (i >= s.size() || s[i] != ':') return false;
+-                if (!pstr(s, i + 1, mv)) return false;
++                size_t vi = i + 1;  // phase 17: pstr takes size_t&
++                if (!pstr(s, vi, mv)) return false;
++                i = vi;
+                 meta_.emplace_back(mk, mv);
+                 i = ws(s, i + 1);
+                 if (i < s.size() && s[i] == ',') ++i;
+@@ -264,10 +274,14 @@
+     }
+ 
+     // Metadata: __metadata__.minimax_h3_te
+-    const auto& meta = st.metadata();
+-    auto itm = meta.find("minimax_h3_te");
+-    if (itm == meta.end()) return fail(err, "Missing __metadata__.minimax_h3_te");
+-    const std::string& mjson = itm->second;
++    const auto& meta = st.metadata();  // vector<pair<string,string>>
++    bool meta_found = false;
++    std::string mjson_storage;
++    for (const auto& kv : meta) {
++        if (kv.first == "minimax_h3_te") { mjson_storage = kv.second; meta_found = true; break; }
++    }
++    if (!meta_found) return fail(err, "Missing __metadata__.minimax_h3_te");
++    const std::string& mjson = mjson_storage;
+     double num_layers_d = 0.0;
+     // parse num_hidden_layers from mjson (mini json)
+     {
+@@ -305,6 +319,11 @@
+     // embed_tokens
+     (void)output_mode;
+ 
++    // phase 17: emb_key was never defined in this function.  Try the standard
++    // Qwen3-VL embedding tensor names.
++    const std::string emb_key = st.has("model.embed_tokens.weight")
++                                    ? "model.embed_tokens.weight"
++                                    : "embed_tokens.weight";
+     if (!st.has(emb_key)) return fail(err, "missing " + emb_key);
+     const STensor& emb = st.at(emb_key);
+     if (emb.dt != kDtBF16 || emb.shape.size() != 2) return fail(err, "invalid embed_tokens");
+@@ -444,7 +463,7 @@
+     const Qwen3VLConfig& c = cfg_;
+     const int32_t gs = c.convrot_groupsize;
+     const bool a_tiled = (S > 8);
+-    const float attn_scale = 1.0f / std::sqrtf(static_cast<float>(c.head_dim));
++    const float attn_scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
+     queue& q = *q_;
+ 
+     // ---- XMX fast path instance (B70 only; compiled out without
+diff -ruN '--exclude=*.tar.gz' xpu-qwen3vl-encoder/src/sycl_kernels.cpp /tmp/p17snap/xpu-qwen3vl-encoder/src/sycl_kernels.cpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-22 19:38:22.000000000 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 05:46:49.815887679 +0000
+@@ -84,7 +84,7 @@
+             float v = static_cast<float>(x[d]) * static_cast<float>(norm_w[d]);
+             sum_sq += v * v;
+         }
+-        float rstd = 1.0f / std::sqrtf(sum_sq / static_cast<float>(K) + eps);
++        float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(K) + eps);
+         // normalized + Hadamard ConvRot into a local buffer (K up to ~11008; stack ok)
+         // Use heap-free fixed max via std::vector is not allowed in device lambda;
+         // instead process in place on a stack array sized at compile-time max.
+@@ -98,7 +98,7 @@
+         }
+         hadamard_convrot_inplace(buf, K, group_size);
+         for (int32_t d = 0; d < K; ++d) {
+-            float av = std::fabsf(buf[d]);
++            float av = std::fabs(buf[d]);
+             if (av > max_abs) max_abs = av;
+         }
+         float row_scale = max_abs / 127.0f;
+@@ -209,10 +209,10 @@
+         int32_t sec_dim = sec0;
+         if (pos_idx == 1) { d_in_sec = d - sec0; sec_dim = sec1; }
+         else if (pos_idx == 2) { d_in_sec = d - sec0 - sec1; sec_dim = sec2; }
+-        float inv_freq = 1.0f / std::powf(rope_theta, static_cast<float>(2 * (d_in_sec / 2)) / static_cast<float>(sec_dim));
++        float inv_freq = 1.0f / std::pow(rope_theta, static_cast<float>(2 * (d_in_sec / 2)) / static_cast<float>(sec_dim));
+         float angle = static_cast<float>(pos_val) * inv_freq;
+-        cos_out[g] = std::cosf(angle);
+-        sin_out[g] = std::sinf(angle);
++        cos_out[g] = std::cos(angle);
++        sin_out[g] = std::sin(angle);
+     });
+ }
+ 
+@@ -242,12 +242,12 @@
+                          static_cast<float>(k_bf16[static_cast<size_t>(t) * num_kv_heads * head_dim + kv_h * head_dim + dd]);
+             }
+             s_val *= scale;
+-            float m_new = std::fmaxf(m_i, s_val);
++            float m_new = std::fmax(m_i, s_val);
+             if (m_new > m_i) {
+-                float alpha = std::expf(m_i - m_new);
++                float alpha = std::exp(m_i - m_new);
+                 l_i *= alpha; acc *= alpha; m_i = m_new;
+             }
+-            float p = std::expf(s_val - m_i);
++            float p = std::exp(s_val - m_i);
+             l_i += p;
+             acc += p * static_cast<float>(v_bf16[static_cast<size_t>(t) * num_kv_heads * head_dim + kv_h * head_dim + d]);
+         }
+@@ -274,15 +274,15 @@
+         for (int32_t d = 0; d < I; ++d) {
+             float gv = static_cast<float>(grow[d]);
+             float uv = static_cast<float>(urow[d]);
+-            float sv = gv / (1.0f + std::expf(-gv));  // silu
++            float sv = gv / (1.0f + std::exp(-gv));  // silu
+             buf[d] = sv * uv;
+-            float av = std::fabsf(buf[d]);
++            float av = std::fabs(buf[d]);
+             if (av > max_abs) max_abs = av;
+         }
+         hadamard_convrot_inplace(buf, I, group_size);
+         max_abs = 0.0f;
+         for (int32_t d = 0; d < I; ++d) {
+-            float av = std::fabsf(buf[d]);
++            float av = std::fabs(buf[d]);
+             if (av > max_abs) max_abs = av;
+         }
+         float row_scale = max_abs / 127.0f;

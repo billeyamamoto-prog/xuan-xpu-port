@@ -1,0 +1,1 @@
+RESULT kind=video mode=tile_raw fast=0 probe_s=5.69 stage_s=0.78 decode_s=1.789 ws=781938944 shape=[1,3,28,256,256] nonfinite=0 min=-1.7398 max=2.1084 PASS

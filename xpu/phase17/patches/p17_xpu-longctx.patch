@@ -1,0 +1,136 @@
+diff -ruN '--exclude=*.tar.gz' xpu-longctx/CMakeLists.txt /tmp/p17snap/xpu-longctx/CMakeLists.txt
+--- a/xpu-longctx/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
++++ b/xpu-longctx/CMakeLists.txt	2026-12-23 06:02:56.185807537 +0000
+@@ -1,6 +1,6 @@
+ cmake_minimum_required(VERSION 3.24)
+ project(xpu_longctx LANGUAGES CXX)
+-set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD 20)  # phase 17: sources use std::bit_cast (C++20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+diff -ruN '--exclude=*.tar.gz' xpu-longctx/src/sycl_kernels.cpp /tmp/p17snap/xpu-longctx/src/sycl_kernels.cpp
+--- a/xpu-longctx/src/sycl_kernels.cpp	2026-12-23 00:38:25.000000000 +0000
++++ b/xpu-longctx/src/sycl_kernels.cpp	2026-12-23 06:56:11.771711117 +0000
+@@ -1,6 +1,11 @@
+ // sycl_kernels.cpp — 長序列 context window / two-pass attention SYCL kernel bodies.
+ #include "xpu_longctx_xpu.hpp"
+ 
++// phase 17: HIP device qualifier — empty on the host/SYCL side.
++#ifndef __global
++#define __global
++#endif
++
+ #include <bit>
+ #include <cmath>
+ #include <numeric>
+@@ -16,6 +21,9 @@
+ namespace xpu_longctx {
+ 
+ using namespace sycl;
++constexpr float kNegInf = -__builtin_huge_valf();  // phase 17: was used but never defined
++using std::min;
++using std::max;  // phase 17: kernel source calls unqualified min/max
+ 
+ // ===========================================================================
+ // Kernel 1: build_prefix_kv_cache — 複製 static prefix K/V 到 caller buffer
+@@ -91,7 +99,7 @@
+     const __global const float* k_blk_mean,      // [H, NK, D] fp32, nullable
+     const __global const float* v_blk_sum,       // [H, NK, D] fp32, nullable
+     bool output_bf16, int32_t latent_h, int32_t latent_w,
+-    nd_item<1> it) {
++    nd_item<1> it, handler& cgh) {  // phase 17: handler for local_accessor
+     const int32_t wg = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_wg = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+@@ -103,8 +111,8 @@
+     const int32_t nq_blocks_h = (S + block_q - 1) / block_q;  // NQ per head
+ 
+     // SLM: K_tile + V_tile, bf16 [block_kv, D] each
+-    local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), no_init};
+-    local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), no_init};
++    local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), cgh};  // phase 17: SYCL 2020 ctor
++    local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), cgh};
+ 
+     const int32_t H_lat = (latent_h > 0) ? latent_h : 1;
+     const int32_t W_lat = (latent_w > 0) ? latent_w : 1;
+@@ -273,7 +281,7 @@
+     const LongCtxConfig& cfg,
+     const PrefixKVCache* prefix) {
+     if (S <= 0 || H <= 0 || D <= 0) return {};
+-    if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrtf(static_cast<float>(D));
++    if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrt(static_cast<float>(D));
+ 
+     // ---- XMX fast path (joint_matrix bf16 attention) ----
+     // Compiled only under XPU_USE_XMX_KERNELS. Used when use_xmx is set and the
+@@ -320,20 +328,22 @@
+     const int32_t sp = prefix && prefix->s_prefix > 0 ? prefix->s_prefix : 0;
+ 
+     // exact_mask 暫不傳入 (placeholder，見 kernel NOTE)：dense / 全精確路徑
+-    return q.parallel_for(
+-        nd_range<1>(gws, lws),
+-        [=](nd_item<1> it) {
+-            qchunked_flash_attn_kernel(q_bf16, q_stride, k_bf16, k_stride, v_bf16,
+-                                       v_stride, out, out_stride, S, H, D, attn_scale,
+-                                       block_q, block_kv,
+-                                       cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
+-                                       cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal,
+-                                       cfg.sliding_window,
+-                                       cfg.window_frames,   // tokens (approx)
+-                                       cfg.prefix_reuse, sp,
+-                                       nullptr, nullptr, nullptr,
+-                                       cfg.output_bf16, 0, 0, it);
+-        });
++    return q.submit([&](handler& cgh) {
++        cgh.parallel_for(
++            nd_range<1>(gws, lws),
++            [=, &cgh](nd_item<1> it) {
++                qchunked_flash_attn_kernel(q_bf16, q_stride, k_bf16, k_stride, v_bf16,
++                                           v_stride, out, out_stride, S, H, D, attn_scale,
++                                           block_q, block_kv,
++                                           cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
++                                           cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal,
++                                           cfg.sliding_window,
++                                           cfg.window_frames,   // tokens (approx)
++                                           cfg.prefix_reuse, sp,
++                                           nullptr, nullptr, nullptr,
++                                           cfg.output_bf16, 0, 0, it, cgh);
++            });
++    });
+ }
+ 
+ size_t longctx_workspace_bytes(int32_t S, int32_t H, int32_t D,
+diff -ruN '--exclude=*.tar.gz' xpu-longctx/src/xpu_longctx_xpu.cpp /tmp/p17snap/xpu-longctx/src/xpu_longctx_xpu.cpp
+--- a/xpu-longctx/src/xpu_longctx_xpu.cpp	2026-12-22 20:11:33.000000000 +0000
++++ b/xpu-longctx/src/xpu_longctx_xpu.cpp	2026-12-23 06:42:38.814862206 +0000
+@@ -10,7 +10,11 @@
+ // 安全規則：kernel 僅讀 device pointer；權重/KV 單次 staged device copy；單 kernel
+ // ≤ 98,304 work-items；不改動現有 dense/p10 路徑。
+ #include "xpu_longctx_xpu.hpp"
+-#include "sycl_kernels.hpp"
++
++// phase 17: HIP device qualifier — empty on the host/SYCL side.
++#ifndef __global
++#define __global
++#endif
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -19,6 +23,8 @@
+ #include <numeric>
+ 
+ namespace xpu_longctx {
++using std::min;
++using std::max;  // phase 17
+ namespace {
+ 
+ using namespace sycl;
+@@ -73,7 +79,7 @@
+             return fail(err, "invalid dims"), {};
+         q_ = &q;
+         staged_ = true;
+-        if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrtf(static_cast<float>(D));
++        if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrt(static_cast<float>(D));
+         PrefixKVCache pfx{prefix_k_, prefix_v_, s_prefix_};
+         return kernels::launch_qchunked_flash_attn_xpu(
+             q, q_bf16, q_stride, k_bf16, k_stride, v_bf16, v_stride,

@@ -1,0 +1,9 @@
+=== p63 minimal-harness run 2026-12-25T13:40:45+08:00 ===
+bin=/tmp/xuan-xpu-p64/bin/xpu_p64_minharness_native md5=c7ce905697526693831308ce4290611e  /tmp/xuan-xpu-p64/bin/xpu_p64_minharness_native
+src md5=49fcd8e3cf2830998dd40e3cec880249  /tmp/xuan-xpu-p64/src/xpu_p57_fused_small_test.cpp
+module md5=e7099f870659aef9e734c5098ffc0ab1  /tmp/xuan-xpu-p64/src/dit_perf_opt.cpp
+hpp md5=742bd96e4178a2f6c1cafa5b9b5bfd01  /tmp/xuan-xpu-p64/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

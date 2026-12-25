@@ -1,0 +1,12 @@
+timeout: the monitored command dumped core
+--- dmesg xe lines since 92660:
+[92662.739383] smoke_attn[4111621]: segfault at 26848000 ip 00000000004077b6 sp 00007ffffd33fd40 error 4 in smoke_attn[77b6,403000+15000] likely on CPU 2 (core 4, socket 0)
+[92662.739391] Code: 1f 44 00 00 0f 57 c0 31 c0 0f 57 c9 0f 1f 84 00 00 00 00 00 f3 41 0f 6f 14 46 66 0f ef db 66 0f 69 da 66 0f ef e4 66 0f 61 e2 <f3> 41 0f 6f 54 45 00 66 0f ef ed 66 0f 69 ea 0f 59 eb 0f 58 cd 66
+[92663.816283] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[92663.816288] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[92663.816650] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10, state=0x289
+[92689.988048] smoke_attn[4112932]: segfault at 2b29b010 ip 00000000004079e0 sp 00007ffde1f38130 error 4 in smoke_attn[79e0,403000+15000] likely on CPU 2 (core 4, socket 0)
+[92689.988055] Code: 7c 24 20 8b 94 24 00 03 00 00 83 fa 08 0f 82 1a ff ff ff 0f 28 c8 0f c6 c8 00 31 c0 66 66 66 66 66 2e 0f 1f 84 00 00 00 00 00 <f3> 41 0f 6f 14 47 0f 57 db 66 0f 69 da 66 0f ef e4 66 0f 61 e2 0f
+[92691.061735] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[92691.061744] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[92691.061989] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=4, state=0x289

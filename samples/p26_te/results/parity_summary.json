@@ -1,0 +1,53 @@
+{
+ "7": {
+  "relL2": 7.845104846637696e-06,
+  "maxabs": 0.1240234375,
+  "corr": 0.9999999999998818,
+  "ours_finite": true,
+  "gold_finite": true,
+  "ours_rms": 84.76811218261719,
+  "gold_rms": 84.7674560546875,
+  "per_row_relL2_max": 9.493973266216926e-06
+ },
+ "16": {
+  "relL2": 3.70322709386528e-06,
+  "maxabs": 0.056640625,
+  "corr": 0.9999999999998661,
+  "ours_finite": true,
+  "gold_finite": true,
+  "ours_rms": 54.32752990722656,
+  "gold_rms": 54.32733154296875,
+  "per_row_relL2_max": 8.65568745211931e-06
+ },
+ "30": {
+  "relL2": 1.3372105058806483e-06,
+  "maxabs": 0.013671875,
+  "corr": 0.9999999999995121,
+  "ours_finite": true,
+  "gold_finite": true,
+  "ours_rms": 39.796295166015625,
+  "gold_rms": 39.796260833740234,
+  "per_row_relL2_max": 3.241812009946443e-05
+ },
+ "s7_layer0": {
+  "relL2": 2.7835831133415923e-06,
+  "maxabs": 4.38690185546875e-05,
+  "corr": 0.9999999999965979,
+  "ours_finite": true,
+  "gold_finite": true,
+  "ours_rms": 0.36031270027160645,
+  "gold_rms": 0.3603123128414154,
+  "per_row_relL2_max": 3.895449481206015e-06
+ },
+ "7_rerun_final_patch": {
+  "relL2": 8.3332025e-06,
+  "maxabs": 0.13183594,
+  "corr": 0.9999999999998738,
+  "ours_finite": true,
+  "gold_finite": true,
+  "ours_rms": 84.768164,
+  "gold_rms": 84.767456,
+  "per_row_relL2_max": null,
+  "note": "same gold as 7; rerun after std:: math compat fix"
+ }
+}

@@ -1,0 +1,27 @@
+Phase-76 parity-gate evidence (tiny-S S=128 chunk 0 smoke: p74_smoke.py, R=128 rt=32)
+===============================================================================
+FINAL lib md5 dfe4d06527d7c4dd7c7fe2945756b742 (p10_long_dit.cpp 34ba5c93..., dit_perf_opt.cpp ee7b38f1..., dit_perf_opt.hpp e50d9d3d...)
+
+fused-on smoke (P10_USE_FUSED_KV=1 P10_USE_FUSED_MLP=1 P10_FUSED_PARITY_GATE=1 P68_OPT_FAST=1 P68_OPT_TILE=1 P71_OPT_PAR=1 P68_OPT_WARMUP=1 P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072):
+  [p10][fused-kv-gate] FAIL k_relL2=1.396299e+00 k_maxabs=1.071875e+01 k_mismatch=917039 k_nonfinite=0/0
+                       v_relL2=1.307753e+00 v_maxabs=2.144531e+00 v_mismatch=916704 v_nonfinite=0/0
+                       pad_mismatch=0 n=917504
+  [p10][fused-mlp-gate] FAIL delta_relL2=1.562035e+00 delta_maxabs=8.530000e+02 mismatch=687606 n=688128 nonfinite fused=0 dense=0
+  -> fused toggles fail-closed for the process; output equals default-off output BIT-IDENTICAL
+     (smoke_p76_final_fused.vo/ao.npy == smoke_p76_final_off.vo/ao.npy, bit_identical True, maxabsdiff 0.0)
+
+default-off smoke (P10_USE_FUSED_KV unset/0, MLP 0):
+  out/smoke_p76_final_off.vo/ao == /tmp/xuan-xpu-p75/out/smoke_m0.vo/ao bit_identical True maxabsdiff 0.0
+
+Diagnosis experiments (all tiny-S, separate debug builds):
+  * fused vs dense values have same magnitude (v rms ~11.6 vs 13.9) but cosine ~0.017 -> uncorrelated (not permutation/offset, not row-shift)
+  * dumps: fused qi8 vs dense qi8 mismatch 170,440 / 172,032 (maxabs 230); qscale same scale (0.00753 vs 0.00732 first row)
+  * root cause: ConvRot Hadamard ORDERING differs:
+      - dense p10 validated path (xpu/src/fused_prologue_esimd.cpp): radix-4 Kronecker H4^d (rotate_scale, xuan convrot_quant.hip)
+      - p73 fused module (samples/p73_minharness/tree/dit_perf_opt.cpp): radix-2 in-place butterfly (hadamard_convrot_f32; compact/p67/fast epilogue kernels)
+    CPU check (numpy): relL2 radix4 vs butterfly = 1.74, cosine 0.049; not permutation-equivalent (maxabs 0.125, no matching row/col multiset)
+  * the p73 mini-harness parity (KV q/k/v relL2 ~2.9e-3, MLP 1.15e-4) validated the fused module against ITS OWN host reference,
+    which also uses the radix-2 butterfly -> self-consistent but NOT the model's ConvRot basis (the dense p10 ESIMD path is the
+    vendor-matching basis; the dense-path smoke output is bit-identical to the p75/Phase-74 anchor and to Phase 75 latents).
+
+=> Fused-on full-cell run was NOT done (parity fail -> stop per safety rules, no retry).

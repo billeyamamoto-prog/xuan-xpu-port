@@ -1,0 +1,1 @@
+attention_bf16 seq=1797 H=32 D=64  best=5.0 ms  ws=200 MB

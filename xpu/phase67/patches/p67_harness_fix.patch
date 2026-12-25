@@ -1,0 +1,30 @@
+--- a/samples/p66_minharness/tree/xpu_p57_fused_small_test.cpp
++++ b/samples/p67_minharness/tree/xpu_p57_fused_small_test.cpp
+@@ -195,6 +195,7 @@
+     bool reject_test = false;  // PHASE64: static CPU test of the wrapper fail-closed paths (no queue/alloc)
+     bool rehearse = false;     // PHASE64: CPU rehearse of the row-tiling slice/offset/launch plan (no queue)
+     bool xmx_gemm = true;      // PHASE66: cfg.use_xmx_gemm (oneDNN/XMX int8 GEMM default on)
++    bool f32_fc1 = true;       // PHASE67: cfg.f32_fc1_output (fc1 GEMM f32 output; default on)
+     bool profile = false;      // PHASE66: P66_PROFILE=1 env -> wrapper stage profile ms (timing only)
+ };
+ 
+@@ -356,6 +357,7 @@
+     // (extern "C", linked from xpu/src/xpu_i8_gemm.cpp).  --scalar-gemm
+     // selects the slow tiled scalar SYCL fallback (reference only).
+     cfg.use_xmx_gemm = cc.xmx_gemm;
++    cfg.f32_fc1_output = cc.f32_fc1;   // PHASE67: fc1 f32 output (xpu_i8_gemm_f32)
+ 
+     // ---- pointer ownership assertions for HOST inputs to the host reference ----
+     if (host_ref_bad_ptr(h_xref.data()) || host_ref_bad_ptr(h_shift.data()) || host_ref_bad_ptr(h_scale.data()) ||
+@@ -695,9 +697,11 @@
+         else if (!std::strcmp(argv[i], "--reject-test")) cc.reject_test = true;                          // PHASE64 (CPU only)
+         else if (!std::strcmp(argv[i], "--rehearse")) cc.rehearse = true;                                // PHASE64 (CPU only)
+         else if (!std::strcmp(argv[i], "--scalar-gemm")) cc.xmx_gemm = false;                            // PHASE66 (slow fallback)
++        else if (!std::strcmp(argv[i], "--bf16-fc1")) cc.f32_fc1 = false;                                 // PHASE67 (p66 bf16 fc1 output)
+     }
+     { const char* p = std::getenv("P66_PROFILE"); cc.profile = (p && p[0] != '\0' && p[0] != '0'); }
+     { const char* x = std::getenv("P66_SCALAR_GEMM"); if (x && x[0] == '1') cc.xmx_gemm = false; }
++    { const char* x = std::getenv("P67_F32_FC1_OUT"); if (x && x[0] == '0') cc.f32_fc1 = false; }
+     cc.no_gpu = no_gpu;
+     std::printf("[harness] asan_build=%d no_gpu=%d run_mlp=%d suite=%d R=%d\n",
+                 (int)g_asan_build, (int)no_gpu, (int)cc.run_mlp, (int)suite, cc.R);

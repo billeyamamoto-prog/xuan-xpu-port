@@ -1,0 +1,43 @@
+{
+ "lib": "/tmp/xuan-xpu-p54/build/libp10dit.so",
+ "iters": 2,
+ "repeats": 3,
+ "env": {
+  "P11_ATTN_BACKEND": "new",
+  "P11_ATTN_KV": null,
+  "P11_ATTN_SELFTEST": null,
+  "P10_ATTN_VARIANT": null
+ },
+ "p10_open_s": 8.8,
+ "handle": 1,
+ "backend_name": "new",
+ "p10_reset_s": 0.0,
+ "p10_reset_rc": 0,
+ "mem_mib": [
+  18470.8,
+  2844.8,
+  21315.6
+ ],
+ "runs": [
+  {
+   "rc": 0,
+   "median_ms": 4519.784,
+   "wall_s": 9.02
+  },
+  {
+   "rc": 0,
+   "median_ms": 4496.957,
+   "wall_s": 8.99
+  },
+  {
+   "rc": 0,
+   "median_ms": 4496.858,
+   "wall_s": 8.99
+  }
+ ],
+ "median_of_medians_ms": 4496.957,
+ "attn_backend_name": "new",
+ "attn_error": "",
+ "omni_error": "",
+ "last_error": ""
+}

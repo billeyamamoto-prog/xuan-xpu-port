@@ -1,0 +1,12 @@
+Incident: nobias_dbg ad-hoc test (phase 23, 2026-12-23 20:xx CST)
+- What happened: a throwaway debug binary (/tmp/p23bins/nobias_dbg) segfaulted on the
+  HOST CPU (dmesg: nobias_dbg[221973]: segfault at ffffeaab54dffe00 ip 0x406e5f
+  error 7 ... likely on CPU 0). This is a *host* fault, not a GPU fault.
+- Root cause (test bug, mine): the ad-hoc program wrote directly into malloc_device
+  pointers (x[i] = bf(0.1f)) from the host — device USM is not host-accessible
+  (no host mapping); the write dereferenced an invalid host address.
+  The smoke_vpo driver always stages through malloc_host + q.memcpy; the ad-hoc
+  debug skipped that.
+- GPU state after: `dmesg | grep -c "Engine reset"` stayed 21 (no new xe reset),
+  0 zombies, GPU idle 0%, owner containers healthy. No stop condition triggered.
+- Follow-up: rewrote the no-bias test with proper pinned staging (nobias_dbg2).

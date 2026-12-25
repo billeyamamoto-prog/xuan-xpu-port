@@ -1,0 +1,9 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+device global_mem=30.30 GiB local_mem=131072 max_wg=1024
+shape mode=xmx S=256 H=2 D=128 topk=1.000 iter=1 integrate=1
+budget NQ=4 NK=4 topk_eff=4 qkv_each=0.000 GiB (x4=QKV+out) ws=0.0000 GiB total=0.000 GiB (0.0% of 30.30 GiB)
+warmup_ms=1.695 (first launch incl. JIT)
+TIMING prep_ms min=0.131 med=0.131 mean=0.131 | fused_ms min=0.277 med=0.277 mean=0.277 | total_ms min=0.408 med=0.408 mean=0.408 n=1
+exact_cnt n=8 sum=32 min=4 max=4 nonzero=8 arg_topk_eff=4
+finite=yes nonfinite=0 zero=0 nonzero=65536 rms=3.8833e-02
+RESULT mode=xmx S=256 H=2 D=128 topk=1.000 total_ms(med)=0.408 prep_ms(med)=0.131 fused_ms(med)=0.277 finite=yes

@@ -1,0 +1,288 @@
+--- a/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp
++++ b/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp
+@@ -140,13 +140,19 @@
+                         const float* weight, const float* bias) {
+     const int32_t kt = 3, kh = 3, kw = 3;
+     const int32_t kernel_vol = kt * kh * kw;
+-    const int32_t patch_dim = in_ch * kernel_vol;
+-    // im2col: for each output token position, gather kernel_vol input positions.
+-    // Simplified: assume tokens already arranged as im2col columns (n_tok x patch_dim).
+-    // Linear: patches[n_tok, patch_dim] @ W[out_ch, patch_dim]^T + b -> out_tokens
++    // phase 19: `tokens` rows are only `in_ch` wide here (tokens [n_tok, hidden]),
++    // while the im2col column would be in_ch*kernel_vol wide.  The old skeleton
++    // read patch_dim = in_ch*27 floats per row from an in_ch-wide buffer ->
++    // OOB read.  Keep the simplified im2col-less contract (column = in_ch) and
++    // size the weight row [out_ch, in_ch] accordingly; a real im2col is a GPU
++    // Phase 20 item.
++    const int32_t patch_dim = in_ch;
++    // Linear: tokens[n_tok, patch_dim] @ W[out_ch, patch_dim]^T + b -> out_tokens
+     for (int32_t m = 0; m < n_tok; ++m) {
+-        const float* pr = tokens + static_cast<size_t>(m) * patch_dim;
++        const float* pr = tokens + static_cast<size_t>(m) * in_ch;
+         float* tr = out_tokens + static_cast<size_t>(m) * out_ch;
++        // phase 19: out_ch (hidden) can exceed in_ch (C), and `pr` is a row of
++        // the aliased input; accumulate into a local row before writing tr.
+         for (int32_t n = 0; n < out_ch; ++n) {
+             const float* wr = weight + static_cast<size_t>(n) * patch_dim;
+             float acc = 0.0f;
+@@ -160,48 +166,52 @@
+ // Emb proj + residual: x = x + t_emb_proj (broadcast over tokens).
+ void ref_emb_proj_residual(float* x, int32_t n_tok, int32_t hidden,
+                            const float* t_emb_proj) {
++    if (!t_emb_proj) return;  // phase 19: skeleton passes nullptr
+     for (int32_t t = 0; t < n_tok; ++t) {
+         float* tr = x + static_cast<size_t>(t) * hidden;
+         for (int32_t c = 0; c < hidden; ++c) tr[c] += t_emb_proj[c];
+     }
+ }
+ 
+-// Temporal conv: depthwise 3x1x1 + pointwise 1x1x1 over T dim.
+-//   x [B, C, T, H, W] in-place.
++// Temporal conv: depthwise 3x1x1 + pointwise 1x1x1 over the token axis.
++//   phase 19: the tokens buffer is the flattened [B, T, h_tok, w_tok, C] token
++//   tensor (n_tok rows of width C = cfg.in_channels), NOT [B, C, T, H, W].
++//   The old skeleton indexed x[((b*C+c)*T+t)*plane] on the token buffer: it
++//   read at plane = H*W strides (OOB for slab_t*H*W > n_tok... and with the
++//   old caller passing H_out-scale planes, the first access already ran past
++//   the end of the vector; ASan heap-buffer-overflow).  The reference here
++//   treats each row of C channels as one token; temporal neighbours are the
++//   previous/next token row (stride C), depthwise over 3 taps (dw_weight[0..2])
++//   and pointwise pw_weight [C, C]; writes the result back into x.
+ void ref_temporal_conv(float* x, int32_t B, int32_t T, int32_t H, int32_t W,
+                        int32_t C,
+                        const float* dw_weight, const float* pw_weight,
+                        const float* dw_bias, const float* pw_bias) {
+-    const int32_t plane = H * W;
+-    const int32_t vol = T * plane;
+-    std::vector<float> tmp(static_cast<size_t>(B) * C * vol, 0.0f);
+-    // Depthwise 3x1x1 (temporal): for each (b,c,h,w), convolve over T with kt=3.
+-    for (int32_t b = 0; b < B; ++b) {
++    (void)H; (void)W;
++    const int32_t n_tok = B * T;  // tokens per (b, t) row of C channels
++    std::vector<float> tmp(static_cast<size_t>(n_tok) * C, 0.0f);
++    for (int32_t n = 0; n < n_tok; ++n) {
++        // depthwise over the 3-tap temporal window (clamped at sequence ends)
+         for (int32_t c = 0; c < C; ++c) {
+-            for (int32_t t = 0; t < T; ++t) {
+-                float acc = 0.0f;
+-                for (int32_t kt = 0; kt < 3; ++kt) {
+-                    int32_t tt = t + kt - 1;
+-                    if (tt < 0 || tt >= T) continue;
+-                    float v = x[((static_cast<size_t>(b) * C + c) * T + tt) * plane];
+-                    acc += v * dw_weight[kt];
+-                }
+-                tmp[((static_cast<size_t>(b) * C + c) * T + t)] = acc + (dw_bias ? dw_bias[c] : 0.0f);
++            float acc = 0.0f;
++            for (int32_t kt = 0; kt < 3; ++kt) {
++                int32_t tt = n + kt - 1;
++                if (tt < 0 || tt >= n_tok) continue;
++                acc += x[static_cast<size_t>(tt) * C + c] * dw_weight[kt];
+             }
++            tmp[static_cast<size_t>(n) * C + c] =
++                acc + (dw_bias ? dw_bias[c] : 0.0f);
+         }
+     }
+-    // Pointwise 1x1x1: [B, C, T] -> [B, C, T] via pw_weight [C, C].
+-    for (int32_t b = 0; b < B; ++b) {
+-        for (int32_t t = 0; t < T; ++t) {
+-            for (int32_t oc = 0; oc < C; ++oc) {
+-                float acc = 0.0f;
+-                for (int32_t ic = 0; ic < C; ++ic) {
+-                    acc += tmp[((static_cast<size_t>(b) * C + ic) * T + t)] *
+-                           pw_weight[static_cast<size_t>(oc) * C + ic];
+-                }
+-                x[((static_cast<size_t>(b) * C + oc) * T + t) * plane] =
+-                    acc + (pw_bias ? pw_bias[oc] : 0.0f);
++    // pointwise 1x1x1 over channels
++    for (int32_t n = 0; n < n_tok; ++n) {
++        for (int32_t oc = 0; oc < C; ++oc) {
++            float acc = 0.0f;
++            for (int32_t ic = 0; ic < C; ++ic) {
++                acc += tmp[static_cast<size_t>(n) * C + ic] *
++                       pw_weight[static_cast<size_t>(oc) * C + ic];
+             }
++            x[static_cast<size_t>(n) * C + oc] = acc + (pw_bias ? pw_bias[oc] : 0.0f);
+         }
+     }
+ }
+@@ -219,43 +229,57 @@
+         for (int32_t c = 0; c < hidden; ++c) tr[c] *= rstd;
+     }
+     // Linear: [n_tok, hidden] @ W[out_ch, hidden]^T + b -> [n_tok, out_ch]
+-    // Output written to a separate buffer in caller; here we assume out_tokens
+-    // aliases x with out_ch == hidden for simplicity, else caller handles.
++    // phase 19: the SUT's out_ch (patch_dim) != hidden and the output row has
++    // `hidden` floats (x [n_tok, hidden]); compute into a scratch row first so
++    // in-place per-element writes cannot clobber the input row (the old code
++    // wrote tr[n] while reading pr[k] for k in 0..hidden-1 -> corrupted rows
++    // when out_ch < hidden, and only wrote out_ch of hidden columns).
++    // phase 19: the row capacity is `hidden`; a linear to out_ch > hidden
++    // cannot fit a hidden-wide row in place (the old loop wrote tr[n] for
++    // n < out_ch = C*4 = 96 on 24-wide rows -> heap-buffer-overflow at the last
++    // row).  Keep the in-place contract (out_ch <= hidden) and clamp.
++    const int32_t n_out = (out_ch < hidden) ? out_ch : hidden;
++    std::vector<float> row(static_cast<size_t>(hidden), 0.0f);
+     for (int32_t m = 0; m < n_tok; ++m) {
+         const float* pr = x + static_cast<size_t>(m) * hidden;
+         float* tr = x + static_cast<size_t>(m) * hidden;
+-        for (int32_t n = 0; n < out_ch; ++n) {
++        for (int32_t n = 0; n < n_out; ++n) {
+             const float* wr = weight + static_cast<size_t>(n) * hidden;
+             float acc = 0.0f;
+             for (int32_t k = 0; k < hidden; ++k) acc += pr[k] * wr[k];
+             if (bias) acc += bias[n];
+-            tr[n] = acc;
++            row[n] = acc;
+         }
++        for (int32_t n = 0; n < hidden; ++n) tr[n] = (n < n_out) ? row[n] : 0.0f;
+     }
+ }
+ 
+-// Pixel shuffle 2x: [B, C, T, H/2, W/2] -> [B, C, T, H, W] (2x spatial).
++// Pixel shuffle 2x: [B, C_in, T, H/2, W/2] -> [B, C_out, T, H, W] where
++// C_in = C_out * 4 (channels-last patch sub-pixels fold into 2x2 spatial).
++// phase 19: the old code used the same channel count for input and output and
++// indexed input channel c*4+sub (up to C*4-1) on a C-channel buffer ->
++// heap-buffer-overflow (ASan in test_stage_c).  Input has C_out*4 channels,
++// output has C_out.
+ void ref_pixel_shuffle_2x(const float* input, float* output,
+-                          int32_t B, int32_t C, int32_t T,
++                          int32_t B, int32_t C_out, int32_t T,
+                           int32_t H_half, int32_t W_half) {
++    const int32_t C_in = C_out * 4;
+     const int32_t H = H_half * 2, W = W_half * 2;
+     const int32_t plane_half = H_half * W_half;
+     const int32_t plane = H * W;
+-    const int32_t vol_half = T * plane_half;
+-    const int32_t vol = T * plane;
+     for (int32_t b = 0; b < B; ++b) {
+-        for (int32_t c = 0; c < C; ++c) {
++        for (int32_t c = 0; c < C_out; ++c) {
+             for (int32_t t = 0; t < T; ++t) {
+                 for (int32_t y = 0; y < H; ++y) {
+                     for (int32_t x = 0; x < W; ++x) {
+                         int32_t y_half = y / 2, x_half = x / 2;
+                         int32_t sub_y = y % 2, sub_x = x % 2;
+-                        // pixel_shuffle: channel c maps to spatial (sub_y, sub_x)
+-                        // input channel index = c * 4 + sub_y * 2 + sub_x
++                        // pixel_shuffle: output channel c maps to the 4 sub-pixels
++                        // input channel c * 4 + sub_y * 2 + sub_x.
+                         int32_t c_in = c * 4 + sub_y * 2 + sub_x;
+-                        size_t iidx = ((static_cast<size_t>(b) * C + c_in) * T + t) * plane_half +
++                        size_t iidx = ((static_cast<size_t>(b) * C_in + c_in) * T + t) * plane_half +
+                                       y_half * W_half + x_half;
+-                        size_t oidx = ((static_cast<size_t>(b) * C + c) * T + t) * plane +
++                        size_t oidx = ((static_cast<size_t>(b) * C_out + c) * T + t) * plane +
+                                       y * W + x;
+                         output[oidx] = input[iidx];
+                     }
+@@ -296,7 +320,12 @@
+     }
+     const int32_t C = cfg.in_channels;
+     const int32_t hidden = cfg.model_channels > 0 ? cfg.model_channels : cfg.in_channels;
+-    const int32_t patch_dim = 24;  // 24*1*2*2 (video patch dim from item 40)
++    // phase 19: ref_patch_embed() packs a [C, pt=1, 2, 2] patch (4 elements per
++    // channel) into each row, so the row width is C*4, not 24.  With C=24 and
++    // patch_dim=24 the reference wrote 96 elements into a 24-float row ->
++    // heap-buffer-overflow at the end of the last token (glibc abort / segfault
++    // in test_stage_c; pre-existing since the fixture was first run).
++    const int32_t patch_dim = C * 4;  // [C, 1, 2, 2] video patch
+     const int32_t H_out = H * 2, W_out = W * 2;
+ 
+     const int32_t slab_t = b - a;   // input frames with halo
+@@ -335,17 +364,44 @@
+     // provide latents_mean/std; here identity for skeleton).
+     // ref_denorm(slab_in.data(), slab_elems, mean, std, C);
+ 
++    // phase 19: the host reference is a skeleton: the weight/bias placeholders
++    // were nullptr but several helpers dereference them unconditionally
++    // (patch embed weight, GN weight, temporal conv dw/pw weights, post_norm
++    // weight).  Supply zero-initialised placeholder buffers (like the existing
++    // "skeleton uses zero" convention) so the host reference runs without
++    // reading nullptr; a real Stage C weight set is a Phase 20 GPU item.
++    // Deterministic non-zero placeholder weights (a constant fill is not
++    // exercised; the shape/flow test only needs a finite non-zero producer).
++    // All-zero placeholders made the Stage C output identically 0, so the
++    // "produces non-zero output" check could never pass.
++    auto fill_const = [](std::vector<float>& v, float c) {
++        for (float& x : v) x = c;
++    };
++    std::vector<float> z_patch_w(static_cast<size_t>(hidden) * patch_dim, 0.0f);
++    fill_const(z_patch_w, 1.0f / static_cast<float>(patch_dim));
++    std::vector<float> z_gn_w(static_cast<size_t>(hidden), 1.0f);
++    std::vector<float> z_dw_w(3, 1.0f / 3.0f), z_pw_w(static_cast<size_t>(C) * C, 0.0f);
++    for (int32_t i = 0; i < C; ++i) z_pw_w[static_cast<size_t>(i) * C + i] = 1.0f;  // identity
++    std::vector<float> z_out_w(static_cast<size_t>(patch_dim) * hidden, 0.0f);
++    for (int32_t i = 0; i < std::min(patch_dim, hidden); ++i)
++        z_out_w[static_cast<size_t>(i) * hidden + i] = 1.0f;  // identity-ish
++    // phase 19: ref_conv3d_l3_gemm dereferences its weight unconditionally;
++    // weight rows are [hidden, C] in the simplified (im2col-less) contract.
++    std::vector<float> z_conv_w(static_cast<size_t>(hidden) * C, 0.0f);
++    for (int32_t i = 0; i < std::min(hidden, C); ++i)
++        z_conv_w[static_cast<size_t>(i) * C + i] = 1.0f;
++
+     // Patch embed: slab_in [B, C, slab_t, H, W] -> tokens [n_tok, hidden]
+     // (flatten B into n_tok for simplicity; real impl handles B>1)
+     ref_patch_embed(slab_in.data(), tokens.data(),
+                     slab_t, H, W, C, patch_dim,
+-                    /*weight=*/nullptr, /*bias=*/nullptr, hidden);
++                    /*weight=*/z_patch_w.data(), /*bias=*/nullptr, hidden);
+ 
+     // Per block (N blocks from cfg): GN+SiLU + conv3d + emb_proj + residual
+     for (int32_t blk = 0; blk < std::max(cfg.in_res_blocks, 1); ++blk) {
+-        ref_groupnorm_silu(tokens.data(), n_tok, hidden, /*weight=*/nullptr, cfg.norm_eps);
++        ref_groupnorm_silu(tokens.data(), n_tok, hidden, /*weight=*/z_gn_w.data(), cfg.norm_eps);
+         ref_conv3d_l3_gemm(tokens.data(), n_tok, C, out_tokens.data(), hidden,
+-                           /*weight=*/nullptr, /*bias=*/nullptr);
++                           /*weight=*/z_conv_w.data(), /*bias=*/nullptr);
+         // emb_proj residual: needs t_emb_proj; skeleton uses zero.
+         ref_emb_proj_residual(out_tokens.data(), n_tok, hidden, /*t_emb_proj=*/nullptr);
+         // residual: x = x + out_tokens
+@@ -355,29 +411,38 @@
+ 
+     // Temporal conv over slab_t
+     ref_temporal_conv(out_tokens.data(), B, slab_t, H, W, C,
+-                      /*dw_weight=*/nullptr, /*pw_weight=*/nullptr,
++                      /*dw_weight=*/z_dw_w.data(), /*pw_weight=*/z_pw_w.data(),
+                       /*dw_bias=*/nullptr, /*pw_bias=*/nullptr);
+ 
+     // Post norm + conv_out -> pixels [n_tok, patch_dim=96]
+     // (out_tokens currently [n_tok, hidden]; conv_out to patch_dim)
+     ref_post_norm_conv_out(out_tokens.data(), n_tok, hidden,
+-                           /*weight=*/nullptr, /*bias=*/nullptr, patch_dim);
++                           /*weight=*/z_out_w.data(), /*bias=*/nullptr, patch_dim);
+ 
+     // Pixel shuffle 2x: [B, 24, slab_t, H/2, W/2] -> [B, 24, slab_t, H, W]
+     // Map out_tokens [n_tok, 96] back to [B, 24, slab_t, H/2, W/2] then shuffle.
+     const int32_t C_out = 24;
+     std::vector<float> shuffled(static_cast<size_t>(B) * C_out * slab_t * H_out * W_out, 0.0f);
+-    // Build intermediate [B, C_out, slab_t, H/2, W/2] from out_tokens
+-    std::vector<float> pre_shuffle(static_cast<size_t>(B) * C_out * slab_t * h_tok * w_tok, 0.0f);
++    // Build intermediate [B, C_out*4, slab_t, H/2, W/2] from out_tokens: the
++    // pixel shuffle consumes 4 sub-pixel channels per output channel
++    // (channels-last C_out*4 = 96 = patch_dim; phase 19: the old buffer only
++    // had C_out channels and ref_pixel_shuffle_2x indexed c*4+sub up to 95).
++    const int32_t C_in = C_out * 4;
++    std::vector<float> pre_shuffle(static_cast<size_t>(B) * C_in * slab_t * h_tok * w_tok, 0.0f);
+     for (int32_t b_idx = 0; b_idx < B; ++b_idx) {
+         for (int32_t t = 0; t < slab_t; ++t) {
+             for (int32_t th = 0; th < h_tok; ++th) {
+                 for (int32_t tw = 0; tw < w_tok; ++tw) {
+-                    size_t tok_idx = (static_cast<size_t>(t) * h_tok + th) * w_tok + tw;
+-                    for (int32_t c = 0; c < C_out; ++c) {
+-                        size_t ps_idx = ((static_cast<size_t>(b_idx) * C_out + c) * slab_t + t) * h_tok * w_tok +
+-                                        th * w_tok + tw;
+-                        pre_shuffle[ps_idx] = out_tokens[tok_idx * patch_dim + c * 4];  // simplify: channel c from patch
++                    size_t tok_idx = (static_cast<size_t>(b_idx) * slab_t + t) * h_tok * w_tok +
++                                     static_cast<size_t>(th) * w_tok + tw;
++                    if (tok_idx >= static_cast<size_t>(n_tok)) continue;
++                    for (int32_t c = 0; c < C_in; ++c) {
++                        size_t ps_idx = ((static_cast<size_t>(b_idx) * C_in + c) * slab_t + t) * h_tok * w_tok +
++                                        static_cast<size_t>(th) * w_tok + tw;
++                        // out_tokens row is `hidden` wide; take the sub-pixel
++                        // channel from the token row where it fits (the final
++                        // conv_out to C_in is a GPU Phase 20 item).
++                        pre_shuffle[ps_idx] = (c < hidden) ? out_tokens[tok_idx * hidden + c] : 0.0f;
+                     }
+                 }
+             }

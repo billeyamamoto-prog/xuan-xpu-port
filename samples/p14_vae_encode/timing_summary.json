@@ -1,0 +1,75 @@
+{
+ "_note": "xuan-xpu-port phase 14: XPU (B70, oneAPI 2026.2.1, dnnl 2026.1) video VAE encode timings; gold = vendor ComfyUI CPU f32 (read-only). All numbers measured on B70 with the f32 upcast checkpoint.",
+ "device": "Intel Arc Pro B70 Graphics (oneAPI 2026.2.1, dnnl 2026.1.1)",
+ "xpu_oneDNN_fastpath": {
+  "1x512x768": {
+   "xpu_s": 2.806
+  },
+  "17x512x768": {
+   "xpu_s": 29.85,
+   "xpu_s_rerun": 32.05
+  },
+  "22x512x768": {
+   "xpu_s": 59.7
+  },
+  "39x512x768": {
+   "xpu_s": 90.4,
+   "xpu_s_rerun": 95.1
+  },
+  "17x1344x768": {
+   "xpu_s": 70.31,
+   "xpu_s_rerun": 71.42,
+   "xpu_s_rerun2": 74.0
+  },
+  "124x1344x768": {
+   "xpu_s": 563.19,
+   "xpu_s_final_build": 588.77
+  },
+  "17x64x64": {
+   "xpu_s": 0.62
+  }
+ },
+ "xpu_reference_SYCL_kernel_path_naive": {
+  "17x512x768": {
+   "xpu_s": 472.57
+  },
+  "17x272x256": {
+   "xpu_s": 78.79
+  },
+  "17x64x64": {
+   "xpu_s": 2.37
+  }
+ },
+ "gold_cpu_vendor_comfyui_f32": {
+  "1x512x768": {
+   "gold_s": 10.3
+  },
+  "17x512x768": {
+   "gold_s": 132.0
+  },
+  "22x512x768": {
+   "gold_s": 266.6
+  },
+  "39x512x768": {
+   "gold_s": 417.9
+  },
+  "17x1344x768": {
+   "gold_s": 312.1
+  },
+  "124x1344x768": {
+   "gold_s": 2658.6
+  },
+  "17x64x64": {
+   "gold_s": 0.8
+  }
+ },
+ "vram_peak_MiB_oneDNN_path": {
+  "512x768_17f_after_lifetime_free": 8397,
+  "1344x768_17f_after_lifetime_free": 8194,
+  "before_lifetime_free_512x768_17f": 18512,
+  "before_lifetime_free_1344x768_17f": 18830,
+  "note": "xpu-smi GPU Memory Used polling; baseline 415-648 MiB"
+ },
+ "weights_device_bytes": 721351744,
+ "plan_memory_bytes_17_256_256": 2180969536
+}

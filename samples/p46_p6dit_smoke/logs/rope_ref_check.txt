@@ -1,0 +1,10 @@
+# phase 46 RoPE table reference check (host C++20, no GPU):
+# reference = validated xpu/phase6/p6_layout.py (rope_cos_sin / rope_cos_sin_text)
+# with the same inv_freq, run with the owner venv torch 2.15.0+xpu (read-only).
+#   g++ -std=c++20 -O1 -I snap/xpu-pipeline/include p46_rope_host_test.cpp snap/xpu-pipeline/src/dit_adapter.cpp
+#   ./p46_rope_host_test
+cos maxabs=5.960e-08 sin=5.960e-08 tcos=5.960e-08 tsin=7.451e-09
+PASS: p6_rope_positions/p6_rope_cos_sin vs p6_layout.py reference
+# second reference set (rope_check2): text=5 T=2 h=8 w=8 at=4 (rows 45) and
+# text=7 T=3 h=6 w=10 at=5 (rows 62): worst abs 6.258e-07 (float32 precision).
+PASS worst=6.258e-07

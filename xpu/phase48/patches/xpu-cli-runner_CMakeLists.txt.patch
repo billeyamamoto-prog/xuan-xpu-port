@@ -1,0 +1,51 @@
+--- a/xpu-cli-runner/CMakeLists.txt	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-cli-runner/CMakeLists.txt	2026-12-24 17:56:40.167068602 +0800
+@@ -39,9 +39,10 @@
+         "${XPU_MODULE_ROOT}/xpu-qwen3vl-encoder/include"   # item 23: Qwen3VL TE
+         "${XPU_MODULE_ROOT}/xpu-video-vae-encode/include"  # item 17: video VAE enc
+         "${XPU_MODULE_ROOT}/xpu-av-vd/include"             # item 27: audio VAE
++        "${XPU_MODULE_ROOT}/xpu-vmm-staging-allocator/include"
++        "${XPU_MODULE_ROOT}/xpu-superbuild/common"         # shared host SYCL stub
+     )
+     include_directories(${MODULE_INCLUDE_DIRS})
+-    target_compile_definitions(xpu_cli_runner PRIVATE XPU_CLI_USE_REAL_MODULES)
+     message(STATUS "xpu_cli_runner: P3 real-module adapters enabled (XPU_CLI_USE_REAL_MODULES=ON)")
+ endif()
+ 
+@@ -55,12 +56,36 @@
+     src/cli_runner.cpp
+ )
+ target_compile_options(xpu_cli_runner_host PRIVATE -Wall -Wextra -O2)
++# phase 48: real-module path definition (must be set on the target AFTER it
++# exists — the phase-47 block above called target_compile_definitions on
++# xpu_cli_runner before add_executable, which only worked with the option OFF).
++if(XPU_CLI_USE_REAL_MODULES)
++    target_compile_definitions(xpu_cli_runner_host PUBLIC XPU_CLI_USE_REAL_MODULES)
++endif()
++# phase 48: SYCL path (icpx -fsycl) — the real-module CLI must bind a real
++# sycl::queue; under a DPC++ compiler the CLI libs compile with -fsycl.
++target_compile_options(xpu_cli_runner_host PRIVATE
++    $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++target_link_options(xpu_cli_runner_host PUBLIC
++    $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
+ 
+ add_executable(xpu_cli_runner
+     src/main.cpp
+ )
+ target_compile_options(xpu_cli_runner PRIVATE -Wall -Wextra -O2)
+ target_link_libraries(xpu_cli_runner PRIVATE xpu_cli_runner_host)
++# phase 48: B70 real path — link the p6/p13b SYCL runtime TU + the prebuilt
++# libp13bdit.so (the weak p6dit_runtime() the P6DiTBackend resolves) + oneDNN
++# when the superbuild built them (targets exist under XPU_BUILD_SYCL).
++if(TARGET xpu_dit_p6_sycl_runtime)
++    target_link_libraries(xpu_cli_runner PRIVATE xpu_dit_p6_sycl_runtime)
++    if(XPU_P13BDIT_LIB)
++        target_link_libraries(xpu_cli_runner PRIVATE ${XPU_P13BDIT_LIB})
++        get_filename_component(_p13b_dir "${XPU_P13BDIT_LIB}" DIRECTORY)
++        set_target_properties(xpu_cli_runner PROPERTIES
++            BUILD_RPATH "${_p13b_dir}" INSTALL_RPATH "${_p13b_dir}")
++    endif()
++endif()
+ 
+ # ---------------------------------------------------------------------------
+ # Host unit test driver

@@ -1,0 +1,10 @@
+{
+ "note": "Phase 50 (item 143) gated CLI T2VA seed42 run with the F1 (p49a) adapter fix applied: /tmp/xuan-xpu-p50_out/cli_t2va (md5 video_pixels 81c83b4d69a938739028b1e49eaac11a == /tmp/xuan-xpu-p49_out/cli_t2va_s42_abi 21:08 run). Compared against owner gold /tmp/xuan-xpu-p49_out/gold_t2va.",
+ "video_pixels": {"relL2": 0.0387, "cos": 0.9994, "rms_ours": 0.25817, "rms_gold": 0.26229, "finite": true},
+ "audio_pcm": {"relL2": 0.6688, "cos": 0.8683, "rms_ours": 0.01620, "rms_gold": 0.03861, "finite": true},
+ "final_latent_video": {"relL2": 0.0351, "cos": 0.9994, "maxabs": 0.20915, "rms_ours": 1.30616, "rms_gold": 1.30234},
+ "final_latent_audio": {"relL2": 0.543, "cos": 0.8699, "maxabs": 1.7987, "rms_ours": 0.18075, "rms_gold": 0.16475},
+ "velocity_video": {"relL2": 0.0347, "cos": 0.9994, "rms_ours": 1.32279, "rms_gold": 1.31917},
+ "velocity_audio": {"relL2": 0.7648, "cos": 0.8049, "rms_ours": 0.15057, "rms_gold": 0.11697},
+ "gate": "resets 1->1, Oops 0->0, zombies 0->0, healthy 3, rc=0; run=126941 ms mux=67128 ms; stage_ms=[38923,6350]"
+}

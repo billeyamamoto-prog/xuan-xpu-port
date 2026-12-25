@@ -1,0 +1,64 @@
+diff -ruN xpu/phase29/work/xpu-av-vd/src/av_vd_xpu.cpp xpu/phase37/work/xpu-av-vd/src/av_vd_xpu.cpp
+--- xpu/phase29/work/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 17:23:33.570943349 +0000
++++ xpu/phase37/work/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-24 00:22:30.993213276 +0000
+@@ -706,8 +706,9 @@
+         const size_t ws = align_up(vpo::VaePerfOptXpu::conv1d_workspace_bytes(N, C, L, Cout, Kw), 256);
+         return a + w + b + o + ws + 512;
+     }
+-    static size_t convT1d_plan(int32_t N, int32_t C, int32_t L, int32_t Cout, int32_t Kw) {
+-        const size_t oL = static_cast<size_t>(2) * (L - 1) + Kw;
++    static size_t convT1d_plan(int32_t N, int32_t C, int32_t L, int32_t Cout, int32_t Kw,
++                               int32_t stride = 2) {
++        const size_t oL = static_cast<size_t>(stride) * (L - 1) + Kw;
+         const size_t a = align_up(static_cast<size_t>(N) * C * L * 2, 256);
+         const size_t w = align_up(static_cast<size_t>(C) * Cout * Kw * 2, 256);
+         const size_t b = align_up(static_cast<size_t>(Cout) * 2, 256);
+@@ -774,23 +775,24 @@
+     return true;
+ }
+ 
+-// f32 conv_transpose1d [N,C,L] -> [N,Cout,oL] (stride 2 only; oL = 2(L-1)+Kw-2*pad).
+-// The perf-opt primitive is stride 2 / pad 0 (output length 2(L-1)+Kw); for a
++// f32 conv_transpose1d [N,C,L] -> [N,Cout,oL] (stride S; oL = S(L-1)+Kw-2*pad).
++// The perf-opt primitive is stride S / pad 0 (output length S(L-1)+Kw); for a
+ // padded ConvTranspose1d (BigVGAN upsample: pad = (k - stride)/2) the primitive
+ // runs into a temp bf16 buffer and only the valid slice [pad, oL+pad) is
+ // converted to f32 and stored per channel (output rows are [Cout, oL_full]).
++// Phase 37: stride-general (BigVGAN's first two stages are stride 5).
+ inline bool convt1d_bf16_bridge(vpo::VaePerfOptXpu& mgr, queue& q,
+                                 const float* in, const float* w, const float* b,
+                                 float* out, int32_t N, int32_t C, int32_t Cout,
+                                 int32_t L, int32_t kw, int32_t stride, int32_t pad,
+                                 void* scratch, size_t scratch_bytes, std::string* err) {
+     if (!mgr.fast_path_enabled() || !mgr.config().use_xmx_conv1d) return false;
+-    if (stride != 2) return false;
+-    const int32_t oFull = 2 * (L - 1) + kw;
++    if (stride != 2 && stride != 5) return false;
++    const int32_t oFull = stride * (L - 1) + kw;
+     const int32_t oL = oFull - 2 * pad;
+     if (oL <= 0) return false;
+-    const size_t need = Bf16AudioScratch::convT1d_plan(N, C, L, Cout, kw) +
+-                        static_cast<size_t>(N) * Cout * oFull * sizeof(float) + 1024;
++    const size_t need = Bf16AudioScratch::convT1d_plan(N, C, L, Cout, kw, stride) +
++                        static_cast<size_t>(N) * Cout * oFull * sizeof(float) + 2048;
+     if (scratch_bytes < need) return false;
+     uint8_t* base = static_cast<uint8_t*>(scratch);
+     size_t off = 0;
+@@ -814,7 +816,7 @@
+     // and add the f32 bias ourselves on the converted output.
+     int32_t oL2 = 0;
+     if (!mgr.conv_transpose1d_bf16(q, a, N, C, L, wb, Cout, kw, nullptr, o, oL2, err,
+-                                   ws, ws_bytes))
++                                   ws, ws_bytes, stride))
+         return false;
+     if (oL2 != oFull) return false;
+     if (pad == 0) {
+@@ -1210,7 +1212,7 @@
+     xpu_vae_perf_opt::VaePerfOptXpu vpo;
+     void* fp_scratch = nullptr;
+     size_t fp_scratch_bytes = 0;
+-    static constexpr size_t kAudioFpScratch = 16ull * 1024 * 1024;  // >> any audio op at T<=256
++    static constexpr size_t kAudioFpScratch = 64ull * 1024 * 1024;  // phase 37: stride-5 convT1d stage-0 at T=124 needs ~17.2 MiB (was 16 MiB -> fallback)
+     bool fastpath_prepare(queue& q, const AudioVaeConfig& cfg, std::string* err);
+ #endif
+ };

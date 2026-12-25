@@ -1,0 +1,35 @@
+=== omni cell env snapshot 2026-12-25T02:24:00+08:00 ===
+image: llm-scaler-omni:0.2.0-b3-comfyui-bmg
+image-id: sha256:cc86b0573ecd4deff84fddbed93afdb43f8ebd61ce79e4d70f1f8ef1393ed5b1  created: 2026-11-16T15:06:18.47304501Z
+container: 262b93dc98ae0b120b02b8421d1ca2b69aeeec2ff726bac56877db8f0a046725 /omni-bench image=llm-scaler-omni:0.2.0-b3-comfyui-bmg
+--- docker ps ---
+262b93dc98ae llm-scaler-omni:0.2.0-b3-comfyui-bmg omni-bench Up 15 seconds
+970fe1dde14a ghcr.io/open-webui/open-webui:main open-webui Up 2 days (healthy)
+0403e790bb17 ruoji6/artex-gateway:latest artex-artex-gateway-1 Up 2 days
+76cc33f41da2 ruoji6/artex:latest artex-artex-1 Up 2 days
+f8f7a5a4d030 postgres:16-alpine artex-postgres-1 Up 2 days (healthy)
+ac752c8a638a ruoji6/artex:latest artex-docker-socket-proxy-1 Up 2 days (healthy)
+4ec0e776c6eb bkimminich/juice-shop:latest juice-shop Up 2 days
+--- torch/xpu in container ---
+2.14.0+xpu True Intel(R) Arc(TM) Pro B70 Graphics
+--- env OMNIXPU_H3_TE_INT8_CR ---
+1
+--- xpu-smi discovery ---
+                                                                  
+  Device ID     Device Information                                
+  0             Device Name: Intel(R) Arc(TM) Pro B70 Graphics    
+                Device State: normal                              
+                Vendor Name: Intel(R) Corporation                 
+                SOC UUID: 00000000-0000-0003-0000-0000e2238086    
+                PCI BDF Address: 0000:03:00.0                     
+                DRM Device: /dev/dri/card1                        
+                Function Type: physical                           
+                                                                  
+  1             Device Name: Intel(R) UHD Graphics 770            
+                Device State: normal                              
+                Vendor Name: Intel(R) Corporation                 
+                SOC UUID: 00000000-0000-0200-0000-0004a7808086    
+                PCI BDF Address: 0000:00:02.0                     
+                DRM Device: /dev/dri/card0                        
+                Function Type: physical                           
+                                                                  

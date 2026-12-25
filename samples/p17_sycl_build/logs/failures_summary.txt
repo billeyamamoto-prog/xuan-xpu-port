@@ -1,0 +1,52 @@
+### xpu_av_vd
+xpu-av-vd/src/av_vd_xpu.cpp:1121:41: error: cannot initialize a parameter of type 'const __hip_bfloat16 *' with an lvalue of type 'const float *const'
+
+### xpu_bf16_attn_host
+xpu-bf16-attn/src/xpu_bf16_attn.cpp:274:36: error: static_cast from 'float *' to '__hip_bfloat16 *' is not allowed
+
+### xpu_bf16_attn_sycl
+xpu-bf16-attn/src/xpu_bf16_attn.cpp:274:36: error: static_cast from 'float *' to '__hip_bfloat16 *' is not allowed
+xpu-bf16-attn/src/xpu_bf16_attn.cpp:333:18: error: 'handler &' cannot be used as the type of a kernel parameter
+
+### xpu_conditioning_elementwise_sycl_kernels_test
+xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp:183:20: error: no viable overloaded '='
+xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp:190:17: error: no matching function for call to 'rel_l2'
+xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp:212:20: error: no viable overloaded '='
+xpu-conditioning-elementwise-sycl-kernels/tests/test_conditioning_elementwise_kernels.cpp:218:16: error: no matching function for call to 'max_abs_diff'
+
+### xpu_longctx
+xpu-longctx/src/sycl_kernels.cpp:322:32: error: use of undeclared identifier 'kMaxWorkgroups'
+xpu-longctx/src/sycl_kernels.cpp:323:48: error: use of undeclared identifier 'kThreadsPerWG'
+xpu-longctx/src/sycl_kernels.cpp:324:18: error: unknown type name 'kThreadsPerWG'
+xpu-longctx/src/xpu_longctx_xpu.cpp:77:20: error: no viable conversion from returned value of type 'bool' to function return type 'sycl::event'
+
+### xpu_qwen3vl_encoder_host
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:483:46: error: cannot initialize a parameter of type 'float *' with an lvalue of type '__hip_bfloat16 *'
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:495:16: error: cannot initialize a parameter of type 'const float *' with an lvalue of type '__hip_bfloat16 *'
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:569:49: error: cannot initialize a parameter of type 'const int8_t *' (aka 'const signed char *') with an lvalue of type '__hip_bfloat16 *'
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:574:53: error: cannot initialize a parameter of type 'float *' with an lvalue of type '__hip_bfloat16 *'
+
+### xpu_qwen3vl_encoder_sycl
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:483:46: error: cannot initialize a parameter of type 'float *' with an lvalue of type '__hip_bfloat16 *'
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:495:16: error: cannot initialize a parameter of type 'const float *' with an lvalue of type '__hip_bfloat16 *'
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:569:49: error: cannot initialize a parameter of type 'const int8_t *' (aka 'const signed char *') with an lvalue of type '__hip_bfloat16 *'
+xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:574:53: error: cannot initialize a parameter of type 'float *' with an lvalue of type '__hip_bfloat16 *'
+
+### xpu_sparse_attn_host
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:309:42: error: no matching function for call to 'bit_cast'
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:340:31: error: use of undeclared identifier 'v_scale'; did you mean '__scalb'?
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:340:39: error: arithmetic on a pointer to the function type 'double (double, double) noexcept(true)'
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:392:7: error: no matching member function for call to 'fill'
+
+### xpu_sparse_attn_sycl
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:309:42: error: no matching function for call to 'bit_cast'
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:340:31: error: use of undeclared identifier 'v_scale'; did you mean '__scalb'?
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:340:39: error: arithmetic on a pointer to the function type 'double (double, double) noexcept(true)'
+xpu-sparse-attn/src/attn_sparse_xpu.cpp:438:18: error: 'handler &' cannot be used as the type of a kernel parameter
+
+### xpu_video_vae_encode
+xpu-video-vae-encode/src/video_vae_encode_xpu.cpp:296:25: error: static_cast from 'const float *' to 'const char *' is not allowed
+xpu-video-vae-encode/src/video_vae_encode_xpu.cpp:300:17: error: value of type 'sycl::event' is not contextually convertible to 'bool'
+xpu-video-vae-encode/src/video_vae_encode_xpu.cpp:301:37: error: static_cast from 'float *' to 'char *' is not allowed
+xpu-video-vae-encode/src/video_vae_encode_xpu.cpp:307:9: error: value of type 'sycl::event' is not contextually convertible to 'bool'
+

@@ -1,0 +1,19 @@
+q_blk_mean[0..3] = -0.11582 -0.05728 -0.03269 0.06069
+k_blk_mean[0..3] = 0.02109 0.08289 0.00754 0.04152
+proxy[h0 qb0]: -0.0339 0.0153 
+proxy[h0 qb1]: 0.0265 0.0591 
+expected proxy[qb0,kb0]=-0.03394
+expected proxy[qb0,kb1]=0.01534
+expected proxy[qb1,kb0]=0.02649
+expected proxy[qb1,kb1]=0.05920
+got nonzero=0/16384 rms=0.0000e+00
+got[0]=0.000000
+got[1]=0.000000
+got[2]=0.000000
+got[3]=0.000000
+got[4]=0.000000
+got[5]=0.000000
+got[6]=0.000000
+got[7]=0.000000
+stats ok=1 magic=31534158 xmx=4 scalar=0 slots=2 tail=0 kv=1 prep=1
+exact_cnt: 0 0 

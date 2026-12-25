@@ -1,0 +1,58 @@
+diff --git a/xpu-vae-perf-opt/include/vae_perf_opt.hpp b/xpu-vae-perf-opt/include/vae_perf_opt.hpp
+index 3a990db..f620357 100644
+--- a/xpu-vae-perf-opt/include/vae_perf_opt.hpp
++++ b/xpu-vae-perf-opt/include/vae_perf_opt.hpp
+@@ -45,6 +45,7 @@
+ 
+ #include <cstdint>
+ #include <cstddef>
++#include <cstring>
+ #include <string>
+ #include <vector>
+ 
+@@ -52,8 +53,15 @@
+ // On B70 with DPC++, the SYCL/HIP interop headers provide the real type; this
+ // stub lets the prototype parse with plain C++20. Guarded to avoid redefinition
+ // when other xpu modules that define the same shim are included too.
+-#if !defined(__hip_bfloat16__) && !defined(__SYCL_DEVICE_ONLY__) && \
+-    !defined(XPU_BF16_HOST_SHIM)
++//
++// phase 22: the prototype also excluded the definition under
++// __SYCL_DEVICE_ONLY__ ("SYCL/HIP interop headers provide the real type"),
++// but oneAPI 2026.2's <sycl/sycl.hpp> has NO __hip_bfloat16 — so the device
++// pass failed with "unknown type name '__hip_bfloat16'" on every signature
++// and kernel parameter.  The guard now matches xpu-sparse-attn: the struct
++// is defined on device passes too (unless a real HIP/oneAPI bf16 type macro
++// says otherwise).
++#if !defined(__hip_bfloat16__) && !defined(XPU_BF16_HOST_SHIM)
+ #define XPU_BF16_HOST_SHIM
+ #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__)
+ struct __hip_bfloat16 {
+@@ -68,6 +76,27 @@ namespace xpu_vae_perf_opt {
+ 
+ using namespace sycl;
+ 
++// phase 22: portable f32 <-> bf16 helpers (round-to-nearest-even, matches
++// xuan bf16_round_f32).  The prototype defined them only inside the .cpp's
++// anonymous namespace, so the host test (which includes this header only)
++// could not see the names it calls (f32_to_bf16_rne / bf16_to_f32).  They are
++// now inline in the header (host+device callable, same bit behavior).
++inline uint16_t f32_to_bf16_rne(float v) noexcept {
++    uint32_t u = 0;
++    std::memcpy(&u, &v, sizeof(u));
++    if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++        return static_cast<uint16_t>((u >> 16) | 0x0040u);
++    }
++    u += 0x7fffu + ((u >> 16) & 1u);
++    return static_cast<uint16_t>(u >> 16);
++}
++inline float bf16_to_f32(uint16_t bits) noexcept {
++    uint32_t u = static_cast<uint32_t>(bits) << 16;
++    float out = 0.0f;
++    std::memcpy(&out, &u, sizeof(out));
++    return out;
++}
++
+ // ---------------------------------------------------------------------------
+ // Precision mode
+ // ---------------------------------------------------------------------------

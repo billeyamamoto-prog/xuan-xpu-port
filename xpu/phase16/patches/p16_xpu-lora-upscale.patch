@@ -1,0 +1,175 @@
+diff -ruN a/xpu-lora-upscale/CMakeLists.txt b/xpu-lora-upscale/CMakeLists.txt
+--- a/xpu-lora-upscale/CMakeLists.txt	2026-12-22 20:45:06.000000000 +0000
++++ b/xpu-lora-upscale/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
+@@ -17,7 +17,7 @@
+ 
+ # SYCL device kernels are built separately on B70 with icpx -fsycl and linked
+ # against this library when integrating into the xuan-XPU pipeline.
+-target_compile_options(xpu_lora_upscale PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_lora_upscale PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+ 
+ install(TARGETS xpu_lora_upscale ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_lora_upscale)
+diff -ruN a/xpu-lora-upscale/include/lora_fold_xpu.hpp b/xpu-lora-upscale/include/lora_fold_xpu.hpp
+--- a/xpu-lora-upscale/include/lora_fold_xpu.hpp	2026-12-22 20:42:20.000000000 +0000
++++ b/xpu-lora-upscale/include/lora_fold_xpu.hpp	2026-12-23 05:04:03.000000000 +0000
+@@ -86,7 +86,7 @@
+     bool fold_inplace(queue& q,
+                       const std::vector<LoRALinearTarget>& targets,
+                       float strength,
+-                      hipStream_t stream,
++                      queue& stream,
+                       std::string* err = nullptr);
+ 
+     // Convenience: fold a single block (4 projections), optional debug row-major
+@@ -94,7 +94,7 @@
+     bool fold_single_block(queue& q,
+                            const H3BlockFoldTargets& block,
+                            float strength,
+-                           hipStream_t stream,
++                           queue& stream,
+                            std::string* err = nullptr);
+ 
+     bool is_probed_and_ready() const noexcept { return probed_; }
+diff -ruN a/xpu-lora-upscale/include/upscaler_3d_xpu.hpp b/xpu-lora-upscale/include/upscaler_3d_xpu.hpp
+--- a/xpu-lora-upscale/include/upscaler_3d_xpu.hpp	2026-12-22 20:42:49.000000000 +0000
++++ b/xpu-lora-upscale/include/upscaler_3d_xpu.hpp	2026-12-23 05:04:03.000000000 +0000
+@@ -92,7 +92,7 @@
+     bool stage_to_vmm(void* pool, int32_t max_batch, int32_t max_t,
+                       int32_t max_in_h, int32_t max_in_w,
+                       int32_t max_out_h, int32_t max_out_w,
+-                      hipStream_t stream, std::string* err = nullptr);
++                      queue& stream, std::string* err = nullptr);
+ 
+     // Execute full 3D Latent Upscaler BF16 forward (slab loop, halo overlap):
+     //   d_in_ncthw  [B, 24, t, in_h,  in_w]  f32 device
+@@ -101,7 +101,7 @@
+                      int32_t batch, int32_t t,
+                      int32_t in_h, int32_t in_w,
+                      int32_t out_h, int32_t out_w,
+-                     hipStream_t stream, std::string* err = nullptr);
++                     queue& stream, std::string* err = nullptr);
+ 
+     bool is_staged() const noexcept { return staged_; }
+     void release();
+diff -ruN a/xpu-lora-upscale/src/lora_fold_xpu.cpp b/xpu-lora-upscale/src/lora_fold_xpu.cpp
+--- a/xpu-lora-upscale/src/lora_fold_xpu.cpp	2026-12-22 20:44:07.000000000 +0000
++++ b/xpu-lora-upscale/src/lora_fold_xpu.cpp	2026-12-23 05:05:41.000000000 +0000
+@@ -20,6 +20,7 @@
+ #include <algorithm>
+ #include <cctype>
+ #include <cstring>
++#include <unordered_map>
+ #include <fstream>
+ #include <memory>
+ #include <sstream>
+@@ -50,8 +51,12 @@
+     }
+ };
+ 
++int8_t dtype_code(const std::string& dt);
++size_t dtype_size(int8_t dt);
++
+ class SafetensorsView {
+ public:
++    SafetensorsView() = default;
+     ~SafetensorsView() { close(); }
+     SafetensorsView(const SafetensorsView&) = delete;
+     SafetensorsView& operator=(const SafetensorsView&) = delete;
+@@ -129,7 +134,8 @@
+                     if (!pstr(s, i, mk)) return false;
+                     i = json_ws(s, i + 1);
+                     if (i >= s.size() || s[i] != ':') return false;
+-                    if (!pstr(s, i + 1, mv)) return false;
++                    size_t i2 = i + 1;
++                    if (!pstr(s, i2, mv)) return false;
+                     metadata_.emplace_back(mk, mv);
+                     i = json_ws(s, i + 1);
+                     if (i < s.size() && s[i] == ',') ++i;
+@@ -194,7 +200,7 @@
+     const uint8_t* data_base_ = nullptr;
+     std::vector<std::string> order_;
+     std::vector<std::pair<std::string, std::string>> metadata_;
+-    std::vector<std::pair<std::string, STensor>> tensors_;
++    std::unordered_map<std::string, STensor> tensors_;  // phase 16: map (count/at/emplace used)
+ };
+ 
+ int8_t dtype_code(const std::string& dt) {
+@@ -280,7 +286,7 @@
+ bool LoRAFolderXpu::fold_inplace(queue& q,
+                                  const std::vector<LoRALinearTarget>& targets,
+                                  float strength,
+-                                 hipStream_t stream,
++                                 queue& stream,
+                                  std::string* err) {
+     if (!probed_) return fail(err, "not probed");
+     if (targets.empty() || strength == 0.0f) return true;  // short-circuit
+@@ -293,14 +299,13 @@
+ bool LoRAFolderXpu::fold_single_block(queue& q,
+                                       const H3BlockFoldTargets& block,
+                                       float strength,
+-                                      hipStream_t stream,
++                                      queue& stream,
+                                       std::string* err) {
+     if (!probed_) return fail(err, "not probed");
+     if (strength == 0.0f) return true;
+     return fail(err, "fold_single_block: device kernels not implemented on this host");
+ }
+ 
+-bool LoRAFolderXpu::is_probed_and_ready() const noexcept { return probed_; }
+ void LoRAFolderXpu::release() { probed_ = false; }
+ 
+ }  // namespace xpu_lora_upscale
+diff -ruN a/xpu-lora-upscale/src/upscaler_3d_xpu.cpp b/xpu-lora-upscale/src/upscaler_3d_xpu.cpp
+--- a/xpu-lora-upscale/src/upscaler_3d_xpu.cpp	2026-12-22 20:44:39.000000000 +0000
++++ b/xpu-lora-upscale/src/upscaler_3d_xpu.cpp	2026-12-23 05:05:41.000000000 +0000
+@@ -51,11 +51,6 @@
+     return slabs;
+ }
+ 
+-bool upscale_needed(bool two_pass, int32_t in_h, int32_t in_w,
+-                    int32_t out_h, int32_t out_w) {
+-    return two_pass && (in_h != out_h || in_w != out_w);
+-}
+-
+ // ===========================================================================
+ // LatentUpscaler3DXpu
+ // ===========================================================================
+@@ -70,10 +65,10 @@
+     return fail(err, "load_and_probe: device probe not implemented on this host");
+ }
+ 
+-size_t LatentUpscaler3DXpu::estimate_vram_budget(int32_t batch, int32_t latent_t,
++UpscalerVramBudget LatentUpscaler3DXpu::estimate_vram_budget(int32_t batch, int32_t latent_t,
+                                                  int32_t in_h, int32_t in_w,
+                                                  int32_t out_h, int32_t out_w) const {
+-    if (!loaded_) return 0;
++    if (!loaded_) return {};
+     UpscalerVramBudget b{};
+     // weights (estimate; refined at stage time): conv_in + conv_out + per-block
+     // convs + norms + embeds. Conservative: 2 * model_channels^2 * kernel + ...
+@@ -101,13 +96,13 @@
+                           b.slab_scratch_bytes + b.l3_im2col_col_bytes +
+                           b.l3_im2col_acc_bytes + b.blas_workspace_bytes;
+     b.vmm_aligned_bytes = (b.total_stage_bytes + 255) & ~255;
+-    return b.vmm_aligned_bytes;
++    return b;
+ }
+ 
+ bool LatentUpscaler3DXpu::stage_to_vmm(void* pool, int32_t max_batch, int32_t max_t,
+                                        int32_t max_in_h, int32_t max_in_w,
+                                        int32_t max_out_h, int32_t max_out_w,
+-                                       hipStream_t stream, std::string* err) {
++                                       queue& stream, std::string* err) {
+     if (!loaded_) return fail(err, "not probed");
+     // TODO(B70): allocate stage from pool, upload weights (bf16 conv weights,
+     // latents_mean/std), repack conv weights oikdhw->ok_ndhwc order. Skeleton.
+@@ -119,7 +114,7 @@
+                                       int32_t batch, int32_t t,
+                                       int32_t in_h, int32_t in_w,
+                                       int32_t out_h, int32_t out_w,
+-                                      hipStream_t stream, std::string* err) {
++                                      queue& stream, std::string* err) {
+     if (!staged_) return fail(err, "not staged");
+     // TODO(B70): slab loop over plan_temporal_slabs(t, halo); per slab:
+     //   denorm -> patch embed -> per-block (GN+SiLU+3D conv L3-tiled GEMM +

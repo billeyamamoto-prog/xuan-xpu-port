@@ -1,0 +1,2 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+RESULT op=conv3d_f16 relL2=2.5468e+03 maxabs=1.9712e+04 finite=NO FAIL 23.788 ms note=f16_mode

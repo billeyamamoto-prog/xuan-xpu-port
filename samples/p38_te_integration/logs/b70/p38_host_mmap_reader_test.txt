@@ -1,0 +1,52 @@
+== [1] real TE file (/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors)
+  probe ok=1 err=[<unset>] time=0.001 s mmap_used=1 (TE_NO_MMAP=<unset>)
+  PASS real TE probe succeeds
+  PASS mmap_used() matches backend
+  PASS probe time < 2.0 s (header only, no full-file read)
+  PASS host RSS after probe < 400 MB (no 27 GB copy)
+  cfg layers=50 hidden=5120 q=8192 kv=1024 inter=25600 heads=64 kvh=8 hd=128 vocab=151936 gs=256
+  PASS probed config fields match the real checkpoint
+  PASS read_tensor_bytes(q_proj.weight) 41,943,040 B
+  hash mmap/pread=7bcd595cc763e00d ref_pread=7bcd595cc763e00d MATCH time=0.013 s
+  PASS payload hash MATCH vs independent pread
+  PASS unknown key read_tensor_bytes -> false
+  rss after: 86060 kB (hwm 86060 kB) [start 3440 kB]
+  PASS host RSS after spot read < 1 GB (mmap page faults only)
+== [2] synthetic safetensors error paths (hosttests/work)
+  synthetic header 2019 B payload 952 B
+  [good] ok=1 mmap_used=1 err=[<unset>]
+  PASS good probe result
+  PASS good mmap_used
+  PASS synthetic payload read (mmap)
+  PASS TE_NO_MMAP=1 -> pread backend
+  PASS pread fallback payload byte-identical to mmap payload
+  [truncated payload] ok=0 mmap_used=0 err=[tensor range outside file (bad offsets)]
+  PASS truncated payload probe result
+  PASS truncated payload error message
+  [bad header length] ok=0 mmap_used=0 err=[bad safetensors header length]
+  PASS bad header length probe result
+  PASS bad header length error message
+  [nonexistent] ok=0 mmap_used=0 err=[open failed: hosttests/work/does_not_exist.safetensors]
+  PASS nonexistent probe result
+  PASS nonexistent error message
+  [directory] ok=0 mmap_used=0 err=[not a regular file: hosttests/work]
+  PASS directory probe result
+  PASS directory error message
+  [missing metadata] ok=0 mmap_used=0 err=[Missing __metadata__.minimax_h3_te]
+  PASS missing metadata probe result
+  PASS missing metadata error message
+  [forbidden quant key] ok=0 mmap_used=0 err=[forbidden quant key: model.layers.0.self_attn.q_proj.weight_int4]
+  PASS forbidden quant key probe result
+  PASS forbidden quant key error message
+  [inverted offsets] ok=0 mmap_used=0 err=[bad offsets]
+  PASS inverted offsets probe result
+  PASS inverted offsets error message
+  [size mismatch] ok=0 mmap_used=0 err=[bad offsets]
+  PASS size mismatch probe result
+  PASS size mismatch error message
+== [3] open/close loop: fd leak + re-open hosttests/work/synth_good.safetensors
+  fd count before=4 after=4 all_ok=1
+  PASS 200 open/read/close cycles all succeed
+  PASS no fd leak across 200 open/close cycles
+== [4] TE_NO_MMAP=1 on real file: fallback probe + hash handled by caller (TE_SPOT)
+RESULT ALL_OK fail=0

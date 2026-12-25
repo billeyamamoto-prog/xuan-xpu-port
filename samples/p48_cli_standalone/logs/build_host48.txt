@@ -1,0 +1,184 @@
+make: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[1]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[  4%] Built target xpu_qwen3vl_encoder_host_gemm_test
+[  4%] Built target xpu_vmm_staging_allocator_host
+[  5%] Built target test_kernels_oracle
+[  8%] Built target test_end_to_end
+[  9%] Built target test_xmx_tiling
+[ 10%] Built target test_xmx_p41_repro
+[ 17%] Built target xpu_fusion
+[ 14%] Built target xpu_addguide_multiref_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 22%] Built target xpu_qwen3vl_encoder_host_mmap_test
+[ 22%] Built target xpu_av_vd
+[ 25%] Built target xpu_video_vae_encode
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 28%] Built target xpu_missing_modules_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 31%] Built target test_xmx_emulation
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 35%] Built target xpu_bf16_attn_host
+[ 39%] Built target xpu_qwen3vl_encoder_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 44%] Built target xpu_longctx
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 45%] Built target xpu_elementwise_host
+[ 46%] Built target xpu_preprocess_host
+[ 50%] Built target xpu_xmx_kernels_host
+[ 51%] Built target xpu_conditioning_host
+[ 54%] Built target xpu_cross_attn_grounding_host
+[ 55%] Built target xpu_lora_upscale_sycl_kernels_host
+[ 58%] Built target xpu_sparse_attn_host
+[ 58%] Built target xpu_lora_upscale
+[ 60%] Built target xpu_addguide_reinject_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 63%] Built target xpu_audio_vae_encode_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 65%] Built target xpu_te_vae_stage_runtime_host
+[ 67%] Built target xpu_pipeline
+[ 70%] Built target xpu_controlnet_host
+[ 70%] Built target xpu_vae_perf_opt_host
+[ 71%] Built target xpu_conditioning_elementwise_sycl_kernels_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 72%] Built target test_vmm_staging_allocator
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 74%] Built target tokenize
+[ 74%] Built target xpu_cross_attn_grounding_test
+[ 75%] Built target sample_schedule
+[ 76%] Built target xpu_preprocess_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 78%] Built target xpu_xmx_kernels_test
+[ 79%] Built target xpu_conditioning_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 80%] Built target convert_weights
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 81%] Built target xpu_elementwise_test
+[ 83%] Built target muxer
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 84%] Built target xpu_addguide_reinject_sycl_kernels_test
+[ 85%] Built target xpu_vae_perf_opt_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 86%] Built target xpu_audio_vae_encode_test
+[ 87%] Built target xpu_lora_upscale_sycl_kernels_test
+[ 88%] Built target test_stage_runtime
+[ 89%] Built target xpu_pipeline_integration_host
+[ 90%] Built target xpu_sparse_attn_test
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 91%] Built target xpu_conditioning_elementwise_sycl_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 92%] Built target xpu_controlnet_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 93%] Built target xpu_p43_dit_adapter_test
+[ 94%] Built target xpu_cli_runner_host
+[ 95%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_stages_test.dir/tests/test_pipeline_stages.cpp.o
+[ 95%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_test.dir/tests/test_integration.cpp.o
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 96%] Built target xpu_cli_runner_test
+[ 97%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner.dir/src/main.cpp.o
+[ 97%] Linking CXX executable xpu_cli_runner
+[ 98%] Linking CXX executable xpu_pipeline_integration_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 98%] Built target xpu_cli_runner
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[ 98%] Built target xpu_pipeline_integration_test
+[100%] Linking CXX executable xpu_pipeline_stages_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+[100%] Built target xpu_pipeline_stages_test
+make[1]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'
+make: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_host48'

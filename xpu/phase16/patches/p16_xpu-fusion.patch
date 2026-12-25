@@ -1,0 +1,12 @@
+diff -ruN a/xpu-fusion/CMakeLists.txt b/xpu-fusion/CMakeLists.txt
+--- a/xpu-fusion/CMakeLists.txt	2026-12-23 00:44:48.000000000 +0000
++++ b/xpu-fusion/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
+@@ -34,7 +34,7 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_fusion PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_fusion PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+ 
+ install(TARGETS xpu_fusion ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_fusion)

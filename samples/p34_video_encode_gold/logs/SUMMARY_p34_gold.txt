@@ -1,0 +1,53 @@
+Phase 34 (item 112) — video VAE encode real-weights gold parity + larger shapes (B70)
+=====================================================================================
+Environment: B70 Arc Pro B70, oneAPI 2026.2.1 icpx, dnnl 2026.1.1, GPU idle, owner containers
+healthy=3, dmesg "Engine reset" 26 -> 26 for EVERY run (no new reset in the whole phase),
+zombie 0, Oops 0, uptime continuous.  One GPU process at a time, one in-order queue, one handle.
+Every GPU run was wrapped by run_gated_p34.sh (hard timeout + pre/post xpu-smi/dmesg/zombie).
+Build: /tmp/xuan-xpu-p34 (phase-33 snapshot + phase-34 patch: per-layer lifetime free +
+encode_video_f32 multi-frame tiling) — scalar build and oneDNN build
+(-DXPU_VAE_USE_ONEDNN=1 on ALL TUs incl. video_vae_encode_xpu.cpp).
+
+Gold = vendor ComfyUI MiniMaxH3VideoVAE.encode() (CPU f32, read-only import, p14_gold.py),
+same synthetic clip seed=1 (synth_pixels; the input x is stored in the gold npz and was
+bit-identical to the input we fed the XPU driver: cmp INPUT_IDENTICAL).
+
+shape (T,H,W)   path    out             gold time s   relL2 vs gold   maxabs      finite  reps bit-identical  wall ms (rep0/rep1)     reset
+17x32x32        scalar  [24,2,2,2]       0.224        2.645e-06      2.04e-05    yes     yes                    381.1 / 378.2          26->26
+17x32x32        oneDNN  [24,2,2,2]       0.224        1.786e-06      7.15e-06    yes     yes                    265.1 / 28.7           26->26
+17x64x64        scalar  [24,2,4,4]       0.920        9.153e-07      9.54e-06    yes     yes                    1365.2 / 1364.3        26->26
+17x64x64        oneDNN  [24,2,4,4]       0.920        1.708e-06      8.11e-06    yes     yes                    331.4 / 71.6           26->26
+17x272x256      oneDNN  [24,2,17,16]    21.853        2.439e-06      1.20e-04    yes     yes                    2048.7 / 1708.1        26->26   (tiled 2 y-tiles, blend)
+17x512x768      oneDNN  [24,2,32,48]   134.333        2.349e-06      1.39e-04    yes     yes                    10585.5 / 10237.5      26->26   (tiled 3x4=12 tiles)
+17x512x768      oneDNN  xproc determinism: out_*_xproc.bin identical to out_*_video.bin (maxabs diff 0.0), 11619 ms
+~39x512x768     oneDNN  [24,12,32,48]  407.699        2.488e-06      3.07e-04    yes     yes                    31044.6 / 30744.2      26->26   (3 chunks, 12 tiles each)
+17x1344x768     oneDNN  [24,2,84,48]   306.630        2.431e-06      2.54e-04    yes     yes                    24282.2 / 23932.1      26->26   (28 tiles)
+
+VRAM peak (xpu-smi polling 5 Hz during the run; baseline 228-415 MiB):
+  17x512x768 oneDNN 17f : 6,134 MiB   (phase 14: 8,397 MiB after lifetime free; 18,512 before)
+  39x512x768 oneDNN     : 5,948 MiB
+  17x1344x768 oneDNN    : 6,134 MiB   (phase 14: 8,194 MiB)
+  17x272x256 oneDNN     : 415 MiB pre/post snapshot only (no poller); small.
+
+Timing comparison vs Phase 14 (same model, f32, oneDNN path):
+  17x512x768  17f : 10.24-10.59 s  (phase 14: 29.85-32.05 s -> 2.9x faster)
+  39x512x768      : 30.74-31.04 s  (phase 14: 90.4-95.1 s   -> 3.0x faster)
+  17x1344x768     : 23.93-24.28 s  (phase 14: 70.3-74.0 s   -> 2.9x faster)
+  17x272x256      : 1.71-2.05 s    (phase 14: 22.1 s gold / not timed XPU for this shape; tiled 2-tile blend passes)
+  speedup vs gold CPU: 512x768 17f 134.3/10.5 = 12.8x ; 39f 407.7/31.0 = 13.1x
+  (Phase 14 was 4.4x; this phase's tree is faster, see report: 256x256 tiles now use lifetime free
+   and the oneDNN path is active on ALL TUs.)
+
+Determinism: every run 2 reps in-process bit-identical (relL2 vs rep0 = 0.0, maxabs 0.0);
+17x512x768 cross-process repeat identical (maxabs diff 0.0).
+
+NOTES / gotchas found this phase:
+  * The phase-33 snapshot's encode_video_f32 multi-frame path called encode_tile_moments_device()
+    directly WITHOUT spatial tiling.  For 512x768 that is one untiled forward -> >24 GiB.  Fixed:
+    it now calls encode_fcn3d_direct_f32(..., use_spatial_tiling=true) (tiled + feathered blend,
+    same as the reference MiniMaxH3VideoVAE.tiled_encode and the phase-14 verified code).
+  * per-layer lifetime free (phase-14 TileCtx::free_ptr design) added -> VRAM peak 6.1 GiB.
+  * oneDNN build must compile video_vae_encode_xpu.cpp WITH -DXPU_VAE_USE_ONEDNN=1; otherwise
+    the launch_onednn_conv3d call is compiled out and the "onednn" binary silently runs scalar
+    (we hit that in the first builds; the numbers above are from the corrected build; the
+    scalar-looking 1367 ms "onednn" numbers are void and replaced).

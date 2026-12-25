@@ -1,0 +1,60 @@
+// p11_attn_micro.hpp — Phase-55 micro-optimization helpers for the Phase-10/11
+// chunked DiT attention path (P11_ATTN_MICRO toggle, default OFF = current
+// path bit-identical).
+//
+// STATUS: implemented, NOT compiled — no DPC++/B70 in this environment; all
+// device code is [B70] for the team's Phase-55 verification. Unlike the
+// Phase-53 flash backend, this TU uses ONLY core SYCL (parallel_for /
+// nd_item / global ids — the same API subset the validated p10 helper kernels
+// use): no joint_matrix, no local_accessor, no group algorithms, no SLM —
+// the API classes that cost Phase 54 its first compile are absent by design.
+//
+// What it provides: two pure-copy (scatter) kernels that place a
+// column-subset int8-GEMM output into the strided [rows, 3*INNER] qkv layout,
+// enabling both qkv GEMM passes to compute only the columns each pass keeps:
+//   * KV pass: GEMM N=2*INNER (weights rows [INNER, 3*INNER)) -> kvc
+//     [rows, 2*INNER] compact; expand_kv scatters it into qkv[:, INNER:].
+//   * Q pass:  GEMM N=INNER   (weights rows [0, INNER))          -> qc
+//     [rows, INNER] compact;   expand_q  scatters it into qkv[:, 0:INNER].
+// Bit-identity: an int8-GEMM output column is a pure function of (activation
+// row, weight row, per-row scale, per-column scale) — independent of N — so
+// the kept columns are bit-identical to the full-GEMM run; the scatters are
+// byte copies (host-mirrored exactly in tests/test_attn_micro_py.py).
+//
+// Constraints honored: device pointers only; no SLM; 384x256 = 98,304
+// work-items per launch (grid-stride loop); no new streams/events (the
+// kernels are enqueued on the caller's in-order queue between the existing
+// submits); fail-closed handling lives in p10 (workspace alloc failure ->
+// micro disabled for the process).
+//
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <sycl/sycl.hpp>
+
+#include <cstdint>
+
+namespace p11micro {
+
+using bf16 = sycl::ext::oneapi::bfloat16;
+
+// Scatter kvc [rows, 2*inner] (K at cols [0,inner), V at [inner,2*inner) in
+// the same order as the full GEMM's rows INNER..3*INNER) into the strided
+// qkv [rows, 3*inner] at column offset inner. rows*2*inner elements.
+void expand_kv(sycl::queue& q, const bf16* kvc, bf16* qkv, int64_t rows,
+               int64_t inner);
+
+// Scatter qc [rows, inner] (Q, full-GEMM rows [0, INNER)) into
+// qkv[:, 0:inner]. rows*inner elements.
+void expand_q(sycl::queue& q, const bf16* qc, bf16* qkv, int64_t rows,
+              int64_t inner);
+
+// P11_ATTN_MICRO bit flags (0 = off). Bit 1 (value 1): qkv GEMM column skip
+// (kvc/qc + scatters). Bit 2 (value 2): default chunk rows 8192 -> 16384.
+// Values are read per call like the other P10_*/P11_* env knobs.
+int micro_flags();
+
+constexpr int kMicroGemmSkip = 1;
+constexpr int kMicroChunk16384 = 2;
+
+}  // namespace p11micro

@@ -1,0 +1,8 @@
+[p31] loading...
+[p31] staging...
+[p31] encode start t=17 h=16 w=16
+[p31] encode done 280.1 ms
+load 0.31s: in_ch=3 base=128 z=24 moments=48 levels=6 blocks=12 spatial=16 temporal=4 clip=17 drop=3
+stage 0.07s  plan_memory_bytes(17,256,256)=1338946624
+base: out [24,2,1,1] wall=280.1 ms
+RESULT t=17 h=16 w=16 T_lat=2 H_lat=1 W_lat=1 base_ms=280.1 fast_ms=0.0 relL2_fast_vs_base=0.000e+00 maxabs=0.000e+00 finite=yes nonzero=yes absmax=1.5943

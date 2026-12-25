@@ -1,0 +1,40 @@
+In file included from src/host_modules.cpp:15:
+include/host_modules.hpp:638:2: error: #endif without #if
+  638 | #endif  // XPU_PIPELINE_USE_REAL_MODULES
+      |  ^~~~~
+include/host_modules.hpp:645:42: error: ‘SyntheticModelSpec’ does not name a type
+  645 |                                    const SyntheticModelSpec& spec,
+      |                                          ^~~~~~~~~~~~~~~~~~
+src/host_modules.cpp:402:42: error: ‘SyntheticModelSpec’ does not name a type
+  402 |                                    const SyntheticModelSpec& spec,
+      |                                          ^~~~~~~~~~~~~~~~~~
+src/host_modules.cpp: In function ‘bool xpu_pipeline_integration::build_and_inject_real_modules(xpu_pipeline::Pipeline&, sycl::queue&, const int&, std::string*)’:
+src/host_modules.cpp:411:15: error: request for member ‘tokenizer_vocab_json’ in ‘spec’, which is of non-class type ‘const int’
+  411 |     if (!spec.tokenizer_vocab_json.empty() &&
+      |               ^~~~~~~~~~~~~~~~~~~~
+src/host_modules.cpp:412:25: error: request for member ‘tokenizer_vocab_json’ in ‘spec’, which is of non-class type ‘const int’
+  412 |         !tok->load(spec.tokenizer_vocab_json, err)) {
+      |                         ^~~~~~~~~~~~~~~~~~~~
+src/host_modules.cpp:434:25: error: request for member ‘qwen_model_path’ in ‘spec’, which is of non-class type ‘const int’
+  434 |     if (!te->probe(spec.qwen_model_path, err)) {
+      |                         ^~~~~~~~~~~~~~~
+src/host_modules.cpp:444:27: error: request for member ‘video_vae_path’ in ‘spec’, which is of non-class type ‘const int’
+  444 |     if (!vvae->probe(spec.video_vae_path, err)) {
+      |                           ^~~~~~~~~~~~~~
+src/host_modules.cpp:454:27: error: request for member ‘audio_vae_path’ in ‘spec’, which is of non-class type ‘const int’
+  454 |     if (!avae->probe(spec.audio_vae_path, err)) {
+      |                           ^~~~~~~~~~~~~~
+In file included from /usr/include/c++/13/memory:78,
+                 from ../xpu-pipeline/include/module_interfaces.hpp:24,
+                 from include/host_modules.hpp:22:
+/usr/include/c++/13/bits/unique_ptr.h: In instantiation of ‘std::__detail::__unique_ptr_t<_Tp> std::make_unique(_Args&& ...) [with _Tp = xpu_pipeline_integration::HostTextEncoderAdapter; _Args = {}; __detail::__unique_ptr_t<_Tp> = __detail::__unique_ptr_t<xpu_pipeline_integration::HostTextEncoderAdapter>]’:
+src/host_modules.cpp:432:55:   required from here
+/usr/include/c++/13/bits/unique_ptr.h:1070:30: error: invalid new-expression of abstract class type ‘xpu_pipeline_integration::HostTextEncoderAdapter’
+ 1070 |     { return unique_ptr<_Tp>(new _Tp(std::forward<_Args>(__args)...)); }
+      |                              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+include/host_modules.hpp:311:7: note:   because the following virtual functions are pure within ‘xpu_pipeline_integration::HostTextEncoderAdapter’:
+  311 | class HostTextEncoderAdapter : public xpu_pipeline::ITextEncoder {
+      |       ^~~~~~~~~~~~~~~~~~~~~~
+../xpu-pipeline/include/module_interfaces.hpp:121:20: note:     ‘virtual size_t xpu_pipeline::ITextEncoder::plan_device_bytes(int32_t, int32_t, int32_t) const’
+  121 |     virtual size_t plan_device_bytes(int32_t max_seq_len,
+      |                    ^~~~~~~~~~~~~~~~~

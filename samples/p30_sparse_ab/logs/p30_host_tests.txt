@@ -1,0 +1,75 @@
+=== sparse_workspace_bytes shape sanity ===
+  PASS workspace bytes matches manual layout (S=37,740)
+  PASS workspace 256-byte aligned
+  PASS workspace bytes matches manual layout (S=149,163)
+  PASS workspace grows with S
+  S=37,740 wsb=42 MB  S=149,163 wsb=413 MB
+  (passed=4 failed=0)
+=== topk_ratio_for_relL2 clamping & monotonic ===
+  PASS higher relL2 target -> lower or equal ratio
+  PASS clamped to min 0.05
+  PASS clamped to max 0.50
+  PASS ratio in (0,1]
+  ratio@1e-3=0.500  @5e-3=0.500  @1e-2=0.500  @5e-2=0.050
+  (passed=8 failed=0)
+=== work-item cap <= 98,304 per launch ===
+  PASS S=37,740 total work-items <= 98,304
+  PASS S=37,740 uses max 384 WG
+  S=37,740: NQ=590 H*NQ=18880 WG=384 slots/WG=50 total_WI=98304
+  PASS S=149,163 total work-items <= 98,304
+  PASS S=149,163 uses max 384 WG
+  S=149,163: NQ=2331 H*NQ=74592 WG=384 slots/WG=195 total_WI=98304
+  (passed=12 failed=0)
+=== dense fallback conditions ===
+  PASS NK > 65535 detected -> fallback
+  PASS topk_ratio=0 -> fallback
+  PASS topk_ratio=0.10 -> sparse path
+  (passed=15 failed=0)
+=== f32_to_bf16_rne / bf16_to_f32 bit vectors ===
+  PASS 1.0f -> 0x3F80
+  PASS 0.0f -> 0x0000
+  PASS -2.0f -> 0xC000
+  PASS pi ~ 0x4049
+  PASS below half rounds down
+  PASS tie rounds to even (down)
+  PASS above half rounds up
+  PASS exact value stays
+  PASS tie rounds to even (up)
+  PASS NaN -> NaN pattern
+  PASS bf16 -> f32 -> bf16 round trip (stride-97 sweep, non-NaN)
+  PASS ordered encode/decode round trip at 0
+  PASS ordered-fp16 monotone across +/- range
+  (passed=28 failed=0)
+=== select_topk_blocks (host mirror of the device selection) ===
+  PASS published count == returned count
+  PASS case A count == 4
+  PASS case A forced sink blocks first
+  PASS case A score fill desc (5 then 4)
+  PASS case B forced blocks capped at topk
+  PASS case B ascending forced order
+  PASS case C ties resolved by lowest block index
+  PASS case D all blocks selected
+  (passed=36 failed=0)
+=== block attention: tail-first == tail-last == f64 reference ===
+  PASS tail-first merge matches tail-last merge (<=1e-6)
+  relL2(pipeline vs f64 ref) = 5.93e-03
+  PASS pipeline relL2 vs f64 reference within 1e-2
+  (passed=38 failed=0)
+=== cooperative top-k mirror == select_topk_blocks set ===
+  PASS mirror: random scores, topk 10%
+  PASS mirror: random scores, topk 30%
+  PASS mirror: heavy ties
+  PASS mirror: all-equal proxies
+  PASS mirror: sink range exceeds topk
+  PASS mirror: NK=1
+  (passed=44 failed=0)
+=== sparse_wg_units coverage / head alignment ===
+  PASS strided: every unit exactly once
+  PASS same-head: every unit exactly once
+  PASS same-head runs never cross head boundaries
+  PASS same-head: stride-1 multi-unit run
+  PASS same-head: run within one head
+  PASS fallback strided covers units
+  (passed=50 failed=0)
+
+=== Results: passed=50 failed=0 ===

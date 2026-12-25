@@ -1,0 +1,23 @@
+--- a/src/xpu_p57_fused_small_test.cpp
++++ b/src/xpu_p57_fused_small_test.cpp
+@@ -349,10 +349,19 @@
+                            dev_ok(d_dlw.wfc2.weight) && dev_ok(d_dlw.wfc2.scale))))) {
+         std::printf("FATAL: device-wrapper DitLayerWeights contains a non-device pointer\n"); bad = true;
+     }
++    // P59 FIX: d_delta is allocated ONLY for the MLP stage (KV-only keeps it
++    // nullptr, see above); audit it only when it is actually allocated, the
++    // same guard shape as the wfc1/wfc2 audit just above.  The KV-only
++    // wrapper launch_fused_kv_projection never receives d_delta.
+     if (!(dev_ok(d_x) && dev_ok(d_shift) && dev_ok(d_scale) && dev_ok(d_mod) && dev_ok(d_cos) && dev_ok(d_sin) &&
+-          dev_ok(d_q) && dev_ok(d_k) && dev_ok(d_v) && dev_ok(d_delta))) {
++          dev_ok(d_q) && dev_ok(d_k) && dev_ok(d_v) && (!cc.run_mlp || dev_ok(d_delta)))) {
+         std::printf("FATAL: device-wrapper input is not device USM\n"); bad = true;
+     }
++    // P59: consistency assert for the conditional allocations (no behavior
++    // change): wfc1/wfc2/sfc1/sfc2/d_delta are all-or-nothing with run_mlp.
++    if (cc.run_mlp && !(d_dlw.wfc1.weight && d_dlw.wfc1.scale && d_dlw.wfc2.weight && d_dlw.wfc2.scale && d_delta)) {
++        std::printf("FATAL: run_mlp set but an MLP-only device buffer is missing\n"); bad = true;
++    }
+     if (bad) return 4;
+     std::printf("pointer audit OK: host dlw=%p device dlw=%p (disjoint; host->ref, device->wrapper)\n",
+                 (void*)&h_dlw, (void*)&d_dlw);

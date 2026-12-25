@@ -1,0 +1,48 @@
+Phase 30 — xpu-sparse-attn perf2 runtime A/B on B70 (S=37,740 H=32 D=128, synthetic data)
+All runs gated (run_gated_p30.sh): one process, one in-order queue, timeout 120 s,
+pre/post xpu-smi + dmesg Engine-reset/Faulted/Oops + zombie + healthy container.
+
+Best cell: R2 = kv_mode=1 (unstaged 64 KiB) sel_mode=0 (cooperative) grouping=0 strided slots_per_wg=1
+  fused 512.4 ms (median; repeats 511.9-515.0), total 522.9 ms, finite, xmx 1,111,273 / scalar 2,647.
+  = 3.0x faster than R1 (perf1 staged) and 2.5x faster than R0 (Phase-25 anchor); dense parity (0.50 s).
+
+A/B table (fused median ms, topk 0.10 unless noted, xmx+scalar reconcile to 18,880 slots x 59):
+  R1 staged   coop    strided spw1 : 1552.06  (perf1 / phase 27 regression)
+  R2 unstaged coop    strided spw1 :  515.04  (best; rerun 512.43, util 512.55, ref 511.85)
+  R0=R3 unstaged legacy strided spw1: 1296.84 (Phase-25 anchor)
+  R4 staged   legacy  strided spw1 : 2426.97  (rerun 2403.66)
+  R5 unstaged coop    same-head spw1:  521.35
+  R6 staged   coop    same-head spw1: 1802.26
+  R7 staged   coop    same-head spw2(pair): 2039.11  kv_fresh=1,010,971 kv_reuse=102,949 block_iters=1,010,971
+  R8 knee (R2 config) topk 0.20: 551.93 ; topk 0.05: 272.72
+All: finite=yes, nonfinite=0, exact_cnt min=max=topk_eff, reset 28->28, Faulted 744->744, oops 6->6,
+zombie 0, owner healthy 3. VRAM budget 1.193 GiB (QKV+out 4x0.288 + ws 0.0411); xpu-smi peak 228-415 MiB.
+
+Gates (all PASS):
+  G1 sanity relL2 S=128/H=1 topk 1.0 = 2.6750e-3 (== phase 27); S=256/H=2 = 2.5211e-3
+  G2 scalar binary (XPU_SPARSE_FORCE_SCALAR): 32 scalar blocks, relL2 2.5211e-3 (same as xmx)
+  G3 counters reconcile: xmx+scalar = slots_done x topk_eff = 1,113,920
+  G4 stats2 knobs reflected per run (kv_mode_used/sel_mode_used/grouping_used/slots_per_wg_used)
+  G5 exact_cnt min=max=59 (S=37740), 4 (S=1024 t0.1), 16 (S=1024 t1.0), 2 (S=128 t1.0)
+  G6 exact_set_check (S=1024, all knob combos): ok=512 bad=0, forced_missing=0/2048
+  G7 finite=yes, nonfinite=0 everywhere
+  G8 no new reset/fault/zombie/oops after fix
+
+oneDNN bf16 T_attain (onednn_bf16_attain): attn-like M10240 K128 N10240 0.953 ms = 28.16 TFLOP/s;
+  batched 32x(590x590x128) 0.146 ms = 19.48 TFLOP/s; peak M8192 K1024 N8192 0.904 ms = 151.95 TFLOP/s
+  fused effective: R2 4.56 TFLOP/s (16% of attn-like), R1 1.51, R0 1.80, R4 0.96, R6 1.29, R7 1.15
+xpu-smi Engine Util during fused: 100% for both R1 and R2 (but effective TOPS low -> memory/latency bound)
+
+Host tests: xpu_sparse_attn_test passed=50 failed=0 (g++ stub + cmake build); perf2 pristine was 47/50.
+Stats layout: sizeof(SparseAttnStats)=256, offsetof(kv_fresh_stages)=44,
+  S=37740 H=32: wsb=44,120,320 = stats_offset 44,120,064 + 256.
+
+Incident: reset 26->28 — first SLM config (six local_accessors with aliases/sentinels) exceeded the
+  131072 B SLM budget (runtime sums per-argument local_accessor sizes) -> UR_RESULT_ERROR_OUT_OF_RESOURCES
+  -> SIGABRT -> in-flight kernel aborted -> xe Engine reset ccs guc2 / bcs guc3, fault 0xc001ffd40000.
+  Fixed: one local_accessor<unsigned char,1> slab sized exactly 131072 (pair/single-staged) or 65536
+  (unstaged), sliced by byte offset in the kernel. After the fix: all runs reset 28->28.
+  Logs: p30_INCIDENT_* and p30_sanity_128_1_128_t100_* (first failing run).
+
+B70: /tmp/xuan-xpu-p30 removed (logs copied to samples). No commit. B70 stays powered on, GPU idle
+  (0%, 228 MiB), owner containers healthy 3, zombie 0, reset 28, oops 6 (pre-existing).

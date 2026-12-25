@@ -1,0 +1,1 @@
+g++ -std=c++20 -fsyntax-only -DXPU_PIPELINE_USE_REAL_MODULES <superbuild include order> src/host_modules.cpp => 0 errors, 0 output (file intentionally holds this note + the zero-error result)

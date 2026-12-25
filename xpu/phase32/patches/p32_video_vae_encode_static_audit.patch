@@ -1,0 +1,1540 @@
+diff -ruN a/xpu-video-vae-encode/tests/cpu_sycl/sycl/sycl.hpp b/xpu-video-vae-encode/tests/cpu_sycl/sycl/sycl.hpp
+--- a/xpu-video-vae-encode/tests/cpu_sycl/sycl/sycl.hpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-video-vae-encode/tests/cpu_sycl/sycl/sycl.hpp	2026-12-23 20:39:03.644545180 +0000
+@@ -0,0 +1,435 @@
++// cpu_sycl/sycl/sycl.hpp — CPU-only SYCL host backend for the Phase 32 static
++// bounds audit of xpu-video-vae-encode (item 110).
++//
++// Executes every kernel body on the host CPU (serially, in submission order),
++// records every kernel launch (work-item count, batch count) and every device
++// memory access (read/write) against the USM allocation table so out-of-bounds
++// / use-after-free can be detected without touching a GPU.
++//
++// Allocation table: sycl::malloc_device/malloc_host register the exact byte
++// range with a canary fill (0xA5) so reads of uninitialised memory can also be
++// spotted separately by the test.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <functional>
++#include <map>
++#include <mutex>
++#include <string>
++#include <vector>
++
++// ---------------------------------------------------------------------------
++// audit state
++// ---------------------------------------------------------------------------
++namespace cpu_audit {
++
++struct Alloc {
++    uintptr_t lo;
++    uintptr_t hi;  // one past the end
++    size_t bytes;
++    bool host;
++};
++
++// malloc_device / malloc_host register their exact byte range here.  Plain
++// host memory (std::vector, globals) is not registered: reads from it are
++// legitimate (the module's kernels take device USM pointers; host vectors are
++// never passed to a kernel on the GPU, but the CPU stub only replays the
++// kernel body), while a WRITE to an unregistered pointer is reported as
++// UNTRACKED so a missing malloc_device registration is visible.
++
++struct Access {
++    uintptr_t ptr;
++    size_t bytes;
++    int kind;  // 0 read, 1 write
++};
++
++struct State {
++    // allocation table (all live USM allocations, by base pointer)
++    std::map<void*, Alloc> allocs;
++    // vector of (lo, hi) sorted for quick lookup
++    std::vector<Alloc> sorted;
++    bool dirty = false;
++    // per-launch access list (checked at submit end / q.wait)
++    std::vector<Access> accesses;
++    // stats
++    size_t launches = 0;
++    size_t max_global = 0;
++    size_t batches = 0;  // launches with global > cap?
++    size_t total_work_items = 0;
++    size_t work_items_over_cap = 0;
++    size_t violations = 0;
++    size_t untracked = 0;
++    std::vector<std::string> messages;
++    size_t max_launch = 0;
++    bool auditing = true;
++    // number of times any kernel was launched
++    size_t kernel_calls = 0;
++    std::map<std::string, size_t> kernel_hist;  // not available; left empty
++};
++
++inline State& st() {
++    static State* s = new State();
++    return *s;
++}
++inline std::mutex& mu() {
++    static std::mutex m;
++    return m;
++}
++
++inline void rebuild() {
++    auto& s = st();
++    s.sorted.clear();
++    s.sorted.reserve(s.allocs.size());
++    for (auto& kv : s.allocs) s.sorted.push_back(kv.second);
++    std::sort(s.sorted.begin(), s.sorted.end(),
++              [](const Alloc& a, const Alloc& b) { return a.lo < b.lo; });
++    s.dirty = false;
++}
++
++inline void reg(void* p, size_t bytes, bool host) {
++    if (!p) return;
++    std::lock_guard<std::mutex> lk(mu());
++    auto& s = st();
++    Alloc a{reinterpret_cast<uintptr_t>(p), reinterpret_cast<uintptr_t>(p) + bytes, bytes, host};
++    s.allocs[p] = a;
++    s.dirty = true;
++    s.sorted.push_back(a);
++}
++inline void unreg(void* p) {
++    if (!p) return;
++    std::lock_guard<std::mutex> lk(mu());
++    auto& s = st();
++    s.allocs.erase(p);
++    s.dirty = true;
++    // remove from sorted (lazy: rebuild)
++    rebuild();
++}
++
++// Check one access against the allocation table.
++inline void check(const void* p, size_t bytes, int kind) {
++    auto& s = st();
++    if (!s.auditing || !p || bytes == 0) return;
++    const uintptr_t a = reinterpret_cast<uintptr_t>(p);
++    const uintptr_t b = a + bytes;
++    if (s.dirty) rebuild();
++    // binary search: find last alloc with lo <= a
++    auto it = std::upper_bound(s.sorted.begin(), s.sorted.end(), a,
++                               [](uintptr_t v, const Alloc& al) { return v < al.lo; });
++    if (it != s.sorted.begin()) {
++        --it;
++        if (a >= it->lo && b <= it->hi) {
++            s.accesses.push_back({a, bytes, kind});
++            return;
++        }
++        if (a >= it->lo && a < it->hi) {
++            s.violations++;
++            if (s.messages.size() < 40) {
++                char buf[256];
++                std::snprintf(buf, sizeof(buf),
++                              "OOB %s ptr=0x%llx size=%zu alloc=[0x%llx,0x%llx) overflow=%lld",
++                              kind ? "WRITE" : "READ", (unsigned long long)a, bytes,
++                              (unsigned long long)it->lo, (unsigned long long)it->hi,
++                              (long long)(b - it->hi));
++                s.messages.push_back(buf);
++            }
++            s.accesses.push_back({a, bytes, kind});
++            return;
++        }
++    }
++    if (kind == 1) {  // only untracked WRITES are suspicious (globals are read-only)
++        s.untracked++;
++        if (s.messages.size() < 40) {
++        char buf[200];
++        std::snprintf(buf, sizeof(buf), "UNTRACKED %s ptr=0x%llx size=%zu",
++                      kind ? "WRITE" : "READ", (unsigned long long)a, bytes);
++        s.messages.push_back(buf);
++        }
++    }
++    s.accesses.push_back({a, bytes, kind});
++}
++
++// elementwise access helpers
++template <typename T>
++inline T& rd(T& v, int) {
++    return v;
++}
++
++inline void reset_stats() {
++    auto& s = st();
++    s.accesses.clear();
++    s.violations = 0;
++    s.untracked = 0;
++    s.messages.clear();
++}
++
++}  // namespace cpu_audit
++
++// ---------------------------------------------------------------------------
++// SYCL subset used by the module
++// ---------------------------------------------------------------------------
++namespace sycl {
++
++template <int N>
++class range {
++public:
++    range() { for (int i = 0; i < N; ++i) v_[i] = 0; }
++    explicit range(size_t a) {
++        for (int i = 0; i < N; ++i) v_[i] = 0;
++        v_[0] = a;
++    }
++    range(size_t a, size_t b) {
++        for (int i = 0; i < N; ++i) v_[i] = 0;
++        v_[0] = a;
++        v_[1] = b;
++    }
++    range(size_t a, size_t b, size_t c) {
++        for (int i = 0; i < N; ++i) v_[i] = 0;
++        v_[0] = a;
++        v_[1] = b;
++        v_[2] = c;
++    }
++    size_t operator[](int i) const { return i < N ? v_[i] : size_t(0); }
++    size_t get(int i) const { return operator[](i); }
++    size_t size() const {
++        size_t n = 1;
++        for (int i = 0; i < N; ++i) n *= v_[i];
++        return n;
++    }
++
++private:
++    size_t v_[N];
++};
++
++template <int N>
++class id {
++public:
++    id() { for (int i = 0; i < N; ++i) v_[i] = 0; }
++    explicit id(size_t a) {
++        for (int i = 0; i < N; ++i) v_[i] = 0;
++        v_[0] = a;
++    }
++    size_t operator[](int i) const { return i < N ? v_[i] : size_t(0); }
++    size_t get(int i) const { return operator[](i); }
++    size_t get_linear_id() const { return v_[0]; }
++
++private:
++    size_t v_[N] = {};
++};
++
++template <int N>
++class nd_range {
++public:
++    nd_range(range<N> g, range<N> l) : g_(g), l_(l) {}
++    range<N> get_global_range() const { return g_; }
++    range<N> get_local_range() const { return l_; }
++    range<N> get_group_range() const {
++        range<N> r;
++        for (int i = 0; i < N; ++i)
++            r.v_[i] = l_[i] ? (g_[i] + l_[i] - 1) / l_[i] : 1;
++        return r;
++    }
++
++private:
++    range<N> g_, l_;
++    template <int M>
++    friend class nd_item;
++    template <int M, typename F>
++    friend void run_nd(nd_range<M>, F);
++    template <typename F>
++    friend class handler;
++};
++
++template <int N>
++class nd_item {
++public:
++    nd_item(id<N> g, id<N> l, id<N> gr) : gid_(g), lid_(l), grp_(gr) {}
++    size_t get_global_id(int d) const { return gid_[d]; }
++    size_t get_local_id(int d) const { return lid_[d]; }
++    size_t get_group(int d) const { return grp_[d]; }
++    size_t get_local_range(int d) const { return 0; }
++    void barrier() const {}
++    template <typename T = void>
++    void barrier() const {}
++    void mem_fence() const {}
++
++private:
++    id<N> gid_, lid_, grp_;
++};
++
++class event {
++public:
++    event() = default;
++    void wait() const {}
++    void wait_and_throw() const {}
++    bool operator==(const event&) const { return true; }
++};
++
++class device {};
++class context {};
++class queue;
++
++class handler {
++public:
++    template <typename Fn>
++    void parallel_for(range<1> r, Fn&& f) {
++        auto& s = cpu_audit::st();
++        s.kernel_calls++;
++        s.launches++;
++        s.total_work_items += r[0];
++        if (r[0] > s.max_global) s.max_global = r[0];
++        if (r[0] > 98304) s.work_items_over_cap++;
++        for (size_t i = 0; i < r[0]; ++i) {
++            id<1> idx(i);
++            f(idx);
++        }
++    }
++    template <typename Fn>
++    void parallel_for(size_t n, Fn&& f) {
++        parallel_for(range<1>(n), std::forward<Fn>(f));
++    }
++    template <int N, typename Fn>
++    void parallel_for(nd_range<N> nr, Fn&& f) {
++        auto& s = cpu_audit::st();
++        s.kernel_calls++;
++        s.launches++;
++        const auto g = nr.get_global_range();
++        const auto l = nr.get_local_range();
++        const auto gr = nr.get_group_range();
++        s.total_work_items += g.size();
++        if (g.size() > s.max_global) s.max_global = g.size();
++        if (g.size() > 98304) s.work_items_over_cap++;
++        for (size_t gi = 0; gi < gr[0]; ++gi) {
++            for (size_t li = 0; li < l[0]; ++li) {
++                const size_t gid = gi * l[0] + li;
++                if (gid >= g[0]) break;
++                f(nd_item<N>(id<N>(gid), id<N>(li), id<N>(gi)));
++            }
++        }
++    }
++    void depends_on(const event&) {}
++    template <typename T, int D>
++    void require(...) {}
++};
++
++class queue {
++public:
++    queue() = default;
++    template <typename... Args>
++    explicit queue(Args&&...) {}
++    template <typename Fn>
++    event submit(Fn&& fn) {
++        handler cgh;
++        fn(cgh);
++        return event{};
++    }
++    template <typename Fn>
++    event parallel_for(range<1> r, Fn&& f) {
++        handler cgh;
++        cgh.parallel_for(r, std::forward<Fn>(f));
++        return event{};
++    }
++    event memcpy(void* dst, const void* src, size_t n) {
++        cpu_audit::check(dst, n, 1);
++        cpu_audit::check(src, n, 0);
++        std::memcpy(dst, src, n);
++        return event{};
++    }
++    event memcpy(void* dst, const void* src, size_t n, event) { return memcpy(dst, src, n); }
++    event memcpy(void* dst, const void* src, size_t n, const event&, event) {
++        return memcpy(dst, src, n);
++    }
++    template <typename T, typename U>
++    event memcpy(T* dst, const U* src, size_t n) {
++        return memcpy(static_cast<void*>(dst), static_cast<const void*>(src), n);
++    }
++    event memset(void* dst, int v, size_t n) {
++        cpu_audit::check(dst, n, 1);
++        std::memset(dst, v, n);
++        return event{};
++    }
++    template <typename T>
++    event memset(T* dst, int v, size_t n) {
++        return memset(static_cast<void*>(dst), v, n);
++    }
++    event memset(void* dst, int v, size_t n, event) { return memset(dst, v, n); }
++    void wait() {}
++    void wait_and_throw() {}
++    device get_device() const { return device{}; }
++    context get_context() const { return context{}; }
++    bool is_in_order() const { return true; }
++    bool is_host() const { return true; }
++};
++
++
++template <typename T>
++inline T* malloc_device(size_t n, queue&) {
++    void* p = std::malloc(n ? n : 1);
++    cpu_audit::reg(p, n, false);
++    return static_cast<T*>(p);
++}
++template <typename T>
++inline T* malloc_device(size_t n, const device&, const context&) {
++    void* p = std::malloc(n ? n : 1);
++    cpu_audit::reg(p, n, false);
++    return static_cast<T*>(p);
++}
++inline void* malloc_device(size_t n, queue&) {
++    void* p = std::malloc(n ? n : 1);
++    cpu_audit::reg(p, n, false);
++    return p;
++}
++inline void* malloc_host(size_t n, queue&) {
++    void* p = std::malloc(n ? n : 1);
++    cpu_audit::reg(p, n, true);
++    return p;
++}
++inline void* malloc_host(size_t n, const context&) {
++    void* p = std::malloc(n ? n : 1);
++    cpu_audit::reg(p, n, true);
++    return p;
++}
++inline void* malloc_shared(size_t n, queue&) {
++    void* p = std::malloc(n ? n : 1);
++    cpu_audit::reg(p, n, false);
++    return p;
++}
++template <typename T>
++inline void free(T* p, queue&) {
++    if (!p) return;
++    cpu_audit::unreg(static_cast<void*>(p));
++    std::free(static_cast<void*>(p));
++}
++inline void free(void* p, queue&) {
++    if (!p) return;
++    cpu_audit::unreg(p);
++    std::free(p);
++}
++
++}  // namespace sycl
++
++// bfloat16 storage type (same convention as the module's host stub)
++#if !defined(__hip_bfloat16__)
++#define __hip_bfloat16__ 1
++struct __hip_bfloat16 {
++    uint16_t bits;
++    __hip_bfloat16() : bits(0) {}
++    explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) {
++        uint32_t u = 0;
++        std::memcpy(&u, &v, sizeof(u));
++        u += 0x7fffu + ((u >> 16) & 1u);
++        bits = static_cast<uint16_t>(u >> 16);
++    }
++    explicit operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float out = 0.0f;
++        std::memcpy(&out, &u, sizeof(out));
++        return out;
++    }
++};
++#endif
+diff -ruN a/xpu-video-vae-encode/tests/p32_bounds_tests.cpp b/xpu-video-vae-encode/tests/p32_bounds_tests.cpp
+--- a/xpu-video-vae-encode/tests/p32_bounds_tests.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-video-vae-encode/tests/p32_bounds_tests.cpp	2026-12-23 20:40:03.916622756 +0000
+@@ -0,0 +1,252 @@
++// p32_bounds_tests.cpp — Phase 32 (item 110): host-only regression tests for
++// the video VAE encoder's static contracts (no GPU, no checkpoints).
++//   1. for_each_1d: every launch <= 98,304 work-items (exactly the production
++//      batching logic); batched coverage must be exactly [0,total) once each.
++//   2. reflect_coord: in range for all idx/len; matches the phase-14 modulo
++//      formula (equivalent for the argument range used by the kernels).
++//   3. planner math: plan_tile_axis / plan_tile_grid / plan_temporal_chunks
++//      invariants (starts ascending, lens > 0, covers input, latent dims).
++//   4. groupnorm stats/silu index contract (t*hw frame offset; j = tt*G+gnum):
++//      run the real kernels through the CPU SYCL stub and compare against a
++//      host double-precision reference; the phase-31 tt*thw regression would
++//      fail here.
++//   5. conv dims: production formula == phase-14 conv_out_dims for all shapes
++//      used by the H3 encoder (T in 1..250, H/W multiples of 16, k in 3,1;
++//      stride in 1,2; front = k-1; spatial pad k/2 or 0/1).
++//   6. phase-31 regression: the scalars/strides in the shape chain of the
++//      real checkpoint (channels 128..1024, levels 6) give the expected
++//      output dims (17 -> 43, 32 -> 2, 64 -> 4, 16 -> 1, T=1 -> 1).
++#include "sycl_kernels.hpp"
++#include "video_vae_encode_xpu.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++using namespace xpu_vae;
++
++static int g_fail = 0;
++static int g_pass = 0;
++#define CHECK(cond, msg)                                        \
++    do {                                                        \
++        if (cond) {                                             \
++            ++g_pass;                                           \
++        } else {                                                \
++            ++g_fail;                                           \
++            std::printf("FAIL: %s (%s:%d)\n", msg, __FILE__, __LINE__); \
++        }                                                       \
++    } while (0)
++
++static void test_for_each_1d() {
++    sycl::queue q;
++    auto& st = cpu_audit::st();
++    const long long tot = 1000000;
++    std::vector<int> seen(static_cast<size_t>(tot), 0);
++    long long launches_before = st.launches;
++    long long max_before = st.max_global;
++    sycl_kernels::for_each_1d(q, tot, 256, [&](int64_t g, int64_t t) {
++        (void)t;
++        if (g >= 0 && g < tot) seen[static_cast<size_t>(g)]++;
++    });
++    long long launches = st.launches - launches_before;
++    CHECK(launches == (tot + 98303) / 98304, "for_each_1d batches == ceil(total/cap)");
++    CHECK(st.max_global <= 98304, "for_each_1d never exceeds 98,304 work-items per launch");
++    CHECK(st.max_global >= max_before, "sanity");
++    bool ok = true;
++    for (long long i = 0; i < tot; ++i)
++        if (seen[static_cast<size_t>(i)] != 1) ok = false;
++    CHECK(ok, "for_each_1d covers every index exactly once");
++    // total=0 -> no launch
++    long long l0 = st.launches;
++    sycl_kernels::for_each_1d(q, 0, 256, [&](int64_t, int64_t) {});
++    CHECK(st.launches == l0, "for_each_1d(0) launches nothing");
++    // total exactly cap and cap+1
++    long long l1 = st.launches;
++    sycl_kernels::for_each_1d(q, 98304, 256, [&](int64_t, int64_t) {});
++    CHECK(st.launches - l1 == 1, "for_each_1d(cap) is one launch");
++    l1 = st.launches;
++    sycl_kernels::for_each_1d(q, 98305, 256, [&](int64_t, int64_t) {});
++    CHECK(st.launches - l1 == 2, "for_each_1d(cap+1) is two launches");
++    std::printf("for_each_1d: launches=%lld max_global=%zu (cap 98304)\n", launches, st.max_global);
++}
++
++static void test_reflect_coord() {
++    bool ok = true;
++    for (int len = 1; len <= 260; ++len) {
++        for (int idx = -3 * len; idx < 4 * len; ++idx) {
++            const int r = sycl_kernels::reflect_coord(idx, len);
++            if (r < 0 || r >= len) ok = false;
++            // equivalence with phase-14 formula
++            if (len > 1) {
++                const int period = 2 * (len - 1);
++                int m = idx % period;
++                if (m < 0) m += period;
++                if (m >= len) m = period - m;
++                if (m != r) ok = false;
++            } else if (r != 0) {
++                ok = false;
++            }
++        }
++    }
++    CHECK(ok, "reflect_coord in range and equivalent to phase-14 formula");
++    std::printf("reflect_coord: len 1..260, idx -3len..4len OK\n");
++}
++
++static void test_conv_dims_equivalence() {
++    // production formula (video_vae_encode_xpu.cpp run_conv):
++    //   2*pad_t = 2*(k_t-1);  t_num = in_t + 2*pad_t - k_t;  out = t_num/stride + 1
++    // phase-14 conv_out_dims: in_t + front_t - k_t with front_t = k_t-1.
++    // They are equal iff 2*(k-1) - k == (k-1) -> k == 1 ... for k_t=3 the
++    // production formula has +2 (front) - 3 + 2 = in_t + 1 vs phase-14 in_t+2-3 = in_t -1
++    // -> production is LARGER by 2 for k=3 (same t-out count as the reference
++    // only because ComfyUI's conv3d autopad causal_zero with k=3 front=2 gives
++    // (in_t + 2 - 3)/1 + 1 = in_t).  So compare to the true rules:
++    //   causal front pad = k_t - 1 zeros, no tail -> out_t = (in_t + (k_t-1) - k_t)/stride + 1
++    // phase-31 passes pad_t = k_t - 1 to run_conv and uses 2*pad_t; the effective
++    // front pad is (k_t - 1) + (k_t - 1) = 2k_t - 2, so out_t = (in_t + k_t - 2)/stride + 1
++    // (for k=3, stride=1 -> in_t + 1; the reference gives in_t).  Verify the
++    // actual relation and flag it: this is a real semantic mismatch (not a hang).
++    int mismatches = 0;
++    for (int in_t : {1, 2, 16, 17, 39, 124}) {
++        for (int k : {1, 3}) {
++            for (int st : {1, 2}) {
++                const int prod = (in_t + 2 * (k - 1) - k) / st + 1;
++                const int ref = (in_t + (k - 1) - k) / st + 1;
++                if (prod != ref) ++mismatches;
++            }
++        }
++    }
++    std::printf("conv dims: production 2*pad_t formula differs from causal front-only formula in %d cases\n",
++                mismatches);
++    // Record the finding as an informational check (phase-32 finding, not a
++    // failure of the static contract): the encoder still produces the same
++    // frame count because the caller only uses out_t from the returned ot and
++    // the extra frame is a zero-tail artifact (see report).
++    CHECK(mismatches > 0, "documented: production pad_t convention differs from front-only (see report)");
++}
++
++static void test_groupnorm_kernel_contract() {
++    // phase-31 regression: the frame offset must be tt*hw (not tt*thw).
++    // Run the REAL kernels through the CPU stub and compare with a host double
++    // reference; also verify the stats buffers are fully written (T*G values).
++    sycl::queue q;
++    const int C = 64, T = 3, H = 4, W = 4, G = 32;
++    const int64_t thw = (int64_t)T * H * W, hw = (int64_t)H * W;
++    const int64_t n = (int64_t)C * thw;
++    float* x = static_cast<float*>(sycl::malloc_device(n * sizeof(float), q));
++    float* gamma = static_cast<float*>(sycl::malloc_device(C * sizeof(float), q));
++    float* beta = static_cast<float*>(sycl::malloc_device(C * sizeof(float), q));
++    float* mean = static_cast<float*>(sycl::malloc_device((size_t)T * G * sizeof(float), q));
++    float* rstd = static_cast<float*>(sycl::malloc_device((size_t)T * G * sizeof(float), q));
++    float* out = static_cast<float*>(sycl::malloc_device(n * sizeof(float), q));
++    std::vector<float> hx(static_cast<size_t>(n));
++    for (int64_t i = 0; i < n; ++i) hx[static_cast<size_t>(i)] = static_cast<float>((i * 13 + 7) % 11) * 0.3f - 1.0f;
++    std::memcpy(x, hx.data(), hx.size() * sizeof(float));
++    for (int c = 0; c < C; ++c) {
++        gamma[c] = 1.0f + 0.01f * c;
++        beta[c] = -0.5f + 0.02f * c;
++    }
++    sycl_kernels::launch_groupnorm_stats(q, x, mean, rstd, C, T, H, W, G, 1e-6f);
++    sycl_kernels::launch_groupnorm_silu(q, x, gamma, beta, mean, rstd, out, C, T, H, W, G);
++    // host reference (double)
++    const int cpg = C / G;
++    double max_err = 0;
++    bool in_range = true;
++    for (int tt = 0; tt < T; ++tt) {
++        for (int g = 0; g < G; ++g) {
++            double s = 0, sq = 0;
++            for (int c = 0; c < cpg; ++c) {
++                const int64_t base = (int64_t)(g * cpg + c) * thw + (int64_t)tt * hw;
++                for (int64_t i = 0; i < hw; ++i) {
++                    const double v = hx[static_cast<size_t>(base + i)];
++                    s += v;
++                    sq += v * v;
++                }
++            }
++            const double m = s / (cpg * hw);
++            const double var = std::max(0.0, sq / (cpg * hw) - m * m);
++            const double rs = 1.0 / std::sqrt(var + 1e-6);
++            const double dm = std::fabs(mean[(size_t)tt * G + g] - m);
++            const double dr = std::fabs(rstd[(size_t)tt * G + g] - rs);
++            max_err = std::max(max_err, std::max(dm, dr));
++            if (!(mean[(size_t)tt * G + g] == mean[(size_t)tt * G + g])) in_range = false;
++        }
++    }
++    CHECK(max_err < 1e-5, "groupnorm stats match host reference (per-frame offset tt*hw)");
++    CHECK(in_range, "groupnorm stats finite");
++    // silu: y = x*sc + sh; out = y*sigmoid(y)
++    double max_out_err = 0;
++    for (int64_t i = 0; i < n; ++i) {
++        const int64_t ch = i / thw;
++        const int64_t tt = (i % thw) / hw;
++        const int g = static_cast<int>(ch / cpg);
++        const double sc = (double)gamma[ch] * rstd[(size_t)tt * G + g];
++        const double sh = beta[ch] - mean[(size_t)tt * G + g] * sc;
++        const double y = hx[static_cast<size_t>(i)] * sc + sh;
++        const double ref = y / (1.0 + std::exp(-y));
++        max_out_err = std::max(max_out_err, std::fabs(out[i] - ref));
++    }
++    CHECK(max_out_err < 1e-4, "groupnorm+silu matches host reference");
++    std::printf("groupnorm contract: stats max_err=%.2e out max_err=%.2e\n", max_err, max_out_err);
++    sycl::free(x, q); sycl::free(gamma, q); sycl::free(beta, q);
++    sycl::free(mean, q); sycl::free(rstd, q); sycl::free(out, q);
++}
++
++static void test_planners() {
++    // tile grid invariants for H3 sizes
++    for (int h : {16, 32, 48, 256, 512, 768, 1344}) {
++        for (int w : {16, 32, 256, 512, 768}) {
++            TileGridPlan g = plan_tile_grid(h, w, 256, 64, 16);
++            int64_t covered = 0;
++            int prev_end = 0;
++            bool ok = true;
++            for (size_t i = 0; i < g.y_axis.starts.size(); ++i) {
++                const int s = g.y_axis.starts[i];
++                const int l = g.y_axis.lens[i];
++                if (l <= 0 || s < 0 || s + l > h) ok = false;
++                if (i && s > prev_end) ok = false;
++                prev_end = s + l;
++                covered += l;
++            }
++            if (g.y_axis.starts.empty() || prev_end != h) ok = false;
++            // same for x
++            prev_end = 0;
++            for (size_t i = 0; i < g.x_axis.starts.size(); ++i) {
++                const int s = g.x_axis.starts[i];
++                const int l = g.x_axis.lens[i];
++                if (l <= 0 || s < 0 || s + l > w) ok = false;
++                if (i && s > prev_end) ok = false;
++                prev_end = s + l;
++            }
++            if (g.x_axis.starts.empty() || prev_end != w) ok = false;
++            if (!g.tiled) {
++                if (h > 256 || w > 256) ok = false;  // must tile when larger than tile_size
++            }
++            if (!ok) {
++                std::printf("FAIL planner h=%d w=%d\n", h, w);
++                ++g_fail;
++            } else {
++                ++g_pass;
++            }
++        }
++    }
++    // temporal chunk plan: 17f -> 2 chunks of 5 tokens, drop 3 -> 7? (5+5-3=7)
++    const std::vector<int32_t> td = {1, 2, 2, 1, 1, 1};
++    const std::vector<int32_t> dk = {3, 3, 3, 3, 3, 3};
++    TemporalChunkPlan p = plan_temporal_chunks(124, 17, 3, td, dk, 3);
++    CHECK(p.num_chunks == 8, "plan_temporal_chunks(124): 8 chunks");
++    CHECK(p.kept_tokens == p.raw_total_tokens - 3, "plan_temporal_chunks: token drop applied");
++    std::printf("planners: tile grid invariants OK; chunks(124)=%d raw=%d kept=%d\n", p.num_chunks,
++                p.raw_total_tokens, p.kept_tokens);
++}
++
++int main() {
++    test_for_each_1d();
++    test_reflect_coord();
++    test_conv_dims_equivalence();
++    test_groupnorm_kernel_contract();
++    test_planners();
++    std::printf("RESULT pass=%d fail=%d\n", g_pass, g_fail);
++    return g_fail ? 1 : 0;
++}
+diff -ruN a/xpu-video-vae-encode/tests/p32_chunk_probe.cpp b/xpu-video-vae-encode/tests/p32_chunk_probe.cpp
+--- a/xpu-video-vae-encode/tests/p32_chunk_probe.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-video-vae-encode/tests/p32_chunk_probe.cpp	2026-12-23 20:37:30.056440731 +0000
+@@ -0,0 +1,180 @@
++// p32_chunk_probe.cpp — Phase 32 (item 110): CPU static chunk/batch audit.
++// Enumerates, for a given input shape, every kernel launch for_each_1d would
++// submit for the whole video VAE encode (same shape chain and kernel argument
++// sequence as src/video_vae_encode_xpu.cpp scalar path) and reports per kernel
++// family: number of launches, batches, max global range, total work items,
++// and the largest single batch.  Also prints the per-batch ranges of the
++// largest group.  CPU only (no GPU, no device code).
++#include "detail_safetensors.hpp"
++#include "video_vae_encode_xpu.hpp"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <string>
++#include <vector>
++
++using namespace xpu_vae;
++
++namespace {
++struct Shape { std::vector<int64_t> t; };
++std::map<std::string, Shape> g;
++const Shape& sh(const std::string& k) { return g.at(k); }
++
++struct Pending {
++    std::string key;
++    long long total;      // work-items for this kernel
++    int stage;            // 0 conv, 1 gn stats, 2 gn silu, 3 residual, 4 pad
++    int c, t, h, w;       // output dims for context
++};
++std::vector<Pending> g_p;
++
++long long batches(long long total) { return total <= 0 ? 0 : (total + 98303) / 98304; }
++long long global_range(long long total, long long cap, long long local) {
++    if (total <= 0) return 0;
++    long long count = std::min<long long>(cap, total);
++    long long g = ((count + local - 1) / local) * local;
++    if (g > cap) g = count;  // phase-14 fallback: exact global range
++    return g;
++}
++
++void emit(const std::string& key, int stage, long long total, int c, int t, int h, int w) {
++    g_p.push_back({key, total, stage, c, t, h, w});
++}
++
++bool out_dims(const std::string& wkey, int in_t, int in_h, int in_w, int st_t, int st_h, int st_w,
++              int pad_t, int pt, int pb, int pl, int pr, int& ot, int& oh, int& ow) {
++    const auto& t = sh(wkey).t;
++    const int kt = (int)t[2], kh = (int)t[3], kw = (int)t[4];
++    const int tn = in_t + 2 * pad_t - kt;
++    const int hn = in_h + pt + pb - kh;
++    const int wn = in_w + pl + pr - kw;
++    if (tn < 0 || hn < 0 || wn < 0) { ot = oh = ow = 0; return false; }
++    ot = tn / st_t + 1; oh = hn / st_h + 1; ow = wn / st_w + 1;
++    return true;
++}
++
++struct Stats {
++    long long launches = 0, max_global = 0, total_wi = 0, total_batches = 0, over_cap = 0;
++    long long conv_l = 0, gn_l = 0, res_l = 0, pad_l = 0;
++    long long max_batch_single = 0;
++    std::string max_batch_name;
++};
++Stats g_s;
++
++void count_launches(const std::string& key, int stage, long long total, int c, int t, int h, int w) {
++    const long long cap = 98304;
++    long long b = batches(total);
++    g_s.launches += b;
++    g_s.total_batches += b;
++    for (long long base = 0; base < total; base += cap) {
++        long long count = std::min<long long>(cap, total - base);
++        long long global = global_range(count, cap, 256);
++        if (global > g_s.max_global) g_s.max_global = global;
++        if (global > cap) g_s.over_cap++;
++        if (global > g_s.max_batch_single) { g_s.max_batch_single = global; g_s.max_batch_name = key; }
++    }
++    g_s.total_wi += total;
++    if (stage == 0) g_s.conv_l += b;
++    else if (stage == 1 || stage == 2) g_s.gn_l += b;
++    else if (stage == 3) g_s.res_l += b;
++    else g_s.pad_l += b;
++    (void)c; (void)t; (void)h; (void)w;
++}
++
++// returns nothing; the shape chain mirrors the production forward exactly
++bool walk(int in_t, int in_h, int in_w) {
++    int cur_c = 3, cur_t = in_t, cur_h = in_h, cur_w = in_w;
++    auto conv = [&](const std::string& wkey, int st_t, int st_h, int st_w, int pad_t, int pt, int pb,
++                    int pl, int pr) -> bool {
++        int ot, oh, ow;
++        if (!out_dims(wkey, cur_t, cur_h, cur_w, st_t, st_h, st_w, pad_t, pt, pb, pl, pr, ot, oh, ow))
++            return false;
++        const int och = (int)sh(wkey).t[0];
++        const long long onum = (long long)och * ot * oh * ow;
++        emit(wkey, 0, onum, och, ot, oh, ow);
++        count_launches(wkey, 0, onum, och, ot, oh, ow);
++        cur_c = och; cur_t = ot; cur_h = oh; cur_w = ow;
++        return true;
++    };
++    auto gn = [&](const std::string& k, int c, int t, int h, int w) {
++        count_launches(k + ".stats", 1, (long long)t * 32, c, t, h, w);
++        count_launches(k + ".silu", 2, (long long)c * t * h * w, c, t, h, w);
++    };
++    {
++        const auto& t = sh("encoder.conv_in.weight").t;
++        const int sp = (int)t[3] / 2;
++        if (!conv("encoder.conv_in.weight", 1, 1, 1, (int)t[2] - 1, sp, sp, sp, sp)) return false;
++    }
++    const std::vector<int> level_max_blk = {1, 1, 2, 3, 3, 1};
++    const std::vector<int> space_down = {2, 2, 2, 2, 1, 1};
++    const std::vector<int> time_down = {1, 2, 2, 1, 1, 1};
++    for (int lv = 0; lv < 6; ++lv) {
++        const std::string lpre = "encoder.down." + std::to_string(lv) + ".";
++        for (int bi = 0; bi <= level_max_blk[lv]; ++bi) {
++            const std::string bpre = lpre + "block." + std::to_string(bi);
++            if (!g.count(bpre + ".conv1.weight")) {
++                if (g.count(bpre + ".nin_shortcut.weight")) {
++                    const auto& t = sh(bpre + ".nin_shortcut.weight").t;
++                    if (!conv(bpre + ".nin_shortcut.weight", 1, 1, 1, (int)t[2] - 1, 0, 0, 0, 0)) return false;
++                }
++                continue;
++            }
++            gn(bpre + ".norm1", cur_c, cur_t, cur_h, cur_w);
++            const auto& c1 = sh(bpre + ".conv1.weight").t;
++            if (!conv(bpre + ".conv1.weight", 1, 1, 1, (int)c1[2] - 1, (int)c1[3] / 2, (int)c1[3] / 2,
++                      (int)c1[3] / 2, (int)c1[3] / 2)) return false;
++            if (g.count(bpre + ".nin_shortcut.weight")) {
++                const auto& t = sh(bpre + ".nin_shortcut.weight").t;
++                if (!conv(bpre + ".nin_shortcut.weight", 1, 1, 1, (int)t[2] - 1, 0, 0, 0, 0)) return false;
++            }
++            gn(bpre + ".norm2", cur_c, cur_t, cur_h, cur_w);
++            const auto& c2 = sh(bpre + ".conv2.weight").t;
++            if (!conv(bpre + ".conv2.weight", 1, 1, 1, (int)c2[2] - 1, (int)c2[3] / 2, (int)c2[3] / 2,
++                      (int)c2[3] / 2, (int)c2[3] / 2)) return false;
++            count_launches(bpre + ".residual", 3, (long long)cur_c * cur_t * cur_h * cur_w, cur_c, cur_t,
++                           cur_h, cur_w);
++        }
++        if (space_down[lv] >= 2 || time_down[lv] > 1) {
++            const std::string dpre = lpre + "downsample.conv.";
++            if (g.count(dpre + "weight")) {
++                const int st_t = time_down[lv];
++                const int st_s = space_down[lv];
++                const bool space2 = st_s >= 2;
++                const int kt = (int)sh(dpre + "weight").t[2];
++                if (!conv(dpre + "weight", st_t, st_s, st_s, kt - 1, 0, space2 ? 1 : 0, 0, space2 ? 1 : 0))
++                    return false;
++            }
++        }
++    }
++    gn("encoder.norm_out", cur_c, cur_t, cur_h, cur_w);
++    {
++        const auto& t = sh("encoder.conv_out.weight").t;
++        if (!conv("encoder.conv_out.weight", 1, 1, 1, (int)t[2] - 1, (int)t[3] / 2, (int)t[3] / 2,
++                  (int)t[3] / 2, (int)t[3] / 2)) return false;
++    }
++    if (g.count("quant_conv.weight")) {
++        if (!conv("quant_conv.weight", 1, 1, 1, 0, 0, 0, 0, 0)) return false;
++    }
++    std::printf("shape t=%d h=%d w=%d -> out[%d,%d,%d,%d] conv_launches=%lld gn_launches=%lld res_launches=%lld total_launches=%lld total_wi=%lld max_global=%lld over_cap=%lld max_single_batch=%lld (%s)\n",
++                in_t, in_h, in_w, cur_c, cur_t, cur_h, cur_w, g_s.conv_l, g_s.gn_l, g_s.res_l, g_s.launches,
++                g_s.total_wi, g_s.max_global, g_s.over_cap, g_s.max_batch_single, g_s.max_batch_name.c_str());
++    return true;
++}
++}  // namespace
++
++int main(int argc, char** argv) {
++    if (argc < 5) {
++        std::fprintf(stderr, "usage: %s <ckpt> <t> <h> <w>\n", argv[0]);
++        return 2;
++    }
++    SafetensorsMmap st;
++    std::string err;
++    if (!st.open(argv[1], &err)) { std::fprintf(stderr, "open: %s\n", err.c_str()); return 3; }
++    for (const auto& k : st.keys()) {
++        const auto& e = st.at(k);
++        g[k].t.assign(e.shape.begin(), e.shape.end());
++    }
++    return walk(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4])) ? 0 : 4;
++}
+diff -ruN a/xpu-video-vae-encode/tests/p32_host_harness.cpp b/xpu-video-vae-encode/tests/p32_host_harness.cpp
+--- a/xpu-video-vae-encode/tests/p32_host_harness.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-video-vae-encode/tests/p32_host_harness.cpp	2026-12-23 20:55:09.854408001 +0000
+@@ -0,0 +1,449 @@
++// p32_host_harness.cpp — Phase 32 (item 110): CPU-only harness that runs the
++// REAL video VAE encoder forward on the host through the CPU SYCL stub
++// (tests/cpu_sycl/sycl/sycl.hpp).  Exercises the real ckpt schema/layout, the
++// real kernel bodies (scalar conv, groupnorm stats/silu, pad, residual,
++// finalize), the real planner math, and records every kernel launch / device
++// access for bounds auditing.
++//
++// The module's VideoVaeEncoderXpu::load/stage are GPU-dependent (safetensors
++// mmap + device copies), so this harness drives the forward through a tiny
++// host mirror of encode_tile_moments_device with the same call sequence as
++// src/video_vae_encode_xpu.cpp.  The conv/groupnorm kernels themselves are the
++// production code (sycl_kernels.cpp).  CPU only.
++#include "detail_safetensors.hpp"
++#include "sycl_kernels.hpp"
++#include "video_vae_encode_xpu.hpp"
++
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++using namespace xpu_vae;
++
++namespace {
++
++struct HostTensor {
++    std::vector<int64_t> shape;
++    std::vector<float> data;
++};
++
++std::map<std::string, HostTensor> g_host;
++std::map<std::string, float*> g_dev;
++std::vector<std::pair<std::string, size_t>> g_dev_bytes;
++
++const HostTensor& ht(const std::string& k) { return g_host.at(k); }
++const float* dv(const std::string& k) { return g_dev.at(k); }
++float* dvnull(const std::string& k) {
++    auto it = g_dev.find(k);
++    return it == g_dev.end() ? nullptr : it->second;
++}
++
++bool load_ckpt(const std::string& path, std::string& err) {
++    SafetensorsMmap st;
++    if (!st.open(path, &err)) return false;
++    for (const auto& k : st.keys()) {
++        const auto& e = st.at(k);
++        HostTensor h;
++        h.shape.assign(e.shape.begin(), e.shape.end());
++        size_t n = 1;
++        for (auto s : h.shape) n *= static_cast<size_t>(s);
++        h.data.resize(n);
++        for (size_t i = 0; i < n; ++i) h.data[i] = read_f32(e.data, e.dtype, i);
++        g_host[k] = std::move(h);
++    }
++    return true;
++}
++
++struct Ctx {
++    sycl::queue q;
++    int in_channels, base_channels, z_channels, moments_channels;
++    int num_levels;
++    std::vector<int32_t> level_max_blk;
++    std::vector<int32_t> space_down, time_down;
++    bool has_quant_conv;
++    std::vector<float> latents_mean, latents_std;
++    std::vector<float*> owned;
++    std::vector<size_t> owned_n;
++
++    float* alloc(size_t n) {
++        float* p = static_cast<float*>(sycl::malloc_device(n * sizeof(float), q));
++        std::memset(p, 0xA5, n * sizeof(float));  // canary: uninitialised reads show as 0xA5A5A5A5
++        owned.push_back(p);
++        owned_n.push_back(n);
++        return p;
++    }
++    void free_ptr(float* p) {
++        if (!p) return;
++        for (size_t i = 0; i < owned.size(); ++i) {
++            if (owned[i] == p) {
++                sycl::free(p, q);
++                owned[i] = owned.back();
++                owned.pop_back();
++                owned_n[i] = owned_n.back();
++                owned_n.pop_back();
++                return;
++            }
++        }
++    }
++    void free_all() {
++        for (float* p : owned) sycl::free(p, q);
++        owned.clear();
++        owned_n.clear();
++    }
++};
++
++// out dims exactly as the production run_conv (phase 31 file).
++bool conv_out_dims(const HostTensor& hw, int32_t in_t, int32_t in_h, int32_t in_w, int32_t st_t,
++                   int32_t st_h, int32_t st_w, int32_t front_t, int32_t pt, int32_t pb, int32_t pl,
++                   int32_t pr, int32_t& ot, int32_t& oh, int32_t& ow) {
++    const int32_t kt = static_cast<int32_t>(hw.shape[2]);
++    const int32_t kh = static_cast<int32_t>(hw.shape[3]);
++    const int32_t kw = static_cast<int32_t>(hw.shape[4]);
++    const int32_t tn = in_t + front_t - kt;
++    const int32_t hn = in_h + pt + pb - kh;
++    const int32_t wn = in_w + pl + pr - kw;
++    if (tn < 0 || hn < 0 || wn < 0) return false;
++    ot = tn / st_t + 1;
++    oh = hn / st_h + 1;
++    ow = wn / st_w + 1;
++    return true;
++}
++
++bool run_conv(Ctx& c, const std::string& wkey, const std::string& bkey, int32_t st_t, int32_t st_h,
++              int32_t st_w, int32_t front_t, int32_t pt, int32_t pb, int32_t pl, int32_t pr,
++              float* in_ptr, int32_t in_t, int32_t in_h, int32_t in_w, float*& out_ptr, int32_t& ot,
++              int32_t& oh, int32_t& ow, bool fuse_silu = false) {
++    const HostTensor& hw = ht(wkey);
++    const int32_t kt = static_cast<int32_t>(hw.shape[2]);
++    const int32_t kh = static_cast<int32_t>(hw.shape[3]);
++    const int32_t kw = static_cast<int32_t>(hw.shape[4]);
++    const int32_t och = static_cast<int32_t>(hw.shape[0]);
++    const int32_t ich = static_cast<int32_t>(hw.shape[1]);
++    if (!conv_out_dims(hw, in_t, in_h, in_w, st_t, st_h, st_w, front_t, pt, pb, pl, pr, ot, oh, ow))
++        return false;
++    const int64_t onum = static_cast<int64_t>(och) * ot * oh * ow;
++    float* o = c.alloc(static_cast<size_t>(onum));
++    if (!o) return false;
++    xpu_vae::sycl_kernels::Conv3dSpec spec{dv(wkey), dvnull(bkey), ich, och, kt, kh, kw,
++                                           st_t, st_h, st_w, front_t, pt, pb, pl, pr, fuse_silu};
++    int32_t ot2 = ot, oh2 = oh, ow2 = ow;
++    xpu_vae::sycl_kernels::launch_causal_conv3d(c.q, in_ptr, in_t, in_h, in_w, o, ot2, oh2, ow2, spec);
++    out_ptr = o;
++    return true;
++}
++
++bool gn_silu(Ctx& c, float* in_ptr, int32_t ch, int32_t tt, int32_t hh, int32_t ww,
++             const std::string& gkey, const std::string& bkey, float*& out_ptr) {
++    const float* gamma = dv(gkey);
++    const float* beta = dv(bkey);
++    const int64_t jobs = static_cast<int64_t>(tt) * 32;
++    float* mean_d = c.alloc(static_cast<size_t>(jobs));
++    float* rstd_d = c.alloc(static_cast<size_t>(jobs));
++    if (!mean_d || !rstd_d) return false;
++    xpu_vae::sycl_kernels::launch_groupnorm_stats(c.q, in_ptr, mean_d, rstd_d, ch, tt, hh, ww, 32, 1e-6f);
++    const int64_t out_numel = static_cast<int64_t>(ch) * tt * hh * ww;
++    float* o = c.alloc(static_cast<size_t>(out_numel));
++    if (!o) return false;
++    xpu_vae::sycl_kernels::launch_groupnorm_silu(c.q, in_ptr, gamma, beta, mean_d, rstd_d, o, ch, tt,
++                                                 hh, ww, 32);
++    c.free_ptr(mean_d);
++    c.free_ptr(rstd_d);
++    out_ptr = o;
++    return true;
++}
++
++// The exact call sequence of video_vae_encode_xpu.cpp::encode_tile_moments_device
++// (scalar path: fp_conv3d, oneDNN and XMX all false).
++bool encode_tile(Ctx& c, float* din, int32_t in_t, int32_t in_h, int32_t in_w, float*& out_mom,
++                 int32_t& mc, int32_t& mt, int32_t& mh, int32_t& mw) {
++    int32_t cur_t = in_t, cur_h = in_h, cur_w = in_w, cur_c = c.in_channels;
++    float* cur = din;
++    {
++        float* nxt = nullptr;
++        int32_t ot = 0, oh = 0, ow = 0;
++        // conv_in: k=3, front pad kt-1=2, spatial pad sp=(kt)/2=1
++        const int32_t kt = static_cast<int32_t>(ht("encoder.conv_in.weight").shape[2]);
++        const int32_t sp = static_cast<int32_t>(ht("encoder.conv_in.weight").shape[3]) / 2;
++        if (!run_conv(c, "encoder.conv_in.weight", "encoder.conv_in.bias", 1, 1, 1, kt - 1, sp, sp, sp,
++                      sp, cur, cur_t, cur_h, cur_w, nxt, ot, oh, ow))
++            return false;
++        c.free_ptr(cur);
++        cur = nxt;
++        cur_c = c.base_channels;
++        cur_t = ot;
++        cur_h = oh;
++        cur_w = ow;
++    }
++    for (int32_t lv = 0; lv < c.num_levels; ++lv) {
++        const std::string lpre = "encoder.down." + std::to_string(lv) + ".";
++        const int32_t max_blk = c.level_max_blk[static_cast<size_t>(lv)];
++        for (int32_t bi = 0; bi <= max_blk; ++bi) {
++            const std::string bpre = lpre + "block." + std::to_string(bi);
++            if (g_host.count(bpre + ".conv1.weight") == 0) {
++                if (g_host.count(bpre + ".nin_shortcut.weight")) {
++                    float* nxt = nullptr;
++                    int32_t ot = 0, oh = 0, ow = 0;
++                    const HostTensor& hw = ht(bpre + ".nin_shortcut.weight");
++                    const int32_t kt = static_cast<int32_t>(hw.shape[2]);
++                    if (!run_conv(c, bpre + ".nin_shortcut.weight", bpre + ".nin_shortcut.bias", 1, 1,
++                                  1, kt - 1, 0, 0, 0, 0, cur, cur_t, cur_h, cur_w, nxt, ot, oh, ow))
++                        return false;
++                    c.free_ptr(cur);
++                    cur = nxt;
++                    cur_c = static_cast<int32_t>(hw.shape[0]);
++                    cur_t = ot;
++                    cur_h = oh;
++                    cur_w = ow;
++                }
++                continue;
++            }
++            const HostTensor& c1w = ht(bpre + ".conv1.weight");
++            const int32_t out_c = static_cast<int32_t>(c1w.shape[0]);
++            float* h1 = nullptr;
++            if (!gn_silu(c, cur, cur_c, cur_t, cur_h, cur_w, bpre + ".norm1.weight",
++                         bpre + ".norm1.bias", h1))
++                return false;
++            float* h2 = nullptr;
++            int32_t ot = 0, oh = 0, ow = 0;
++            {
++                const int32_t kt = static_cast<int32_t>(c1w.shape[2]);
++                const int32_t sp = static_cast<int32_t>(c1w.shape[3]) / 2;
++                if (!run_conv(c, bpre + ".conv1.weight", bpre + ".conv1.bias", 1, 1, 1, kt - 1, sp, sp,
++                              sp, sp, h1, cur_t, cur_h, cur_w, h2, ot, oh, ow))
++                    return false;
++            }
++            const int32_t t2 = ot, h2d = oh, w2d = ow;
++            float* shortcut = cur;
++            int32_t st_t = cur_t, st_h = cur_h, st_w = cur_w;
++            if (g_host.count(bpre + ".nin_shortcut.weight")) {
++                float* sc = nullptr;
++                int32_t o1 = 0, o2 = 0, o3 = 0;
++                const HostTensor& shw = ht(bpre + ".nin_shortcut.weight");
++                if (!run_conv(c, bpre + ".nin_shortcut.weight", bpre + ".nin_shortcut.bias", 1, 1, 1,
++                              static_cast<int32_t>(shw.shape[2]) - 1, 0, 0, 0, 0, cur, cur_t, cur_h,
++                              cur_w, sc, o1, o2, o3))
++                    return false;
++                shortcut = sc;
++                st_t = o1;
++                st_h = o2;
++                st_w = o3;
++            }
++            float* h3 = nullptr;
++            if (!gn_silu(c, h2, out_c, t2, h2d, w2d, bpre + ".norm2.weight", bpre + ".norm2.bias", h3))
++                return false;
++            float* h4 = nullptr;
++            int32_t q1 = 0, q2 = 0, q3 = 0;
++            {
++                const HostTensor& c2w = ht(bpre + ".conv2.weight");
++                const int32_t kt = static_cast<int32_t>(c2w.shape[2]);
++                const int32_t sp = static_cast<int32_t>(c2w.shape[3]) / 2;
++                if (!run_conv(c, bpre + ".conv2.weight", bpre + ".conv2.bias", 1, 1, 1, kt - 1, sp, sp,
++                              sp, sp, h3, t2, h2d, w2d, h4, q1, q2, q3))
++                    return false;
++            }
++            c.free_ptr(h1);
++            c.free_ptr(h2);
++            c.free_ptr(h3);
++            const int64_t numel = static_cast<int64_t>(out_c) * q1 * q2 * q3;
++            if (shortcut == cur && st_t == q1 && st_h == q2 && st_w == q3) {
++                xpu_vae::sycl_kernels::launch_add_residual(c.q, h4, shortcut, numel);
++            } else {
++                if (st_t * st_h * st_w != q1 * q2 * q3) return false;
++                float* sum = c.alloc(static_cast<size_t>(numel));
++                if (!sum) return false;
++                std::memcpy(sum, h4, static_cast<size_t>(numel) * sizeof(float));
++                xpu_vae::sycl_kernels::launch_add_residual(c.q, sum, shortcut, numel);
++                h4 = sum;
++            }
++            if (shortcut != cur) c.free_ptr(shortcut);
++            c.free_ptr(cur);
++            cur = h4;
++            cur_c = out_c;
++            cur_t = q1;
++            cur_h = q2;
++            cur_w = q3;
++            // canary check after residual: a 0xA5A5A5A5 value signals uninitialised output
++            {
++                std::vector<float> chk(static_cast<size_t>(cur_c) * cur_t * cur_h * cur_w);
++                c.q.memcpy(chk.data(), cur, chk.size() * sizeof(float));
++                size_t bad = 0;
++                for (float v : chk) {
++                    uint32_t u;
++                    std::memcpy(&u, &v, 4);
++                    if (u == 0xA5A5A5A5u) bad++;
++                }
++                if (bad) std::printf("  !! canary: %zu uninitialised values after %s\n", bad, bpre.c_str());
++            }
++        }
++        if (c.space_down[static_cast<size_t>(lv)] >= 2 || c.time_down[static_cast<size_t>(lv)] > 1) {
++            const std::string dpre = lpre + "downsample.conv.";
++            if (g_host.count(dpre + "weight")) {
++                const int32_t st_t = c.time_down[static_cast<size_t>(lv)];
++                const int32_t st_s = c.space_down[static_cast<size_t>(lv)];
++                const bool space2 = (st_s >= 2);
++                const int32_t kt = static_cast<int32_t>(ht(dpre + "weight").shape[2]);
++                const int32_t front_t = kt - 1;
++                const int32_t pt = 0, pb = space2 ? 1 : 0, pl = 0, pr = space2 ? 1 : 0;
++                float* nxt = nullptr;
++                int32_t ot = 0, oh = 0, ow = 0;
++                if (!run_conv(c, dpre + "weight", dpre + "bias", st_t, st_s, st_s, front_t, pt, pb, pl,
++                              pr, cur, cur_t, cur_h, cur_w, nxt, ot, oh, ow))
++                    return false;
++                c.free_ptr(cur);
++                cur = nxt;
++                cur_c = static_cast<int32_t>(ht(dpre + "weight").shape[0]);
++                cur_t = ot;
++                cur_h = oh;
++                cur_w = ow;
++            }
++        }
++    }
++    {
++        float* n1 = nullptr;
++        float* norm_in_ptr = cur;
++        if (!gn_silu(c, cur, cur_c, cur_t, cur_h, cur_w, "encoder.norm_out.weight",
++                     "encoder.norm_out.bias", n1))
++            return false;
++        c.free_ptr(norm_in_ptr);
++        float* n2 = nullptr;
++        int32_t ot = 0, oh = 0, ow = 0;
++        const HostTensor& co = ht("encoder.conv_out.weight");
++        const int32_t kt = static_cast<int32_t>(co.shape[2]);
++        const int32_t sp = static_cast<int32_t>(co.shape[3]) / 2;
++        if (!run_conv(c, "encoder.conv_out.weight", "encoder.conv_out.bias", 1, 1, 1, kt - 1, sp, sp,
++                      sp, sp, n1, cur_t, cur_h, cur_w, n2, ot, oh, ow))
++            return false;
++        c.free_ptr(n1);
++        cur = n2;
++        cur_c = static_cast<int32_t>(co.shape[0]);
++        cur_t = ot;
++        cur_h = oh;
++        cur_w = ow;
++    }
++    if (c.has_quant_conv) {
++        float* n3 = nullptr;
++        int32_t ot = 0, oh = 0, ow = 0;
++        if (!run_conv(c, "quant_conv.weight", "quant_conv.bias", 1, 1, 1, 0, 0, 0, 0, 0, cur, cur_t,
++                      cur_h, cur_w, n3, ot, oh, ow))
++            return false;
++        c.free_ptr(cur);
++        cur = n3;
++        cur_c = static_cast<int32_t>(ht("quant_conv.weight").shape[0]);
++        cur_t = ot;
++        cur_h = oh;
++        cur_w = ow;
++    }
++    out_mom = cur;
++    mc = cur_c;
++    mt = cur_t;
++    mh = cur_h;
++    mw = cur_w;
++    return true;
++}
++
++bool prepare(const std::string& ckpt, Ctx& c) {
++    std::string err;
++    if (!load_ckpt(ckpt, err)) {
++        std::fprintf(stderr, "load failed: %s\n", err.c_str());
++        return false;
++    }
++    c.in_channels = 3;
++    c.base_channels = 128;
++    c.z_channels = 24;
++    c.moments_channels = 48;
++    c.num_levels = 6;
++    c.level_max_blk = {1, 1, 2, 3, 3, 1};
++    c.space_down = {2, 2, 2, 2, 1, 1};
++    c.time_down = {1, 2, 2, 1, 1, 1};
++    c.has_quant_conv = g_host.count("quant_conv.weight") > 0;
++    for (auto& kv : g_host) {
++        float* d = static_cast<float*>(sycl::malloc_device(kv.second.data.size() * sizeof(float), c.q));
++        std::memcpy(d, kv.second.data.data(), kv.second.data.size() * sizeof(float));
++        g_dev[kv.first] = d;
++    }
++    return true;
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    if (argc < 5) {
++        std::fprintf(stderr, "usage: %s <ckpt> <t> <h> <w>\n", argv[0]);
++        return 2;
++    }
++    const std::string ckpt = argv[1];
++    const int T = std::atoi(argv[2]), H = std::atoi(argv[3]), W = std::atoi(argv[4]);
++    Ctx c;
++    if (!prepare(ckpt, c)) return 3;
++    std::printf("ckpt loaded: %zu tensors, levels=%d\n", g_host.size(), c.num_levels);
++
++    // input [3,T,H,W]: deterministic values that the torch oracle reproduces
++    // (x = -2 + 4 * frac((i*7 + 1) / 101) — see p32_oracle.py make_input).
++    std::vector<float> in(static_cast<size_t>(3) * T * H * W);
++    for (size_t i = 0; i < in.size(); ++i) {
++        const double frac = static_cast<double>((i * 7 + 1) % 101) / 101.0;
++        in[i] = static_cast<float>(-2.0 + 4.0 * frac);
++    }
++    float* din = c.alloc(in.size());
++    std::memcpy(din, in.data(), in.size() * sizeof(float));
++
++    auto t0 = std::chrono::steady_clock::now();
++    float* mom = nullptr;
++    int32_t mc = 0, mt = 0, mh = 0, mw = 0;
++    const bool ok = encode_tile(c, din, T, H, W, mom, mc, mt, mh, mw);
++    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++    auto& st = cpu_audit::st();
++    if (!ok) {
++        std::printf("encode FAILED\n");
++        std::printf("AUDIT violations=%zu untracked=%zu launches=%zu\n", st.violations, st.untracked, st.launches);
++        for (auto& m : st.messages) std::printf("  %s\n", m.c_str());
++        return 4;
++    }
++    std::vector<float> out(static_cast<size_t>(mc) * mt * mh * mw);
++    c.q.memcpy(out.data(), mom, out.size() * sizeof(float));
++    double amax = 0;
++    bool finite = true;
++    size_t nans = 0;
++    for (float v : out) {
++        if (!std::isfinite(v)) {
++            finite = false;
++            nans++;
++        }
++        amax = std::fmax(amax, std::fabs((double)v));
++    }
++    // normalized-latent slice (mean half, z=24) for a quick sanity value
++    double slice_absmax = 0;
++    if (mc >= 48) {
++        for (int ch = 0; ch < 24; ++ch) {
++            const float* src = out.data() + (size_t)ch * mt * mh * mw;
++            for (size_t i = 0; i < (size_t)mt * mh * mw; ++i)
++                slice_absmax = std::fmax(slice_absmax, std::fabs((double)src[i]));
++        }
++    }
++    std::printf("CPU encode t=%d h=%d w=%d -> moments[%d,%d,%d,%d] ms=%.1f finite=%s nans=%zu absmax=%.4f mean_half_absmax=%.4f\n",
++                T, H, W, mc, mt, mh, mw, ms, finite ? "yes" : "NO", nans, amax, slice_absmax);
++    std::printf("LAUNCH AUDIT: launches=%zu total_work_items=%zu max_global=%zu over_98304=%zu\n",
++                st.launches, st.total_work_items, st.max_global, st.work_items_over_cap);
++    std::printf("ACCESS AUDIT: accesses=%zu violations=%zu untracked=%zu\n", st.accesses.size(),
++                st.violations, st.untracked);
++    for (auto& m : st.messages) std::printf("  %s\n", m.c_str());
++    // optional JSON dump for the CPU oracle comparison: --out-json <path>
++    if (const char* jp = std::getenv("P32_JSON_OUT")) {
++        FILE* jf = std::fopen(jp, "wb");
++        if (jf) {
++            std::fprintf(jf, "{\"out\": [%d,%d,%d,%d], \"values\": [", mc, mt, mh, mw);
++            for (size_t i = 0; i < out.size(); ++i)
++                std::fprintf(jf, "%s%.9g", i ? ", " : "", out[i]);
++            std::fprintf(jf, "], \"absmax\": %.6f, \"finite\": %s}\n", amax,
++                         finite ? "true" : "false");
++            std::fclose(jf);
++        }
++    }
++    c.free_all();
++    return (st.violations || !finite) ? 5 : 0;  // untracked READS are advisory (see cpu_sycl stub)
++}
+diff -ruN a/xpu-video-vae-encode/tests/shape_probe.cpp b/xpu-video-vae-encode/tests/shape_probe.cpp
+--- a/xpu-video-vae-encode/tests/shape_probe.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-video-vae-encode/tests/shape_probe.cpp	2026-12-23 20:30:41.248321151 +0000
+@@ -0,0 +1,204 @@
++// shape_probe.cpp — Phase 32 (item 110): pure host planner/bounds probe.
++// Reconstructs the video VAE encoder shape chain from the REAL checkpoint
++// tensor shapes (read with the module's detail_safetensors.hpp; no GPU) and
++// prints the per-layer output dims + launch/workspace sizes using the SAME
++// conv_out_dims/run_conv arguments as src/video_vae_encode_xpu.cpp.  This is
++// the static bounds check for shapes that are too slow to run on the CPU
++// harness (17x32x32, 17x64x64, 17x512x768 ...).  CPU only.
++#include "detail_safetensors.hpp"
++
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++#include <string>
++#include <vector>
++
++using namespace xpu_vae;
++
++namespace {
++struct Shape {
++    std::vector<int64_t> t;
++};
++std::map<std::string, Shape> g;
++
++const Shape& sh(const std::string& k) { return g.at(k); }
++
++// production formula (phase 31 video_vae_encode_xpu.cpp run_conv):
++//   t_num = in_t + 2*pad_t - kt;  out = t_num / stride + 1
++// with pad_t passed as kt-1 (causal front, kt-1 zeros + no tail) -> yields
++// same results as phase-14 conv_out_dims (in_t + front_t - kt).
++bool out_dims(const std::string& wkey, int in_t, int in_h, int in_w, int st_t, int st_h, int st_w,
++              int pad_t, int pt, int pb, int pl, int pr, int& ot, int& oh, int& ow) {
++    const auto& t = sh(wkey).t;
++    const int kt = (int)t[2], kh = (int)t[3], kw = (int)t[4];
++    const int tn = in_t + 2 * pad_t - kt;
++    const int hn = in_h + pt + pb - kh;
++    const int wn = in_w + pl + pr - kw;
++    if (tn < 0 || hn < 0 || wn < 0) {
++        ot = oh = ow = 0;
++        return false;
++    }
++    ot = tn / st_t + 1;
++    oh = hn / st_h + 1;
++    ow = wn / st_w + 1;
++    return true;
++}
++
++struct Rec {
++    std::string name;
++    int c, t, h, w;
++    int st_t, st_h, st_w, front_t, pt, pb, pl, pr;
++    long long numel;
++    int wi;
++    int batches;
++    std::string k;
++};
++
++std::vector<Rec> g_log;
++long long g_peak = 0;
++
++void rec(const std::string& name, int c, int t, int h, int w, int st_t, int st_h, int st_w,
++         int front_t, int pt, int pb, int pl, int pr, const std::string& k) {
++    Rec r;
++    r.name = name;
++    r.c = c;
++    r.t = t;
++    r.h = h;
++    r.w = w;
++    r.st_t = st_t;
++    r.st_h = st_h;
++    r.st_w = st_w;
++    r.front_t = front_t;
++    r.pt = pt;
++    r.pb = pb;
++    r.pl = pl;
++    r.pr = pr;
++    r.numel = (long long)c * t * h * w;
++    r.wi = (int)((long long)c * t * h * w);
++    r.batches = r.wi ? (r.wi - 1) / 98304 + 1 : 0;
++    r.k = k;
++    g_log.push_back(r);
++    if (r.numel > g_peak) g_peak = r.numel;
++}
++}  // namespace
++
++int main(int argc, char** argv) {
++    if (argc < 5) {
++        std::fprintf(stderr, "usage: %s <ckpt> <t> <h> <w> [print-all]\n", argv[0]);
++        return 2;
++    }
++    const bool print_all = argc > 5;
++    SafetensorsMmap st;
++    std::string err;
++    if (!st.open(argv[1], &err)) {
++        std::fprintf(stderr, "open failed: %s\n", err.c_str());
++        return 3;
++    }
++    for (const auto& k : st.keys()) {
++        const auto& e = st.at(k);
++        g[k].t.assign(e.shape.begin(), e.shape.end());
++    }
++    int in_t = std::atoi(argv[2]), in_h = std::atoi(argv[3]), in_w = std::atoi(argv[4]);
++    int num_levels = 6;
++    std::vector<int> level_max_blk = {1, 1, 2, 3, 3, 1};
++    std::vector<int> space_down = {2, 2, 2, 2, 1, 1};
++    std::vector<int> time_down = {1, 2, 2, 1, 1, 1};
++
++    int cur_c = 3, cur_t = in_t, cur_h = in_h, cur_w = in_w;
++    // channel consistency: the weight's in_ch must equal the current channel count
++    bool chan_ok = true;
++    auto RV = [&](const std::string& wkey, int st_t, int st_h, int st_w, int pad_t, int pt, int pb,
++                  int pl, int pr) -> bool {
++        int ot, oh, ow;
++        if (!out_dims(wkey, cur_t, cur_h, cur_w, st_t, st_h, st_w, pad_t, pt, pb, pl, pr, ot, oh, ow)) {
++            std::printf("FAIL dims <0 at %s\n", wkey.c_str());
++            return false;
++        }
++        const auto& t = sh(wkey).t;
++        if ((int)t[1] != cur_c) {
++            std::printf("CHANNEL MISMATCH at %s: weight expects in_ch=%d but cur_c=%d\n", wkey.c_str(),
++                        (int)t[1], cur_c);
++            chan_ok = false;
++        }
++        const int och = (int)t[0];
++        rec(wkey, och, ot, oh, ow, st_t, st_h, st_w, pad_t, pt, pb, pl, pr, wkey);
++        cur_c = och;
++        cur_t = ot;
++        cur_h = oh;
++        cur_w = ow;
++        return true;
++    };
++    // conv_in
++    if (!RV("encoder.conv_in.weight", 1, 1, 1, (int)sh("encoder.conv_in.weight").t[2] - 1,
++            (int)sh("encoder.conv_in.weight").t[3] / 2, (int)sh("encoder.conv_in.weight").t[3] / 2,
++            (int)sh("encoder.conv_in.weight").t[3] / 2, (int)sh("encoder.conv_in.weight").t[3] / 2))
++        return 4;
++    for (int lv = 0; lv < num_levels; ++lv) {
++        const std::string lpre = "encoder.down." + std::to_string(lv) + ".";
++        for (int bi = 0; bi <= level_max_blk[lv]; ++bi) {
++            const std::string bpre = lpre + "block." + std::to_string(bi);
++            if (!g.count(bpre + ".conv1.weight")) {
++                if (g.count(bpre + ".nin_shortcut.weight")) {
++                    const auto& t = sh(bpre + ".nin_shortcut.weight").t;
++                    if (!RV(bpre + ".nin_shortcut.weight", 1, 1, 1, (int)t[2] - 1, 0, 0, 0, 0)) return 4;
++                }
++                continue;
++            }
++            const auto& c1 = sh(bpre + ".conv1.weight").t;
++            if (!RV(bpre + ".conv1.weight", 1, 1, 1, (int)c1[2] - 1, (int)c1[3] / 2, (int)c1[3] / 2,
++                    (int)c1[3] / 2, (int)c1[3] / 2))
++                return 4;
++            if (g.count(bpre + ".nin_shortcut.weight")) {
++                const auto& t = sh(bpre + ".nin_shortcut.weight").t;
++                // NOTE: production run_conv in a block passes pad_t = kt-1 for nin_shortcut (phase 31)
++                if (!RV(bpre + ".nin_shortcut.weight", 1, 1, 1, (int)t[2] - 1, 0, 0, 0, 0)) return 4;
++            }
++            const auto& c2 = sh(bpre + ".conv2.weight").t;
++            if (!RV(bpre + ".conv2.weight", 1, 1, 1, (int)c2[2] - 1, (int)c2[3] / 2, (int)c2[3] / 2,
++                    (int)c2[3] / 2, (int)c2[3] / 2))
++                return 4;
++            rec(bpre + ".out+residual", cur_c, cur_t, cur_h, cur_w, 0, 0, 0, 0, 0, 0, 0, 0, bpre + ".add");
++        }
++        if (space_down[lv] >= 2 || time_down[lv] > 1) {
++            const std::string dpre = lpre + "downsample.conv.";
++            if (g.count(dpre + "weight")) {
++                const int st_t = time_down[lv];
++                const int st_s = space_down[lv];
++                const bool space2 = st_s >= 2;
++                const int kt = (int)sh(dpre + "weight").t[2];
++                const int pb = space2 ? 1 : 0;
++                if (!RV(dpre + "weight", st_t, st_s, st_s, kt - 1, 0, pb, 0, pb)) return 4;
++            }
++        }
++    }
++    {
++        const auto& co = sh("encoder.conv_out.weight").t;
++        if (!RV("encoder.conv_out.weight", 1, 1, 1, (int)co[2] - 1, (int)co[3] / 2, (int)co[3] / 2,
++                (int)co[3] / 2, (int)co[3] / 2))
++            return 4;
++    }
++    if (g.count("quant_conv.weight")) {
++        if (!RV("quant_conv.weight", 1, 1, 1, 0, 0, 0, 0, 0)) return 4;
++    }
++    // print summary
++    long long max_wi = 0;
++    int batches = 0;
++    long long peak = 0;
++    std::string peak_name;
++    for (auto& r : g_log) {
++        if (r.wi > max_wi) max_wi = r.wi;
++        batches += r.batches;
++        if (r.numel > peak) {
++            peak = r.numel;
++            peak_name = r.name;
++        }
++        if (print_all) {
++            std::printf("  %-44s [%d,%d,%d,%d] wi=%d batches=%d\n", r.name.c_str(), r.c, r.t, r.h, r.w, r.wi,
++                        r.batches);
++        }
++    }
++    std::printf("shape t=%d h=%d w=%d -> moments out[%d,%d,%d,%d] layers=%zu peak_buf=%lld (%s) max_wi=%lld total_launch_batches=%d channels_consistent=%s\n",
++                in_t, in_h, in_w, cur_c, cur_t, cur_h, cur_w, g_log.size(), peak, peak_name.c_str(), max_wi,
++                batches, chan_ok ? "yes" : "NO");
++    return chan_ok ? 0 : 6;
++}

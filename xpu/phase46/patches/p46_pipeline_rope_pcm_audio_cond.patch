@@ -1,0 +1,1137 @@
+--- a/xpu-pipeline/include/dit_adapter.hpp
++++ b/xpu-pipeline/include/dit_adapter.hpp
+@@ -61,8 +61,16 @@
+     int32_t hidden_size = 0;
+ 
+     // Optional conditioning latent inputs (ref media; nullptr for T2VA).
++    // phase 46 (item 132): cond rows are wired into the P6 packed layout when
++    // the caller's H3SegmentDesc table contains CondVideo / RefAudio segments.
++    // cond_video is the C-major video latent [24, T_c, h, w] (same layout as
++    // hidden) for each CondVideo latent block; cond_audio is the audio latent
++    // [32, 2, T] for the RefAudio block.  *_numel: total floats of the pointer
++    // (0 = derive from the segment row counts: rows * 96 / rows * 32).
+     const float* cond_video = nullptr;
+     const float* cond_audio = nullptr;
++    size_t cond_video_numel = 0;
++    size_t cond_audio_numel = 0;
+     const H3SegmentDesc* segments = nullptr;
+     int32_t n_segments = 0;
+ 
+@@ -393,6 +401,13 @@
+                       const int32_t* aud_rows, int na, void* out_video_f32,
+                       void* out_audio_f32, double* ms) = nullptr;
+     const char* (*last_error)(void* user) = nullptr;
++    // phase 46 (item 132): checkpoint rope.inv_freq [16] f32 (optional).  The
++    // runtime reads it from the safetensors header when it opens the
++    // checkpoint; returns true and fills inv_freq when present.  When the
++    // runtime does not provide it, P6DiTBackend needs set_rope_inv_freq()
++    // (host tests) and otherwise fails closed on forward (a zero RoPE table
++    // would silently disable RoPE).
++    bool (*rope_inv_freq)(void* user, float* inv_freq16) = nullptr;
+     void* user = nullptr;          // opaque runtime state (p6 handle etc.)
+ };
+ 
+@@ -404,6 +419,59 @@
+ extern "C" bool p6dit_runtime_available() __attribute__((weak));
+ extern "C" const P6DiTRuntime* p6dit_runtime() __attribute__((weak));
+ 
++// ===========================================================================
++// Phase 46 (item 132): P6DiTBackend RoPE tables (runtime fill)
++// ===========================================================================
++//
++// The validated DiT (xpu/phase6/p6_dit.cpp p6_upload) consumes per-row cos/sin
++// tables [S, 48] f32 (3 position axes x 16 rotary dims, split-half RoPE, ROT_DIM
++// = 96) and the text-row tables [text_len, 48] via p6_text_rope.  Phase 45
++// passed cosf = sinf = nullptr to p6_upload (zero tables => no RoPE).  Phase 46
++// fills the tables here, on the host, from
++//   * the checkpoint rope.inv_freq [16] f32 (read by the runtime/SYCL side),
++//   * the latent geometry (text_len, latent_t/h/w, audio_t) and the validated
++//     PackedLayout position grid: text rows are (t=arange(text_len), h=0, w=0),
++//     audio rows are channel-major stereo (t advances, w pinned to the frame
++//     grid extremes, h=0), video rows are the 2x2-patch frame grid (t from the
++//     video t-spans, h/w from the area-normalised frame grid) with the cursor
++//     offset = text_len + audio_rows (the target-audio segment precedes video).
++// All math is float64 like xpu/phase6/p6_layout.py (rope_cos_sin), so the
++// tables are identical to the validated Python orchestrator's.
++constexpr int32_t kP6RoPEHalf = 16;              // inv_freq [16]
++constexpr int32_t kP6RoPEDim = 3 * kP6RoPEHalf;  // cos/sin [S, 48] per row
++constexpr int32_t kP6RoPEAxes = 3;
++
++// The PackedLayout position grid for the T2VA layout [text | audio | video]
++// (no cond rows): positions [S, 3] float64 per packed row (t, h, w), and the
++// text-row positions [text_len, 3] float64 (t=arange, h=0, w=0).
++struct P6RoPEPlan {
++    std::vector<double> positions;       // [rows, 3] float64
++    int32_t rows = 0;
++    std::vector<double> text_positions;  // [text_rows, 3] float64
++    int32_t text_rows = 0;
++};
++
++// Build the PackedLayout position grid (validated p6_layout.py semantics).
++// Returns false (err) on invalid geometry.
++bool p6_rope_positions(int32_t text_len, int32_t latent_t, int32_t latent_h,
++                       int32_t latent_w, int32_t audio_t, P6RoPEPlan* out,
++                       std::string* err);
++
++// cos/sin [rows, 48] f32 tables from positions + inv_freq [16]
++// (rope_cos_sin): per_axis = pos[:, axis] * inv_freq[j]; half = concat(axes);
++// cos = cos(half), sin = sin(half).
++// Same, but with the caller's segment table: cond rows (CondVideo / RefAudio)
++// get the validated cond position grid (CondVideo = keyframe-style cond block
++// at cond_t = text_len + FRAME_RESCALE * sub_index; RefAudio = audio grid at
++// cursor = text_len).
++struct DiTForwardArgs;
++bool p6_rope_positions_segments(const DiTForwardArgs& args, int32_t audio_t,
++                                P6RoPEPlan* out, std::string* err);
++
++bool p6_rope_cos_sin(const std::vector<double>& positions, int32_t rows,
++                     const float* inv_freq16, std::vector<float>* cosf,
++                     std::vector<float>* sinf, std::string* err);
++
+ // Hidden sizes / row widths of the validated H3 DiT (xpu/phase6/p6_dit.cpp
+ // HIDDEN / VIDEO_OUT / AUDIO_OUT): video latent rows are 96 floats, audio
+ // latent rows are 32 floats; the model hidden size is 5376.
+@@ -440,6 +508,41 @@
+     int nlayers() const;
+     int runtime_calls() const;
+ 
++    // phase 46 (item 132): checkpoint rope.inv_freq [16] f32.  The SYCL
++    // runtime reads it from the safetensors header at open(); on the host the
++    // tests inject it with set_rope_inv_freq().  rope_inv_freq_ok() tells
++    // whether the RoPE tables can be filled.
++    bool set_rope_inv_freq(const float* inv_freq16);
++    bool rope_inv_freq_ok() const;
++    // phase 46: audio latent frames (audio_t = audio_rows / 2) for the RoPE
++    // audio row grid.  The seam's DiTForwardArgs.audio_t is used when set;
++    // this is the fallback the pipeline sets once via the adapter.
++    void set_audio_frames(int32_t audio_t);
++    // phase 46: RoPE tables built for the last forward (diagnostics / tests):
++    // cos/sin [S,48] as passed to the runtime upload(); text cos/sin
++    // [text_len,48] as passed to text_rope().  Empty until a forward with a
++    // valid inv_freq ran.
++    const std::vector<float>& last_rope_cos() const;
++    const std::vector<float>& last_rope_sin() const;
++    const std::vector<float>& last_text_rope_cos() const;
++    const std::vector<float>& last_text_rope_sin() const;
++    bool last_text_rope_uploaded() const;
++    // phase 46: audio-tail + cond-row interface: report the packed layout the
++    // backend uses for the given latent geometry (rows and segments) without
++    // touching the device; returns false (err) on invalid geometry.
++    struct LayoutInfo {
++        int32_t seq_len = 0;   // S = text_len + cond_rows + audio_rows + video_rows
++        int32_t video_rows = 0;
++        int32_t audio_rows = 0;
++        int32_t cond_video_rows = 0;
++        int32_t cond_audio_rows = 0;
++        int32_t text_rows = 0;
++        int32_t M = 0;         // unique-t table size
++        int32_t n_segments = 0;
++    };
++    bool describe_layout(const DiTForwardArgs& args, LayoutInfo* out,
++                         std::string* err) const;
++
+ private:
+     struct Impl;
+     Impl* impl_ = nullptr;
+--- a/xpu-pipeline/include/stage_plan_manager.hpp
++++ b/xpu-pipeline/include/stage_plan_manager.hpp
+@@ -163,6 +163,50 @@
+     sycl::queue* q_ = nullptr;
+ };
+ 
++// ---------------------------------------------------------------------------
++// Phase 46 (item 132): host-visible (pinned) SYCL allocator for the Stage D
++// PCM path.  sycl::malloc_host gives host-visible USM that the device kernel
++// can write and the host (HostMux) can read without an extra copy; the
++// Stage D PCM buffer is allocated with this allocator when a queue is bound
++// (PCM is small: 2*T_a*800*4 bytes = 128 KB per latent frame).  fallback
++// (q_ == nullptr): host malloc.  Same failure semantics as the other
++// allocators (nullptr + err on failure; free(nullptr) no-op).
++// ---------------------------------------------------------------------------
++class SyclStageHostBufferAllocator : public StageBufferAllocator {
++public:
++    explicit SyclStageHostBufferAllocator(sycl::queue* q = nullptr) : q_(q) {}
++    void bind_queue(sycl::queue& q) noexcept { q_ = &q; }
++    void* alloc(const std::string& name, size_t bytes,
++                std::string* err) override;
++    void free(void* handle) override;
++    bool host_visible() const noexcept { return true; }
++
++private:
++    sycl::queue* q_ = nullptr;
++};
++
++// ---------------------------------------------------------------------------
++// Phase 46 (item 132): host-visible PCM copy for the audio decode -> mux path.
++//
++// The audio VAE decode writes PCM into a device buffer (allocated through the
++// Stage D allocator).  HostMux (xpu_missing::Muxer) reads PCM on the host, so
++// the pipeline needs a host-visible copy: either the PCM buffer itself is
++// host-visible (SyclStageHostBufferAllocator -> sycl::malloc_host: the kernel
++// can write it directly), or a device PCM buffer is copied to a host-visible
++// staging buffer with "PcmHostCopy" (queue memcpy + wait).
++//
++// pcm_copy_device_to_host(): copies `samples` floats from a device PCM pointer
++// to a host-visible destination (caller-allocated; must be host-visible USM or
++// plain host memory).  Wait: the copy is synchronous (in-order queue).
++// On the host stub (q == nullptr) the copy is a plain memcpy.
++// Returns false + err on null pointers / copy failure.  The queue overload is
++// the one the SYCL path uses; the no-queue overload is the host stub.
++bool pcm_copy_device_to_host(const float* device_pcm, float* host_pcm,
++                             size_t samples, std::string* err);
++bool pcm_copy_device_to_host(sycl::queue* q, const float* device_pcm,
++                             float* host_pcm, size_t samples,
++                             std::string* err);
++
+ // ===========================================================================
+ // Stage plan manager (load / unload / reuse per stage)
+ // ===========================================================================
+--- a/xpu-pipeline/src/dit_adapter.cpp
++++ b/xpu-pipeline/src/dit_adapter.cpp
+@@ -6,6 +6,8 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <sstream>
+ 
+@@ -493,6 +495,16 @@
+     int last_forward_calls = 0;
+     void* open_user = nullptr;
+     std::string last_embed;   // fingerprint for host tests (not device data)
++    // phase 46 (item 132): RoPE (checkpoint rope.inv_freq [16] f32 + tables),
++    // audio latent frames fallback, cond-row geometry and the last-forward
++    // diagnostics.
++    bool have_inv_freq = false;
++    float inv_freq[16] = {0};
++    int32_t audio_frames_hint = 0;
++    int32_t last_cond_video_rows = 0, last_cond_audio_rows = 0;
++    std::vector<float> last_cosf, last_sinf;          // [S,48]
++    std::vector<float> last_tcosf, last_tsinf;        // [text_len,48]
++    bool text_rope_uploaded = false;
+ };
+ 
+ P6DiTBackend::P6DiTBackend(const P6DiTRuntime* runtime)
+@@ -528,6 +540,102 @@
+ int P6DiTBackend::nlayers() const { return impl_ ? impl_->nlayers : 0; }
+ int P6DiTBackend::runtime_calls() const { return impl_ ? impl_->calls : 0; }
+ 
++bool P6DiTBackend::set_rope_inv_freq(const float* inv_freq16) {
++    if (!impl_) impl_ = new Impl();
++    if (!inv_freq16) { impl_->have_inv_freq = false; return false; }
++    bool ok = true;
++    for (int32_t i = 0; i < kP6RoPEHalf; ++i) {
++        impl_->inv_freq[i] = inv_freq16[i];
++        if (!std::isfinite(inv_freq16[i])) ok = false;
++    }
++    impl_->have_inv_freq = ok;
++    return ok;
++}
++bool P6DiTBackend::rope_inv_freq_ok() const {
++    return impl_ && impl_->have_inv_freq;
++}
++void P6DiTBackend::set_audio_frames(int32_t audio_t) {
++    if (!impl_) impl_ = new Impl();
++    impl_->audio_frames_hint = audio_t > 0 ? audio_t : 0;
++}
++const std::vector<float>& P6DiTBackend::last_rope_cos() const {
++    static const std::vector<float> kEmpty;
++    return impl_ ? impl_->last_cosf : kEmpty;
++}
++const std::vector<float>& P6DiTBackend::last_rope_sin() const {
++    static const std::vector<float> kEmpty;
++    return impl_ ? impl_->last_sinf : kEmpty;
++}
++const std::vector<float>& P6DiTBackend::last_text_rope_cos() const {
++    static const std::vector<float> kEmpty;
++    return impl_ ? impl_->last_tcosf : kEmpty;
++}
++const std::vector<float>& P6DiTBackend::last_text_rope_sin() const {
++    static const std::vector<float> kEmpty;
++    return impl_ ? impl_->last_tsinf : kEmpty;
++}
++bool P6DiTBackend::last_text_rope_uploaded() const {
++    return impl_ && impl_->text_rope_uploaded;
++}
++
++// phase 46: cond-row geometry helper.  The caller's segments (if any) are the
++// source of truth for the packed layout; cond rows are the H3SegmentKind::
++// CondVideo (tag 0, label max(t_v,0.999)) and RefAudio (tag 2, label
++// max(t_a,1.0)) segments.  The seam's hidden buffer carries the video latent
++// [24,T,h,w] followed by the audio latent tail [32,2,T_a] (T_a = audio_rows/2);
++// the cond latents are the optional `cond_video` / `cond_audio` pointers, laid
++// out like the target latents (video latent C-major, audio latent [32,2,T]).
++// This helper validates the segment table against the seam geometry and
++// returns the row ranges of the cond segments (in packed row order).
++struct P6CondRows {
++    int32_t n_cond_video = 0, n_cond_audio = 0;
++    int32_t cond_video_start = 0, cond_video_stop = 0;   // first CondVideo run
++    int32_t cond_audio_start = 0, cond_audio_stop = 0;   // first RefAudio run
++    int32_t cond_total = 0;
++};
++static bool p6_cond_rows_from_segments(const DiTForwardArgs& args,
++                                       int32_t text_len, int32_t audio_rows,
++                                       int32_t video_rows, P6CondRows* out,
++                                       std::string* err) {
++    *out = P6CondRows{};
++    if (args.n_segments <= 0 || !args.segments) return true;
++    const int32_t base_rows = text_len + audio_rows + video_rows;
++    // The segment table describes the full packed layout [text | cond | audio
++    // | video]: it must be a contiguous partition of [0, S) where S is the sum
++    // of the segment lengths; cond rows are the CondVideo/RefAudio segments
++    // (validated p6_layout SEG_TAG: cond -> tag 0, cond_audio/ref_audio -> 2).
++    int32_t covered = 0;
++    for (int32_t i = 0; i < args.n_segments; ++i) {
++        const H3SegmentDesc& sd = args.segments[i];
++        if (sd.start < 0 || sd.stop < sd.start || sd.start != covered) {
++            if (err) *err = "P6DiTBackend: segment table is not a contiguous "
++                            "partition ([text|cond|audio|video])";
++            return false;
++        }
++        const auto k = static_cast<H3SegmentKind>(sd.kind_code);
++        if (k == H3SegmentKind::CondVideo) {
++            if (out->n_cond_video == 0) {
++                out->cond_video_start = sd.start;
++                out->cond_video_stop = sd.stop;
++            }
++            out->n_cond_video += sd.stop - sd.start;
++        } else if (k == H3SegmentKind::RefAudio) {
++            if (out->n_cond_audio == 0) {
++                out->cond_audio_start = sd.start;
++                out->cond_audio_stop = sd.stop;
++            }
++            out->n_cond_audio += sd.stop - sd.start;
++        }
++        covered = sd.stop;
++    }
++    out->cond_total = out->n_cond_video + out->n_cond_audio;
++    if (covered != base_rows + out->cond_total) {
++        if (err) *err = "P6DiTBackend: segments do not cover S rows";
++        return false;
++    }
++    return true;
++}
++
+ bool P6DiTBackend::probe(const std::string& safetensors_path, std::string* err) {
+     if (!impl_ || !impl_->rt) {
+         return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
+@@ -549,6 +657,16 @@
+     impl_->probed = true;
+     impl_->staged = false;
+     impl_->nlayers = 50;
++    // phase 46: the runtime can supply the checkpoint rope.inv_freq [16]
++    // (read from the safetensors header at open).  When present, keep it for
++    // the RoPE tables; when absent the host tests inject it explicitly and a
++    // runtime without it fails closed in forward().
++    if (rt->rope_inv_freq) {
++        float f[16] = {0};
++        if (rt->rope_inv_freq(rt->user, f)) {
++            set_rope_inv_freq(f);
++        }
++    }
+     if (err) err->clear();
+     return true;
+ }
+@@ -598,6 +716,13 @@
+     impl_->open_user = user;
+     impl_->opened = true;
+     impl_->staged = true;
++    // phase 46: after open the runtime can supply the checkpoint rope.inv_freq
++    // (read from the safetensors header by open()).  Pick it up now so the
++    // diagnostic rope_inv_freq_ok() reflects the runtime state.
++    if (rt->rope_inv_freq && user) {
++        float f[16] = {0};
++        if (rt->rope_inv_freq(user, f)) set_rope_inv_freq(f);
++    }
+     if (err) err->clear();
+     return true;
+ }
+@@ -690,7 +815,9 @@
+     std::vector<float> labels;
+     labels.push_back(tv);
+     if (std::fabs(tv - ta) > 1e-6f) labels.push_back(ta);
+-    // cond labels (only if the caller supplies conditioning rows).
++    // cond labels (only if the caller supplies conditioning rows): validated
++    // p6_layout build_t_rows: cond/ref_img rows use max(t_v, VISUAL_COND=0.999),
++    // cond_audio/ref_audio rows use max(t_a, AUDIO_COND=1.0).
+     bool have_cond_video = false, have_cond_audio = false;
+     for (int32_t i = 0; i < args.n_segments; ++i) {
+         const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
+@@ -722,11 +849,9 @@
+             const H3SegmentDesc& s = args.segments[i];
+             const auto k = static_cast<H3SegmentKind>(s.kind_code);
+             float lab = tv;
+-            if (k == H3SegmentKind::Audio || k == H3SegmentKind::RefAudio) lab = ta;
++            if (k == H3SegmentKind::Audio) lab = ta;
+             if (k == H3SegmentKind::CondVideo) lab = std::max(tv, 0.999f);
+-            if (k == H3SegmentKind::RefAudio &&
+-                s.kind_code == static_cast<int32_t>(H3SegmentKind::RefAudio))
+-                lab = std::max(ta, 1.0f);
++            if (k == H3SegmentKind::RefAudio) lab = std::max(ta, 1.0f);
+             push(s.start, s.stop, lab, p6_tag_of_kind(s.kind_code));
+         }
+     } else {
+@@ -788,8 +913,246 @@
+     return r;
+ }
+ 
++
++// ---- phase 46: PackedLayout position grid + RoPE tables ---------------------
++// Validated p6_layout.py semantics (rope_cos_sin / rope_cos_sin_text /
++// _frame_grid / _audio_grid / _video_grid / _video_t_grid / _video_t_spans).
++// Mirrors the Python float64 arithmetic so the tables are identical.
++constexpr double kRoPEFrameRescale = 5.0 / 3.0;
++constexpr int32_t kRoPEFramePerToken[5] = {1, 4, 4, 4, 4};
++constexpr double kRoPEFPS = 24.0;
++constexpr double kRoPEAudioLatentFPS = 40.0;
++constexpr double kRoPEPi = 3.14159265358979323846;
++
++// axis_from_sqrt_area (p6_layout.py): dim -> patch-grid coordinates scaled 32
++static void p6_rope_axis_from_sqrt_area(int32_t dim, int32_t patch,
++                                        double sqrt_area,
++                                        std::vector<double>& out) {
++    const int32_t n = dim / patch;
++    out.resize(static_cast<size_t>(n));
++    const double ratio = static_cast<double>(dim) / sqrt_area;
++    for (int32_t k = 0; k < n; ++k)
++        out[static_cast<size_t>(k)] =
++            (static_cast<double>(k) * (ratio / static_cast<double>(n)) +
++             (1.0 - ratio) / 2.0) * 32.0;
++}
++
++
++
++
+ }  // namespace
+ 
++// Packed-layout position grid (validated p6_layout.py semantics).  T2VA layout
++// [text | audio | video] when `segments` is null; with a segment table the
++// cond rows (CondVideo / RefAudio) are positionned by the validated rules:
++//   * CondVideo segment (keyframe-style cond block): video grid at
++//     cond_t = text_len + FRAME_RESCALE * sub_index (sub_index = keyframe frame
++//     index, 0 when unset); the cond block is one latent frame block (the
++//     segment row count must be a multiple of the frame row count).
++//   * RefAudio segment: channel-major stereo audio grid at cursor = text_len,
++//     w pinned to the target frame grid extremes.
++// The target audio grid is at cursor = text_len (the audio segment does not
++// advance the cursor in the validated layout); the target video grid at the
++// same cursor (p6_layout _video_grid(latent_t, frame, cursor)).
++static bool p6_rope_build(int32_t text_len, int32_t latent_t, int32_t latent_h,
++                          int32_t latent_w, int32_t audio_t,
++                          const H3SegmentDesc* segs, int32_t nseg,
++                          P6RoPEPlan* out, std::string* err) {
++    if (!out) { if (err) *err = "p6_rope_positions: null out"; return false; }
++    if (text_len < 0 || latent_t <= 0 || latent_h <= 0 || latent_w <= 0 ||
++        audio_t < 0) {
++        if (err) *err = "p6_rope_positions: invalid geometry";
++        return false;
++    }
++    if ((latent_h % 2) != 0 || (latent_w % 2) != 0) {
++        if (err) *err = "p6_rope_positions: latent_h/latent_w must be even";
++        return false;
++    }
++    const int32_t hh = latent_h / 2, ww = latent_w / 2;
++    const int32_t frame_rows = hh * ww;
++    const double area = std::sqrt(static_cast<double>(latent_h) *
++                                  static_cast<double>(latent_w));
++    std::vector<double> hgrid, wgrid;
++    p6_rope_axis_from_sqrt_area(latent_h, 2, area, hgrid);
++    p6_rope_axis_from_sqrt_area(latent_w, 2, area, wgrid);
++    const double w_low = wgrid.front(), w_high = wgrid.back();
++
++    const int32_t audio_rows = audio_t * 2;
++    const int32_t video_rows = latent_t * frame_rows;
++    // cond rows (if any): whole CondVideo/RefAudio segments
++    int32_t cond_rows = 0;
++    for (int32_t i = 0; i < nseg; ++i) {
++        if (segs[i].kind_code == static_cast<int32_t>(H3SegmentKind::CondVideo) ||
++            segs[i].kind_code == static_cast<int32_t>(H3SegmentKind::RefAudio))
++            cond_rows += segs[i].stop - segs[i].start;
++    }
++    const int32_t S = text_len + cond_rows + audio_rows + video_rows;
++    P6RoPEPlan plan;
++    plan.rows = S;
++    plan.positions.assign(static_cast<size_t>(S) * 3, 0.0);
++    plan.text_rows = text_len;
++    plan.text_positions.assign(static_cast<size_t>(text_len) * 3, 0.0);
++    for (int32_t i = 0; i < text_len; ++i) {
++        plan.text_positions[static_cast<size_t>(i) * 3] = static_cast<double>(i);
++        plan.positions[static_cast<size_t>(i) * 3] = static_cast<double>(i);
++    }
++    const double cursor = static_cast<double>(text_len);
++    // cond rows: per segment (the segment's rows are at its start offset)
++    for (int32_t i = 0; i < nseg; ++i) {
++        const int32_t a = segs[i].start, b = segs[i].stop;
++        if (b <= a) continue;
++        const auto k = static_cast<H3SegmentKind>(segs[i].kind_code);
++        if (k == H3SegmentKind::CondVideo) {
++            const int32_t rows = b - a;
++            if (rows % frame_rows != 0) {
++                if (err) *err = "p6_rope_positions: CondVideo rows not a whole "
++                                "frame block";
++                return false;
++            }
++            const int32_t nblocks = rows / frame_rows;
++            const double cond_t = cursor + kRoPEFrameRescale *
++                                            static_cast<double>(segs[i].sub_index);
++            for (int32_t blk = 0; blk < nblocks; ++blk) {
++                const double t_blk = cond_t + kRoPEFrameRescale *
++                                                   static_cast<double>(blk);
++                for (int32_t hi = 0; hi < hh; ++hi)
++                    for (int32_t wi = 0; wi < ww; ++wi) {
++                        const size_t row = static_cast<size_t>(a + blk * frame_rows +
++                                                               hi * ww + wi) * 3;
++                        plan.positions[row + 0] = t_blk;
++                        plan.positions[row + 1] = hgrid[static_cast<size_t>(hi)];
++                        plan.positions[row + 2] = wgrid[static_cast<size_t>(wi)];
++                    }
++            }
++        } else if (k == H3SegmentKind::RefAudio) {
++            const int32_t rows = b - a;
++            const int32_t rt = rows / 2;
++            for (int32_t j = 0; j < rows; ++j) {
++                const int32_t tt = j % rt, ch = j / rt;
++                const size_t row = static_cast<size_t>(a + j) * 3;
++                plan.positions[row + 0] = cursor + static_cast<double>(tt);
++                plan.positions[row + 1] = 0.0;
++                plan.positions[row + 2] = (ch == 0) ? w_low : w_high;
++            }
++        }
++    }
++    // target audio rows: [text_len+cond_rows, text_len+cond_rows+audio_rows)
++    const int32_t audio_off = text_len + cond_rows;
++    for (int32_t i = 0; i < audio_rows; ++i) {
++        const int32_t tt = i % audio_t;
++        const int32_t ch = i / audio_t;
++        const size_t row = static_cast<size_t>(audio_off + i) * 3;
++        plan.positions[row + 0] = cursor + static_cast<double>(tt);
++        plan.positions[row + 1] = 0.0;
++        plan.positions[row + 2] = (ch == 0) ? w_low : w_high;
++    }
++    // target video rows: [text_len+cond_rows+audio_rows, S)
++    const int32_t video_off = audio_off + audio_rows;
++    std::vector<double> tgrid(static_cast<size_t>(latent_t));
++    {
++        double acc = 0.0;
++        for (int32_t k = 0; k < latent_t; ++k) {
++            tgrid[static_cast<size_t>(k)] = cursor + acc;
++            acc += kRoPEFrameRescale *
++                   static_cast<double>(kRoPEFramePerToken[k % 5]);
++        }
++    }
++    size_t o = static_cast<size_t>(video_off) * 3;
++    for (int32_t t = 0; t < latent_t; ++t)
++        for (int32_t hi = 0; hi < hh; ++hi)
++            for (int32_t wi = 0; wi < ww; ++wi) {
++                plan.positions[o + 0] = tgrid[static_cast<size_t>(t)];
++                plan.positions[o + 1] = hgrid[static_cast<size_t>(hi)];
++                plan.positions[o + 2] = wgrid[static_cast<size_t>(wi)];
++                o += 3;
++            }
++    *out = std::move(plan);
++    if (err) err->clear();
++    return true;
++}
++
++bool p6_rope_positions(int32_t text_len, int32_t latent_t, int32_t latent_h,
++                       int32_t latent_w, int32_t audio_t, P6RoPEPlan* out,
++                       std::string* err) {
++    return p6_rope_build(text_len, latent_t, latent_h, latent_w, audio_t,
++                         nullptr, 0, out, err);
++}
++
++bool p6_rope_positions_segments(const DiTForwardArgs& args, int32_t audio_t,
++                                P6RoPEPlan* out, std::string* err) {
++    return p6_rope_build(args.text_len, args.latent_t, args.latent_h,
++                         args.latent_w, audio_t, args.segments, args.n_segments,
++                         out, err);
++}
++
++bool p6_rope_cos_sin(const std::vector<double>& positions, int32_t rows,
++                     const float* inv_freq16, std::vector<float>* cosf,
++                     std::vector<float>* sinf, std::string* err) {
++    if (!cosf || !sinf) { if (err) *err = "p6_rope_cos_sin: null table"; return false; }
++    if (rows < 0 || positions.size() < static_cast<size_t>(rows) * 3) {
++        if (err) *err = "p6_rope_cos_sin: positions too short";
++        return false;
++    }
++    if (!inv_freq16) { if (err) *err = "p6_rope_cos_sin: inv_freq missing"; return false; }
++    cosf->assign(static_cast<size_t>(rows) * kP6RoPEDim, 0.0f);
++    sinf->assign(static_cast<size_t>(rows) * kP6RoPEDim, 0.0f);
++    for (int32_t r = 0; r < rows; ++r) {
++        for (int32_t axis = 0; axis < kP6RoPEAxes; ++axis) {
++            const double pval = positions[static_cast<size_t>(r) * 3 + axis];
++            for (int32_t j = 0; j < kP6RoPEHalf; ++j) {
++                const double half = pval * static_cast<double>(inv_freq16[j]);
++                const size_t idx = static_cast<size_t>(r) * kP6RoPEDim +
++                                   static_cast<size_t>(axis * kP6RoPEHalf + j);
++                (*cosf)[idx] = static_cast<float>(std::cos(half));
++                (*sinf)[idx] = static_cast<float>(std::sin(half));
++            }
++        }
++    }
++    if (err) err->clear();
++    return true;
++}
++
++
++
++
++bool P6DiTBackend::describe_layout(const DiTForwardArgs& args,
++                                   LayoutInfo* out, std::string* err) const {
++    if (!out) { if (err) *err = "describe_layout: null out"; return false; }
++    if (args.latent_t <= 0 || args.latent_h <= 0 || args.latent_w <= 0 ||
++        (args.latent_h % 2) != 0 || (args.latent_w % 2) != 0 ||
++        args.text_len <= 0) {
++        if (err) *err = "describe_layout: invalid geometry";
++        return false;
++    }
++    const int32_t video_rows = args.latent_t * (args.latent_h / 2) *
++                               (args.latent_w / 2);
++    const size_t video_numel = static_cast<size_t>(video_rows) * kP6DiTVideoPatch;
++    if (args.hidden_numel < video_numel ||
++        (args.hidden_numel - video_numel) % kP6DiTAudioPatch != 0) {
++        if (err) *err = "describe_layout: hidden_numel mismatch";
++        return false;
++    }
++    const int32_t audio_rows = static_cast<int32_t>(
++        (args.hidden_numel - video_numel) / kP6DiTAudioPatch);
++    P6CondRows cr;
++    if (!p6_cond_rows_from_segments(args, args.text_len, audio_rows,
++                                    video_rows, &cr, err))
++        return false;
++    P6ModTable table = p6_make_mod_table(args, args.text_len, audio_rows,
++                                         video_rows);
++    out->text_rows = args.text_len;
++    out->video_rows = video_rows;
++    out->audio_rows = audio_rows;
++    out->cond_video_rows = cr.n_cond_video;
++    out->cond_audio_rows = cr.n_cond_audio;
++    out->seq_len = args.text_len + cr.cond_total + audio_rows + video_rows;
++    out->M = table.M;
++    out->n_segments = table.nseg();
++    if (err) err->clear();
++    return true;
++}
++
++
+ bool P6DiTBackend::forward(const DiTForwardArgs& args, std::string* err) {
+     if (!impl_ || !impl_->rt) {
+         return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
+@@ -823,25 +1186,103 @@
+     if (args.hidden_size != kP6DiTHidden)
+         return fail(err, "P6DiTBackend: hidden_size != 5376 (validated DiT)");
+ 
++    const int32_t text_len = args.text_len;
+     const size_t video_rows = static_cast<size_t>(args.latent_t) *
+                               static_cast<size_t>(args.latent_h / 2) *
+                               static_cast<size_t>(args.latent_w / 2);
+     const size_t video_numel = video_rows * static_cast<size_t>(kP6DiTVideoPatch);
+-    // The seam hidden/out are the video latent buffers (pipeline passes
+-    // video_x / v_pred_video): numel must match patch rows x 96.  An audio
+-    // tail is accepted (and ignored for now: audio velocity out is a
+-    // later-phase item, see XPU_PORT_PHASE45.md §6).
++    // The seam hidden/out are the video latent buffers followed by the audio
++    // latent tail (audio_numel = 32*2*T_a floats, phase 46).  A video-only
++    // hidden (no audio tail) is still accepted (phase 45 behaviour).
+     if (args.hidden_numel < video_numel ||
+         (args.hidden_numel - video_numel) % kP6DiTAudioPatch != 0)
+         return fail(err, "P6DiTBackend: hidden_numel does not match latent "
+                          "geometry (video rows x 96 [+ audio rows x 32])");
+     const size_t audio_rows = (args.hidden_numel - video_numel) /
+                               static_cast<size_t>(kP6DiTAudioPatch);
+-
+-    const int32_t text_len = args.text_len;
+-    const int32_t audio_r = static_cast<int32_t>(audio_rows);
++    if (audio_rows > 0 && (audio_rows % 2) != 0)
++        return fail(err, "P6DiTBackend: audio tail must be 2*T_a rows (stereo "
++                         "channel-major)");
++    // audio_t: explicit arg wins; otherwise the tail geometry; otherwise the
++    // adapter's configure_audio_geometry hint (the pipeline audio stream is
++    // separate from the video hidden buffer; the P6 audio tail is T_a = 32*2*
++    // audio_t when the caller wired audio_numel into the seam's hidden).
++    int32_t audio_t = args.audio_t;
++    if (audio_t <= 0 && audio_rows > 0) audio_t = static_cast<int32_t>(audio_rows / 2);
++    if (audio_t <= 0 && impl_->audio_frames_hint > 0)
++        audio_t = impl_->audio_frames_hint;
++    if (audio_rows > 0 && args.audio_t > 0 && args.audio_t != static_cast<int32_t>(audio_rows / 2))
++        return fail(err, "P6DiTBackend: audio_t does not match the audio tail "
++                         "(audio_rows/2)");
++
++    // ---- cond rows (phase 46) ---------------------------------------------
++    // The caller's H3SegmentDesc table (if any) describes the packed layout
++    // including conditioning rows.  Cond rows sit after text: keyframe/ref
++    // video latents (CondVideo, embedded like video rows via embed_batch(0))
++    // and ref audio latents (RefAudio, embed_batch(1)).  The seam carries them
++    // as cond_video (C-major latent [24, T_c, h, w] per cond row block) and
++    // cond_audio ([32, 2, T_a] per block); their row counts come from the
++    // CondVideo/RefAudio segments.  When segments carry cond rows but the
++    // matching latent pointer is missing, fail closed (no zero cond rows).
++    P6CondRows cr;
+     const int32_t video_r = static_cast<int32_t>(video_rows);
+-    const int32_t S = text_len + audio_r + video_r;
++    const int32_t audio_r = static_cast<int32_t>(audio_rows);
++    if (args.n_segments > 0 && args.segments) {
++        if (!p6_cond_rows_from_segments(args, text_len, audio_r, video_r,
++                                        &cr, err))
++            return false;
++        if (cr.n_cond_video > 0 || cr.n_cond_audio > 0) {
++            if (cr.cond_video_start != text_len) {
++                return fail(err, "P6DiTBackend: cond rows must directly follow "
++                                 "the text rows ([text | cond | audio | video])");
++            }
++            const int32_t cond_rows = cr.cond_total;
++            if (audio_r > 0) {
++                const int32_t expect_audio = text_len + cond_rows;
++                bool audio_at_expect = false;
++                for (int32_t i = 0; i < args.n_segments; ++i) {
++                    const auto k = static_cast<H3SegmentKind>(
++                        args.segments[i].kind_code);
++                    if (k == H3SegmentKind::Audio &&
++                        args.segments[i].start == expect_audio)
++                        audio_at_expect = true;
++                }
++                if (!audio_at_expect)
++                    return fail(err, "P6DiTBackend: audio rows must follow the "
++                                     "cond rows");
++            }
++        }
++        if (cr.n_cond_video > 0) {
++            if (!args.cond_video)
++                return fail(err, "P6DiTBackend: CondVideo rows require cond_video "
++                                 "latents");
++            const int32_t cr_v = cr.n_cond_video;
++            if (cr_v % video_r != 0)
++                return fail(err, "P6DiTBackend: CondVideo rows are not a whole "
++                                 "number of cond latent blocks");
++            const size_t blocks = static_cast<size_t>(cr_v / video_r);
++            if (args.cond_video_numel != 0 &&
++                args.cond_video_numel != blocks * video_numel)
++                return fail(err, "P6DiTBackend: cond_video_numel mismatch");
++        }
++        if (cr.n_cond_audio > 0) {
++            if (!args.cond_audio)
++                return fail(err, "P6DiTBackend: RefAudio rows require cond_audio "
++                                 "latents");
++            if ((cr.n_cond_audio % 2) != 0)
++                return fail(err, "P6DiTBackend: RefAudio rows must be 2*T rows");
++            const size_t need = static_cast<size_t>(cr.n_cond_audio) *
++                                static_cast<size_t>(kP6DiTAudioPatch);
++            if (args.cond_audio_numel != 0 && args.cond_audio_numel != need)
++                return fail(err, "P6DiTBackend: cond_audio_numel mismatch");
++        }
++    }
++
++    // ---- S / M / segment triples ------------------------------------------
++    // No segments supplied => implicit T2VA layout [text | audio | video]
++    // (phase 45).  Segments supplied => use them verbatim (caller owns the
++    // packed layout; cond rows included).
++    const int32_t S = text_len + cr.cond_total + audio_r + video_r;
+     P6ModTable table = p6_make_mod_table(args, text_len, audio_r, video_r);
+     const int32_t M = table.M;
+ 
+@@ -853,9 +1294,38 @@
+         video_bf16val[i] = bf16_rne_round(video_patch[i]);
+     std::vector<float> audio_patch;
+     if (audio_r > 0) {
+-        audio_patch = p6_pack_audio(args.hidden + video_numel, audio_r / 2);
++        audio_patch = p6_pack_audio(args.hidden + video_numel, audio_t);
+         for (float& v : audio_patch) v = bf16_rne_round(v);
+     }
++    // Cond rows: cond_video blocks are video latents (C-major [24,T,h,w] per
++    // block, patchified like the target video); cond_audio blocks are audio
++    // latents ([32,2,T] per block, packed channel-major like the target audio).
++    std::vector<float> cond_video_patch, cond_audio_patch;
++    int32_t cond_video_blocks = 0, cond_audio_blocks = 0;
++    if (cr.n_cond_video > 0) {
++        cond_video_blocks = cr.n_cond_video / video_r;
++        cond_video_patch.resize(static_cast<size_t>(cr.n_cond_video) *
++                                kP6DiTVideoPatch);
++        for (int32_t b = 0; b < cond_video_blocks; ++b) {
++            std::vector<float> rows = p6_patchify_video(
++                args.cond_video + static_cast<size_t>(b) * video_numel,
++                args.latent_t, args.latent_h, args.latent_w);
++            for (size_t i = 0; i < rows.size(); ++i)
++                cond_video_patch[static_cast<size_t>(b) * video_rows *
++                                     kP6DiTVideoPatch + i] =
++                    bf16_rne_round(rows[i]);
++        }
++    }
++    if (cr.n_cond_audio > 0) {
++        const int32_t cond_audio_t = cr.n_cond_audio / 2;
++        cond_audio_blocks = (audio_r > 0)
++                                ? (cond_audio_t / audio_t)
++                                : 1;
++        std::vector<float> rows = p6_pack_audio(args.cond_audio, cond_audio_t);
++        cond_audio_patch.resize(rows.size());
++        for (size_t i = 0; i < rows.size(); ++i)
++            cond_audio_patch[i] = bf16_rne_round(rows[i]);
++    }
+     // Text rows: the seam's text_embed is f32 [text_len, 5376]; the p6
+     // condition path consumes bf16 values of TEXT_DIM=5120 per row.  The TE
+     // hidden for p6 is the [S,5120] condition tensor; when hidden_size is
+@@ -871,6 +1341,40 @@
+             text_rows[static_cast<size_t>(r) * kTextDim + c] = bf16_rne_round(v);
+         }
+ 
++    // ---- RoPE tables (phase 46) -------------------------------------------
++    // [S,48] cos/sin for the packed rows: text positions arange(text_len),
++    // audio grid, video grid (validated p6_layout pack order [text|audio|video]
++    // with the video cursor = text_len + audio_rows).  Requires the checkpoint
++    // rope.inv_freq [16]; fail closed when it is missing (a zero table is
++    // silently "no RoPE", the phase-45 bug).
++    if (!impl_->have_inv_freq && impl_->rt && impl_->rt->rope_inv_freq) {
++        float f[16] = {0};
++        if (impl_->rt->rope_inv_freq(impl_->rt->user, f)) set_rope_inv_freq(f);
++    }
++    if (!impl_->have_inv_freq)
++        return fail(err, "P6DiTBackend: rope.inv_freq not available (the runtime "
++                         "must supply the checkpoint rope table; host tests use "
++                         "set_rope_inv_freq)");
++    P6RoPEPlan plan;
++    if (args.n_segments > 0 && args.segments) {
++        if (!p6_rope_positions_segments(args, audio_t, &plan, err))
++            return fail(err, std::string("P6DiTBackend: ") + (err ? *err : "rope"));
++    } else if (!p6_rope_positions(text_len, args.latent_t, args.latent_h,
++                                  args.latent_w, audio_t, &plan, err)) {
++        return fail(err, std::string("P6DiTBackend: ") + (err ? *err : "rope"));
++    }
++    if (plan.rows != S)
++        return fail(err, "P6DiTBackend: RoPE plan rows != S");
++    std::vector<float> cosf, sinf;
++    if (!p6_rope_cos_sin(plan.positions, S, impl_->inv_freq, &cosf, &sinf, err))
++        return fail(err, std::string("P6DiTBackend: ") + (err ? *err : "rope"));
++    std::vector<float> tcosf, tsinf;
++    if (text_len > 0) {
++        if (!p6_rope_cos_sin(plan.text_positions, text_len, impl_->inv_freq,
++                             &tcosf, &tsinf, err))
++            return fail(err, std::string("P6DiTBackend: ") + (err ? *err : "text rope"));
++    }
++
+     // ---- p6 runtime calls (sequence: reset -> embed/upload -> forward) -----
+     const P6DiTRuntime* rt = impl_->rt;
+     void* uh = impl_->open_user;
+@@ -885,31 +1389,76 @@
+     ++impl_->calls;
+     impl_->last_S = S;
+     impl_->last_M = M;
++    impl_->last_cond_video_rows = cr.n_cond_video;
++    impl_->last_cond_audio_rows = cr.n_cond_audio;
+ 
+     // embed: video rows (kind 0), audio rows (kind 1), text rows (kind 2)
+     // out bf16 [rows, 5376].  The combined packed x [S,5376] is assembled
+-    // from the three pieces in [text | audio | video] order (validated
+-    // PackedLayout; cond rows are not modelled in this phase).
+-    std::vector<float> x(S * kP6DiTHidden, 0.0f);
++    // in the packed layout order [text | cond | audio | video]
++    // (validated PackedLayout).
++    const int32_t audio_off = text_len + cr.cond_total;
++    const int32_t video_off = audio_off + audio_r;
++    std::vector<float> x(static_cast<size_t>(S) * kP6DiTHidden, 0.0f);
+     if (video_r > 0) {
+         std::vector<float> vout(static_cast<size_t>(video_r) * kP6DiTHidden, 0.0f);
+         double ms = 0;
+         if (rt->embed_batch(uh, 0, video_bf16val.data(), video_r,
+                             vout.data(), &ms) != 0)
+             return rt_fail("p6_embed_batch(video)");
+-        std::memcpy(x.data() + static_cast<size_t>(text_len + audio_r) *
+-                                     kP6DiTHidden,
++        std::memcpy(x.data() + static_cast<size_t>(video_off) * kP6DiTHidden,
+                     vout.data(), vout.size() * sizeof(float));
+     }
++    // Cond rows are placed at their segment offsets in the caller's segment
++    // order (CondVideo and RefAudio segments may be interleaved or repeated).
++    // cond_video_patch / cond_audio_patch hold the blocks in segment order.
++    if (cr.n_cond_video > 0) {
++        std::vector<float> cout(static_cast<size_t>(cr.n_cond_video) *
++                                kP6DiTHidden, 0.0f);
++        double ms = 0;
++        if (rt->embed_batch(uh, 0, cond_video_patch.data(), cr.n_cond_video,
++                            cout.data(), &ms) != 0)
++            return rt_fail("p6_embed_batch(cond_video)");
++        // place each CondVideo segment's rows at its start offset
++        size_t src_row = 0;
++        for (int32_t i = 0; i < args.n_segments; ++i) {
++            const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
++            if (k != H3SegmentKind::CondVideo) continue;
++            const int32_t n = args.segments[i].stop - args.segments[i].start;
++            std::memcpy(x.data() + static_cast<size_t>(args.segments[i].start) *
++                                       kP6DiTHidden,
++                        cout.data() + src_row * kP6DiTHidden,
++                        static_cast<size_t>(n) * kP6DiTHidden * sizeof(float));
++            src_row += static_cast<size_t>(n);
++        }
++    }
+     if (audio_r > 0) {
+         std::vector<float> aout(static_cast<size_t>(audio_r) * kP6DiTHidden, 0.0f);
+         double ms = 0;
+         if (rt->embed_batch(uh, 1, audio_patch.data(), audio_r,
+                             aout.data(), &ms) != 0)
+             return rt_fail("p6_embed_batch(audio)");
+-        std::memcpy(x.data() + static_cast<size_t>(text_len) * kP6DiTHidden,
++        std::memcpy(x.data() + static_cast<size_t>(audio_off) * kP6DiTHidden,
+                     aout.data(), aout.size() * sizeof(float));
+     }
++    if (cr.n_cond_audio > 0) {
++        std::vector<float> cout(static_cast<size_t>(cr.n_cond_audio) *
++                                kP6DiTHidden, 0.0f);
++        double ms = 0;
++        if (rt->embed_batch(uh, 1, cond_audio_patch.data(), cr.n_cond_audio,
++                            cout.data(), &ms) != 0)
++            return rt_fail("p6_embed_batch(cond_audio)");
++        size_t src_row = 0;
++        for (int32_t i = 0; i < args.n_segments; ++i) {
++            const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
++            if (k != H3SegmentKind::RefAudio) continue;
++            const int32_t n = args.segments[i].stop - args.segments[i].start;
++            std::memcpy(x.data() + static_cast<size_t>(args.segments[i].start) *
++                                       kP6DiTHidden,
++                        cout.data() + src_row * kP6DiTHidden,
++                        static_cast<size_t>(n) * kP6DiTHidden * sizeof(float));
++            src_row += static_cast<size_t>(n);
++        }
++    }
+     {
+         std::vector<float> tout(static_cast<size_t>(text_len) * kP6DiTHidden, 0.0f);
+         double ms = 0;
+@@ -919,28 +1468,27 @@
+         std::memcpy(x.data(), tout.data(), tout.size() * sizeof(float));
+     }
+ 
+-    // RoPE tables: [S, 48] cos/sin (3 axes x 16).  Text rows: arange text_len
+-    // (h=0,w=0); audio rows: t = arange(T)*2 (channel-major stereo) and
+-    // video rows: grid from the validated _frame_grid / _video_t_grid.  This
+-    // phase's host tests supply no cos/sin from the pipeline; the backend
+-    // builds them from the geometry here (documented in XPU_PORT_PHASE45.md
+-    // §5.3; the validated rope frequencies come from the checkpoint
+-    // `rope.inv_freq` and are read by the runtime, not re-derived here).
++    // text-row RoPE tables for the refiner (p6_text_rope); p6_upload's per-row
++    // tables cover every packed row.  text_rope is optional in the vtable
++    // (probe requires it) - call when present.
++    if (rt->text_rope && text_len > 0) {
++        if (rt->text_rope(uh, text_len, tcosf.data(), tsinf.data()) != 0)
++            return rt_fail("p6_text_rope");
++        impl_->text_rope_uploaded = true;
++    }
++
+     // ---- p6_upload: x [S,5376], seg triples, M, tvals, cosf, sinf ----------
+-    // For the host-testable path the runtime supplies the RoPE tables via
+-    // its own upload() arguments; we pass nullptr cos/sin (the runtime fills
+-    // the validated tables from the checkpoint inv_freq + geometry).
+     std::vector<int32_t> seg = table.triples;
+     const int nseg = table.nseg();
+     if (rt->upload(uh, x.data(), seg.data(), nseg, M,
+-                   table.tvals.data(), nullptr, nullptr) != 0)
++                   table.tvals.data(), cosf.data(), sinf.data()) != 0)
+         return rt_fail("p6_upload");
+ 
+     // ---- p6_forward: video rows (target) + audio rows (target) -------------
+     std::vector<int32_t> vid_rows(static_cast<size_t>(video_r)), aud_rows(
+         static_cast<size_t>(audio_r));
+-    for (int32_t i = 0; i < video_r; ++i) vid_rows[i] = text_len + audio_r + i;
+-    for (int32_t i = 0; i < audio_r; ++i) aud_rows[i] = text_len + i;
++    for (int32_t i = 0; i < video_r; ++i) vid_rows[i] = video_off + i;
++    for (int32_t i = 0; i < audio_r; ++i) aud_rows[i] = audio_off + i;
+     std::vector<float> out_v(static_cast<size_t>(video_r) * kP6DiTVideoPatch, 0.0f);
+     std::vector<float> out_a(static_cast<size_t>(audio_r) * kP6DiTAudioPatch, 0.0f);
+     double ms[2] = {0, 0};
+@@ -962,10 +1510,6 @@
+     // pipeline's sampler applies x += dt * v (euler) so the negated sign
+     // convention of p9_run.py's model_step (raw_v = -unpatchify(...)) is
+     // preserved: we write -row value.
+-    std::vector<float> vel(static_cast<size_t>(video_rows) * 96, 0.0f);
+-    for (size_t i = 0; i < vel.size(); ++i) vel[i] = -out_v[i];
+-    // unpatchify: rows (t, i, j) -> latent [24, T, h, w] in the same layout
+-    // as hidden (C-major: c*T*h*w + t*h*w + y*w + x).
+     for (int32_t t = 0; t < args.latent_t; ++t)
+         for (int32_t i = 0; i < args.latent_h / 2; ++i)
+             for (int32_t j = 0; j < args.latent_w / 2; ++j) {
+@@ -980,7 +1524,6 @@
+                                   (2 * i + di)) * args.latent_w + (2 * j + dj))] =
+                                 -out_v[r + k++];
+             }
+-    (void)vel;
+ 
+     // audio velocity out (phase 45): the validated p6 result rows are
+     // [-audio_out] (ComfyUI wrapper negates); the audio out is laid out like
+@@ -991,23 +1534,27 @@
+                                   static_cast<size_t>(audio_r) * kP6DiTAudioPatch
+                               ? args.out_audio_velocity_numel
+                               : static_cast<size_t>(audio_r) * kP6DiTAudioPatch;
+-        const int32_t at = audio_r / 2;   // T_a latent frames (2 ch)
+-        for (int32_t ch = 0; ch < 2; ++ch)
+-            for (int32_t t = 0; t < at; ++t)
+-                for (int32_t c = 0; c < 32; ++c) {
+-                    const size_t row = static_cast<size_t>(ch * at + t);
+-                    const size_t dst = ((static_cast<size_t>(c) * 2 + ch) *
+-                                        static_cast<size_t>(at) + t);
++        const size_t at = static_cast<size_t>(audio_r / 2);   // T_a latent frames
++        float* __restrict__ aov = args.out_audio_velocity;
++        const float* __restrict__ oa = out_a.data();
++        for (size_t ch = 0; ch < 2; ++ch)
++            for (size_t t = 0; t < at; ++t)
++                for (size_t c = 0; c < 32; ++c) {
++                    const size_t row = ch * at + t;
++                    const size_t dst = (c * 2 + ch) * at + t;
+                     if (dst < an)
+-                        args.out_audio_velocity[dst] = -out_a[row * 32 +
+-                                                             static_cast<size_t>(c)];
++                        aov[dst] = -oa[row * 32 + c];
+                 }
+     }
++    // phase 46: keep the tables for diagnostics/tests (last forward only).
++    impl_->last_cosf = std::move(cosf);
++    impl_->last_sinf = std::move(sinf);
++    impl_->last_tcosf = std::move(tcosf);
++    impl_->last_tsinf = std::move(tsinf);
+     impl_->last_embed = "ok";
+     impl_->last_forward_calls = (impl_->last_forward_calls + 1);
+ 
+     if (err) err->clear();
+     return true;
+ }
+-
+ }  // namespace xpu_pipeline
+--- a/xpu-pipeline/src/stage_plan_manager.cpp
++++ b/xpu-pipeline/src/stage_plan_manager.cpp
+@@ -103,6 +103,57 @@
+     if (handle && q_) sycl::free(handle, *q_);
+ }
+ 
++// ---------------------------------------------------------------------------
++// Phase 46 (item 132): host-visible (pinned) allocator + PCM copy
++// ---------------------------------------------------------------------------
++void* SyclStageHostBufferAllocator::alloc(const std::string& name, size_t bytes,
++                                          std::string* err) {
++    (void)name;
++    const size_t rounded = ((bytes + alignment() - 1) / alignment()) * alignment();
++    const size_t n = rounded == 0 ? alignment() : rounded;
++    void* p = nullptr;
++    if (q_) {
++        p = sycl::malloc_host(n, *q_);
++    } else {
++        p = std::malloc(n);
++    }
++    if (!p) {
++        fail(err, "SyclStageHostBufferAllocator: host-visible allocation failed (" +
++                      std::to_string(bytes) + " bytes)");
++        return nullptr;
++    }
++    return p;
++}
++void SyclStageHostBufferAllocator::free(void* handle) {
++    if (!handle) return;
++    if (q_) sycl::free(handle, *q_);
++    else std::free(handle);
++}
++
++bool pcm_copy_device_to_host(const float* device_pcm, float* host_pcm,
++                             size_t samples, std::string* err) {
++    return pcm_copy_device_to_host(nullptr, device_pcm, host_pcm, samples, err);
++}
++
++bool pcm_copy_device_to_host(sycl::queue* q, const float* device_pcm,
++                             float* host_pcm, size_t samples,
++                             std::string* err) {
++    if (!device_pcm || !host_pcm) {
++        fail(err, "pcm_copy_device_to_host: null PCM pointer");
++        return false;
++    }
++    if (samples == 0) return true;
++    if (q) {
++        // device -> host-visible USM (in-order queue => wait() is enough)
++        q->memcpy(host_pcm, device_pcm, samples * sizeof(float));
++        q->wait();
++    } else {
++        std::memcpy(host_pcm, device_pcm, samples * sizeof(float));
++    }
++    if (err) err->clear();
++    return true;
++}
++
+ // ===========================================================================
+ // StagePlanManager
+ // ===========================================================================
+--- a/xpu-pipeline/src/xpu_pipeline.cpp
++++ b/xpu-pipeline/src/xpu_pipeline.cpp
+@@ -740,34 +740,70 @@
+     const int32_t audio_channels = 2;
+     const int32_t hop = 800;   // AudioVaeXpu::AudioVaeConfig hop_length
+     const int32_t pcm_samples = latent_t * hop;
++    const size_t pcm_numel = static_cast<size_t>(audio_channels) * pcm_samples;
+     std::vector<float> host_pcm;
+     float* pcm_device = nullptr;
++    // phase 46 (item 132): device PCM -> host-visible copy.  The audio VAE
++    // decode writes PCM into a device buffer; HostMux reads PCM on the host.
++    //   * no queue (host-stub path): host vector (phase 45 behaviour);
++    //   * queue + caller allocator (pcm_allocator): decode into the allocator
++    //     buffer, then copy to a host-visible staging buffer (pcm_copy_device_
++    //     to_host: q->memcpy + wait) and attach THAT to AudioLatent::pcm;
++    //   * queue without caller allocator: allocate the PCM buffer from a
++    //     host-visible SYCL allocator (SyclStageHostBufferAllocator: malloc_host
++    //     pinned USM) so the device writes host-readable memory directly
++    //     (no extra copy).  Either way the muxer sees a host-visible pointer.
++    // The PCM buffer is freed after mux (device path).
++    SyclStageHostBufferAllocator host_pcm_alloc(q_);
++    std::vector<float> pcm_staging;   // host-visible copy (device -> host)
++    bool pcm_from_allocator = false;
+     if (!q_) {
+-        host_pcm.assign(static_cast<size_t>(audio_channels) * pcm_samples, 0.0f);
++        host_pcm.assign(pcm_numel, 0.0f);
+         pcm_device = host_pcm.data();
+     } else if (im.pcm_allocator) {
+         std::string alloc_err;
+         pcm_device = static_cast<float*>(im.pcm_allocator->alloc(
+-            "stage_d_pcm", static_cast<size_t>(audio_channels) *
+-                               pcm_samples * sizeof(float), &alloc_err));
++            "stage_d_pcm", pcm_numel * sizeof(float), &alloc_err));
+         if (!pcm_device) {
+             return fail(err, "audio PCM buffer allocation failed: " + alloc_err);
+         }
++        pcm_from_allocator = true;
++        pcm_staging.assign(pcm_numel, 0.0f);
++    } else {
++        std::string alloc_err;
++        pcm_device = static_cast<float*>(host_pcm_alloc.alloc(
++            "stage_d_pcm_host", pcm_numel * sizeof(float), &alloc_err));
++        if (!pcm_device) {
++            return fail(err, "audio PCM host-visible buffer allocation failed: " +
++                                 alloc_err);
++        }
+     }
+     if (!im.avae->decode(audio_x_device, 1, audio_channels, latent_t,
+                          pcm_device, err)) {
+-        if (pcm_device && q_ && im.pcm_allocator)
+-            im.pcm_allocator->free(pcm_device);
++        if (q_ && pcm_from_allocator) im.pcm_allocator->free(pcm_device);
++        else if (q_) host_pcm_alloc.free(pcm_device);
+         return fail(err, "audio decode failed: " + *err);
+     }
+-    audio_latent.pcm = pcm_device;       // decoded PCM (host-visible)
++    const float* pcm_host_ptr = pcm_device;
++    if (q_ && pcm_from_allocator) {
++        // device PCM -> host-visible staging (q->memcpy + wait)
++        if (!pcm_copy_device_to_host(q_, pcm_device, pcm_staging.data(),
++                                     pcm_numel, err)) {
++            im.pcm_allocator->free(pcm_device);
++            return fail(err, "audio PCM device->host copy failed: " + *err);
++        }
++        pcm_host_ptr = pcm_staging.data();
++    }
++    audio_latent.pcm = pcm_host_ptr;     // decoded PCM (host-visible)
+     audio_latent.pcm_channels = audio_channels;
+     audio_latent.pcm_samples = pcm_samples;
+     const bool mux_ok = im.mux->mux(video_pixels, audio_latent, im.cfg.out_path, err);
+-    if (pcm_device && q_ && im.pcm_allocator) {
++    if (q_ && pcm_from_allocator) {
+         im.pcm_allocator->free(pcm_device);   // freed after mux (device path)
+-        audio_latent.pcm = nullptr;
++    } else if (q_) {
++        host_pcm_alloc.free(pcm_device);      // host-visible USM freed after mux
+     }
++    audio_latent.pcm = nullptr;
+     if (!mux_ok) {
+         return fail(err, "mux failed: " + *err);
+     }

@@ -1,0 +1,17 @@
+--- a/xpu-pipeline-integration/include/sycl/sycl.hpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-pipeline-integration/include/sycl/sycl.hpp	2026-12-24 15:38:55.776156068 +0800
+@@ -9,4 +9,14 @@
+ 
+ #pragma once
+ 
++// phase 47: under a DPC++ toolchain (icpx -fsycl) the real oneAPI <sycl/sycl.hpp>
++// exists further down the include path (or the superbuild common/sycl/sycl.hpp
++// guard that forwards to it).  Defer to it instead of re-including this stub
++// through ../sycl_compat.hpp (which would hit this file again via #pragma once
++// and leave namespace sycl undefined).  Host builds (g++) keep the stub path.
++#if defined(SYCL_LANGUAGE_VERSION) && defined(__has_include_next) && \
++    __has_include_next(<sycl/sycl.hpp>)
++#include_next <sycl/sycl.hpp>
++#else
+ #include "../sycl_compat.hpp"
++#endif

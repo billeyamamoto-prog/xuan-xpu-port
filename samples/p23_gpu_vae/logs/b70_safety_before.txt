@@ -1,0 +1,25 @@
+date Wed Dec 23 07:59:51 PM CST 2026
+ 19:59:51 up 1 day,  3:19,  3 users,  load average: 0.60, 0.45, 0.44
+--- xpu-smi
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+--- uptime+reset
+21
+--- zombie
+0
+--- docker
+3
+--- xe last
+[92663.816650] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10, state=0x289
+               	Faulted Address: 0x0000c001ffd40000
+[92691.061989] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=4, state=0x289
+--- ss
+State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess
+LISTEN 0      4096         0.0.0.0:8788       0.0.0.0:*          
+LISTEN 0      4096         0.0.0.0:8787       0.0.0.0:*          
+LISTEN 0      4096       127.0.0.1:34957      0.0.0.0:*          
+LISTEN 0      511        127.0.0.1:6800       0.0.0.0:*          
+LISTEN 0      511        127.0.0.1:40993      0.0.0.0:*          

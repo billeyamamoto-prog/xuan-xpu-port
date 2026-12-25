@@ -1,0 +1,210 @@
+--- samples/p61_minharness/tree/dit_perf_opt.cpp	2026-12-25 04:27:45.721962511 +0000
++++ samples/p62_minharness/tree/dit_perf_opt.cpp	2026-12-25 04:59:01.344934204 +0000
+@@ -806,9 +806,19 @@
+     {
+         const int32_t inner_c = (cfg.inner > 0) ? cfg.inner : kInner;
+         const int32_t heads_c = (cfg.heads > 0) ? cfg.heads : kHeads;
++        // PHASE62-F1: the qkv GEMM is ONE WORK-GROUP (64 WI) PER OUTPUT
++        // ELEMENT, so its per-launch WI is 64 * outputs-per-launch.  The
++        // launcher chunks outputs so each launch is <= 98,304 WI
++        // (1536 outputs per launch); the wrapper's old cap (R*3*inner, i.e.
++        // 1 WI per output) was the wrong contract and is replaced by the
++        // real per-launch numbers below.  Prologue = R*256 WI per launch
++        // (1 WG/row), RoPE = R*heads WI per launch (1 WI/(row,head)).
++        const int64_t gemm_out = static_cast<int64_t>(R) * (3 * inner_c);
++        const int64_t gemm_wi_per_launch = std::min<int64_t>(
++            gemm_out * 64, static_cast<int64_t>(kMaxWorkItemsPerLaunch));
+         const int64_t wi_max = std::max(
+             static_cast<int64_t>(R) * 256,
+-            std::max(static_cast<int64_t>(R) * (3 * inner_c),
++            std::max(gemm_wi_per_launch,
+                      static_cast<int64_t>(R) * heads_c));
+         if (wi_max > kMaxWorkItemsPerLaunch) {
+             if (result)
+@@ -852,21 +862,31 @@
+         return false;
+     }
+     const int64_t wi_cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+-    const int32_t gemm_tile = static_cast<int32_t>(
+-        wi_cap / qkv_combined >= 1 ? wi_cap / qkv_combined : 1);  // <= 4
+     const int32_t rope_tile = static_cast<int32_t>(
+         wi_cap / H >= 1 ? wi_cap / H : 1);                        // <= 1755
+     int64_t launches = 0;
++    // PHASE62-F3 (queue/event): the validated path runs on a SYCL queue whose
++    // in-order property is NOT guaranteed (the harness used `sycl::queue q;`,
++    // i.e. OUT-OF-ORDER on B70: q.is_in_order()==0).  These kernels
++    // communicate through USM pointers (d_qi8/d_qscale -> d_qkv -> q_out),
++    // and an out-of-order queue orders USM kernels only if the caller
++    // chains events / handler::depends_on.  Every stage below is therefore
++    // chained explicitly: ev_prologue -> ev_gemm -> ev_rope.  (The harness
++    // also creates its queue with sycl::property::queue::in_order().)
++    sycl::event ev_prologue, ev_gemm, ev_rope;
+     // 1) prologue (RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant)
+     //    WI = R (one work-group per row); SLM = K*4 + group*4.
+-    detail_kernels::launch_fused_prologue_tile(
++    ev_prologue = detail_kernels::launch_fused_prologue_tile(
+         q, x_chunk, d_qi8, d_qscale, w.n1, shift_table, scale_table, mod_row,
+         row_offset, nullptr, R, hidden, group, 1e-5f);
+     ++launches;
+-    // 2) qkv GEMM (int8 x int8 -> bf16): tiled so WI <= cap.
+-    for (int32_t r0 = 0; r0 < R; r0 += gemm_tile) {
+-        const int32_t rows = (r0 + gemm_tile <= R) ? gemm_tile : (R - r0);
+-        detail_kernels::launch_fused_qkv_gemm_tile(
++    // 2) qkv GEMM (int8 x int8 -> bf16): the launcher chunks outputs so each
++    //    launch has <= 98,304 WI; depends on the prologue (int8 act + scale).
++    //    (R=1: one call; launcher issues 14 chunk launches of 98,304 WI.)
++    ev_prologue.wait();
++    for (int32_t r0 = 0; r0 < R; r0 += 1) {
++        const int32_t rows = 1;
++        ev_gemm = detail_kernels::launch_fused_qkv_gemm_tile(
+             q, d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale,
+             w.wqkv.weight, w.wqkv.scale,
+             d_qkv + static_cast<size_t>(r0) * qkv_combined, rows, hidden,
+@@ -875,9 +895,11 @@
+     }
+     // 3) QK RMSNorm + RoPE + gather (tiled; WI = rows*H <= cap).
+     //    q_out is [R, inner] f16; k/v are persistent [Sp, inner] at row_offset.
++    //    depends on the GEMM (reads d_qkv -> USM ordering).
++    ev_gemm.wait();
+     for (int32_t r0 = 0; r0 < R; r0 += rope_tile) {
+         const int32_t rows = (r0 + rope_tile <= R) ? rope_tile : (R - r0);
+-        detail_kernels::launch_qk_rmsnorm_rope_gather_tile(
++        ev_rope = detail_kernels::launch_qk_rmsnorm_rope_gather_tile(
+             q, d_qkv + static_cast<size_t>(r0) * qkv_combined,
+             cosf ? cosf + static_cast<size_t>(r0) * (kRotDim / 2) : nullptr,
+             sinf ? sinf + static_cast<size_t>(r0) * (kRotDim / 2) : nullptr,
+@@ -887,6 +909,9 @@
+             rows, S, Sp, row_offset + r0, inner);
+         ++launches;
+     }
++    ev_prologue.wait();
++    ev_gemm.wait();
++    ev_rope.wait();
+     q.wait();
+     sycl::free(d_qi8, q);
+     sycl::free(d_qscale, q);
+@@ -1329,51 +1354,81 @@
+     __hip_bfloat16* qkv_out, int32_t R, int32_t hidden, int32_t qkv_combined) {
+     const int64_t total = static_cast<int64_t>(R) * qkv_combined;
+     // P60-F8: ONE WORK-GROUP PER OUTPUT ELEMENT.  The work-group id selects
+-    // the output element [r,n]; the 64 work-items of that group are the lanes
+-    // that strided-reduce the dot product over hidden.  (The bot-2 PHASE58
+-    // prototype used get_global_id() for the output element AND reduced over
+-    // the sub-group -> every WI of a group worked on a DIFFERENT output, and
+-    // the sub-group sum mixed 32-64 unrelated outputs.  It was never
+-    // compiled or run; the Phase 60 run measured the resulting relL2 1.28.)
++    // the output element [r,n]; the work-items of that group are the lanes
++    // that strided-reduce the dot product over hidden.
++    //
++    // PHASE62-F1 (THE P60/P61 ROOT CAUSE): the P60-F8 launcher computed
++    //   groups = ceil(total / wg_size)          <- number of WORK-GROUPS
++    //   nd_range<1>(range<1>(groups * wg_size), range<1>(wg_size))
++    //   out = get_global_id()[0] / wg_size      <- max = groups - 1
++    // With total = 21504 and wg_size = 64 that is 336 work-groups and
++    // therefore only 336 outputs [0..335] were EVER computed; outputs
++    // 336..21503 of d_qkv stayed zero.  kernel-3 then read q heads 0..2
++    // (n<336) and zero for everything else: k row = qkv+inner (n>=7168)
++    // and v row = qkv+2*inner are ALL zero -> the Phase 61 measurement
++    // (k/v relL2 1.0 cos 0, q norm ratio 0.22 = sqrt(384/7168)) is exactly
++    // this.  The WI cap check in the wrapper (R*3*inner = 21504) silently
++    // assumed ONE work-item per output element, not wg_size.
++    //
++    // FIX: launch in output chunks so that the per-launch work-item count
++    // (out_count * wg_size) stays <= kMaxWorkItemsPerLaunch:
++    //   out_count_max = kMaxWorkItemsPerLaunch / wg_size = 1536 outputs
++    //   launches = ceil(21504 / 1536) = 14 (each 98,304 WI == cap).
++    // The kernel takes an output base + count; out = out_base + group id,
++    // and the early-return is moved AFTER the barriers (PHASE62-F2) so a
++    // partial last chunk can never form a divergent barrier.
+     const size_t wg_size = 64;   // 64 WIs per group = 2 x SIMD32 (or 4 x SIMD16)
+-    const size_t groups = static_cast<size_t>((total + static_cast<int64_t>(wg_size) - 1) /
+-                                              static_cast<int64_t>(wg_size));
+-    return q.submit([&](handler& h) {
+-        // SLM scratch for the work-group reduction (64 x int64 = 512 B).
+-        // P60-F9: an explicit SLM tree reduce is used instead of
+-        // sycl::reduce_over_group(<group>, int64_t, plus<int64_t>) so that the
+-        // 64-WI group (= 2-4 sub-groups on XPU) is fully reduced and the
+-        // int64 path does not depend on the native int64 group algorithm.
+-        local_accessor<int64_t, 1> red(range<1>(wg_size), h);
+-        h.parallel_for(
+-            nd_range<1>(range<1>(groups * wg_size), range<1>(wg_size)),
+-            [=](nd_item<1> item) {
+-                const size_t out = item.get_global_id()[0] / wg_size;   // work-group -> output element
+-                const size_t lane = item.get_local_id()[0];             // WI within the group
+-                if (out >= static_cast<size_t>(total)) return;
+-                const int32_t r = static_cast<int32_t>(out / static_cast<size_t>(qkv_combined));
+-                const int32_t n = static_cast<int32_t>(out % static_cast<size_t>(qkv_combined));
+-                const float as = qscale ? qscale[r] : 1.0f;
+-                const float bs = w_scale ? w_scale[n] : 1.0f;
+-                const int8_t* ar = qi8 + static_cast<size_t>(r) * hidden;
+-                const int8_t* wr = w_i8 + static_cast<size_t>(n) * hidden;
+-                int64_t acc = 0;
+-                for (int32_t k = static_cast<int32_t>(lane); k < hidden; k += static_cast<int32_t>(wg_size)) {
+-                    acc += static_cast<int64_t>(ar[k]) * static_cast<int64_t>(wr[k]);
+-                }
+-                int64_t* s = red.get_pointer();
+-                s[lane] = acc;
+-                sycl::group_barrier(item.get_group());
+-                for (size_t stride = wg_size / 2; stride > 0; stride >>= 1) {
+-                    if (lane < stride) s[lane] += s[lane + stride];
++    const int64_t out_per_launch = static_cast<int64_t>(kMaxWorkItemsPerLaunch /
++                                                         static_cast<int32_t>(wg_size));
++    sycl::event ev;
++    for (int64_t base = 0; base < total; base += out_per_launch) {
++        const int64_t count = (base + out_per_launch <= total) ? out_per_launch : (total - base);
++        const size_t n_groups = static_cast<size_t>(count);   // 1 WG per output
++        ev = q.submit([&](handler& h) {
++            // SLM scratch for the work-group reduction (64 x int64 = 512 B).
++            // P60-F9: an explicit SLM tree reduce is used instead of
++            // sycl::reduce_over_group(<group>, int64_t, plus<int64_t>) so that
++            // the 64-WI group (= 2-4 sub-groups on XPU) is fully reduced and
++            // the int64 path does not depend on the native int64 group algorithm.
++            local_accessor<int64_t, 1> red(range<1>(wg_size), h);
++            h.parallel_for(
++                nd_range<1>(range<1>(n_groups * wg_size), range<1>(wg_size)),
++                [=](nd_item<1> item) {
++                    const size_t gid = item.get_group().get_group_id()[0];  // WG -> output element in chunk
++                    const size_t lane = item.get_local_id()[0];            // WI within the group
++                    const int64_t out64 = base + static_cast<int64_t>(gid);
++                    // PHASE62-F2: the out-of-range guard MUST NOT return before
++                    // group_barrier (divergent barrier = UB/hang).  All WIs of
++                    // the WG participate in the tree reduce; out-of-range WGs
++                    // just skip the global loads/stores (acc = 0).
++                    const bool active = (gid < n_groups) && (out64 < total);
++                    const int32_t n = static_cast<int32_t>(out64 % static_cast<size_t>(qkv_combined));
++                    const int32_t r = static_cast<int32_t>(out64 / static_cast<size_t>(qkv_combined));
++                    int64_t acc = 0;
++                    if (active) {
++                        const int8_t* ar = qi8 + static_cast<size_t>(r) * hidden;
++                        const int8_t* wr = w_i8 + static_cast<size_t>(n) * hidden;
++                        for (int32_t k = static_cast<int32_t>(lane); k < hidden; k += static_cast<int32_t>(wg_size)) {
++                            acc += static_cast<int64_t>(ar[k]) * static_cast<int64_t>(wr[k]);
++                        }
++                    }
++                    int64_t* s = red.get_pointer();
++                    s[lane] = acc;
+                     sycl::group_barrier(item.get_group());
+-                }
+-                if (lane == 0) {
+-                    qkv_out[static_cast<size_t>(r) * qkv_combined + n] =
+-                        (__hip_bfloat16)(static_cast<float>(s[0]) * as * bs);
+-                }
+-            });
+-    });
++                    for (size_t stride = wg_size / 2; stride > 0; stride >>= 1) {
++                        if (lane < stride) s[lane] += s[lane + stride];
++                        sycl::group_barrier(item.get_group());
++                    }
++                    if (lane == 0 && active) {
++                        const float as = qscale ? qscale[r] : 1.0f;
++                        const float bs = w_scale ? w_scale[n] : 1.0f;
++                        qkv_out[static_cast<size_t>(r) * qkv_combined + n] =
++                            (__hip_bfloat16)(static_cast<float>(s[0]) * as * bs);
++                    }
++                });
++        });
++    }
++    return ev;
+ }
+ 
+ // ---------------------------------------------------------------------------

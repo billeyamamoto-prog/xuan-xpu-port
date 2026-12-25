@@ -1,0 +1,89 @@
+[xmx_inspec_probe] phase41 = p39 validated in-spec checks + TE2 stepped ladder (unbuffered)
+[xmx] device: Intel(R) Arc(TM) Pro B70 Graphics
+[xmx] matrix_combinations: 53 entries
+[xmx]   atype=9 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=9 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=32
+[xmx]   atype=2 btype=2 ctype=3 dtype=3 m=0 n=16 k=8
+[xmx] caps: i8_8x16x32=1 bf16_16x16x16=1 bf16_32x64x32=1
+  bf16 type identity hip==sycl for 131073 floats + RNE: OK
+  i8_gemm M=8 N=16 K=32: relL2 vs CPU = 4.318e-08 OK
+  i8_gemm M=7 N=16 K=32: relL2 vs CPU = 5.081e-08 OK
+  bf16 gemm M=16 N=16 K=16: relL2 vs CPU = 0.000e+00 OK
+  bf16 gemm M=7 N=16 K=16: relL2 vs CPU = 0.000e+00 OK
+[p39 in-spec checks] PASS
+  [step bf16 16x16x16 M=16 N=16 K=16 (proven-good minimal; P39 relL2 0.0)] blocks=1 launches=1 worst-case: scratch 1024 B, y 1024 B, a 512 B, w 512 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=16 K=16 (proven-good minimal; P39 relL2 0.0)] PASS relL2 vs CPU = 0.000e+00
+  [step bf16 16x16x16 M=16 N=16 K=32 (grow K)] blocks=1 launches=1 worst-case: scratch 1024 B, y 1024 B, a 1024 B, w 1024 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=16 K=32 (grow K)] PASS relL2 vs CPU = 1.361e-08
+  [step bf16 16x16x16 M=32 N=16 K=32 (grow M)] blocks=2 launches=1 worst-case: scratch 2048 B, y 2048 B, a 2048 B, w 1024 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=32 N=16 K=32 (grow M)] PASS relL2 vs CPU = 2.987e-09
+  [step bf16 16x16x16 M=16 N=64 K=32 (grow N)] blocks=4 launches=1 worst-case: scratch 4096 B, y 4096 B, a 1024 B, w 4096 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=64 K=32 (grow N)] PASS relL2 vs CPU = 1.149e-08
+  [step bf16 16x16x16 M=16 N=16 K=512 (grow K)] blocks=1 launches=1 worst-case: scratch 1024 B, y 1024 B, a 16384 B, w 16384 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=16 N=16 K=512 (grow K)] PASS relL2 vs CPU = 6.567e-08
+  [step bf16 16x16x16 M=32 N=64 K=32 (incident shape)] blocks=8 launches=1 worst-case: scratch 8192 B, y 8192 B, a 2048 B, w 4096 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=32 N=64 K=32 (incident shape)] PASS relL2 vs CPU = 5.469e-09
+  [step bf16 16x16x16 M=7 N=16 K=32 (tail masking)] blocks=1 launches=1 worst-case: scratch 1024 B, y 448 B, a 1024 B, w 1024 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=7 N=16 K=32 (tail masking)] PASS relL2 vs CPU = 9.049e-09
+  [step bf16 16x16x16 M=32 N=99200 K=32 (12400 blocks, 3 launches)] blocks=12400 launches=3 worst-case: scratch 6291456 B, y 12697600 B, a 2048 B, w 6348800 B (guards 1048576 B / 65536 B)
+  [step bf16 16x16x16 M=32 N=99200 K=32 (12400 blocks, 3 launches)] PASS relL2 vs CPU = 9.193e-09
+  [step i8 8x16x32 M=8 N=16 K=32 (smallest int8)] blocks=1 launches=1 worst-case: scratch 512 B, y 512 B, a 256 B, w 512 B (guards 1048576 B / 65536 B)
+  [step i8 8x16x32 M=8 N=16 K=32 (smallest int8)] PASS relL2 vs CPU = 3.230e-08
+  [step i8 8x16x32 M=7 N=16 K=32 (tail masking)] blocks=1 launches=1 worst-case: scratch 512 B, y 448 B, a 256 B, w 512 B (guards 1048576 B / 65536 B)
+  [step i8 8x16x32 M=7 N=16 K=32 (tail masking)] PASS relL2 vs CPU = 4.052e-08
+  [step i8 8x16x32 M=8 N=16 K=512 (grow K)] blocks=1 launches=1 worst-case: scratch 512 B, y 512 B, a 4096 B, w 8192 B (guards 1048576 B / 65536 B)
+  [step i8 8x16x32 M=8 N=16 K=512 (grow K)] PASS relL2 vs CPU = 5.588e-08
+  [step i8 8x16x32 M=8 N=99200 K=32 (6200 blocks, 2 launches; incident shape)] blocks=6200 launches=2 worst-case: scratch 3145728 B, y 3174400 B, a 256 B, w 3174400 B (guards 1048576 B / 65536 B)
+  [step i8 8x16x32 M=8 N=99200 K=32 (6200 blocks, 2 launches; incident shape)] PASS relL2 vs CPU = 4.977e-08
+  [opt-in 32x64x32] SKIP (set TE_XMX_PROBE_32x64=1 to run; libigc 2026.2.1 may fail to JIT it)
+[xmx_inspec_probe] PASS (ladder complete)

@@ -1,0 +1,21 @@
+--- a/xpu-pipeline/include/dit_adapter.hpp	2026-12-24 14:08:54.824719747 +0800
++++ b/xpu-pipeline/include/dit_adapter.hpp	2026-12-24 15:47:00.569399937 +0800
+@@ -408,6 +408,18 @@
+     // (host tests) and otherwise fails closed on forward (a zero RoPE table
+     // would silently disable RoPE).
+     bool (*rope_inv_freq)(void* user, float* inv_freq16) = nullptr;
++    // phase 47 (item 134): plan measurement callback (optional).  Returns the
++    // runtime actual device bytes for the open handle (weights + p13b fp
++    // scratch + p6 activation workspace for (S, M); 0 => unknown).  The real
++    // SYCL runtime reads the safetensors header (weights bytes) and adds the
++    // p13b scratch (wscratch + hmat) and the p6 workspace sizing formula.
++    // Host tests inject a fake runtime whose plan_device_bytes returns a
++    // deterministic value.  When absent, P6DiTBackend::plan_device_bytes
++    // falls back to the phase-45 conservative constant.
++    // (phase 47) the callback takes the checkpoint path so the plan can be
++    // measured at probe time (host-only header scan, no device open).
++    size_t (*plan_device_bytes)(void* user, const char* ckpt, int32_t S,
++                                int32_t M) = nullptr;
+     void* user = nullptr;          // opaque runtime state (p6 handle etc.)
+ };
+ 

@@ -1,0 +1,42 @@
+=== B70 state end (phase 43) ===
+time:
+Thu Dec 24 04:02:32 AM UTC 2026
+uptime:
+ 12:02:32 up 1 day, 19:22,  3 users,  load average: 0.32, 0.43, 0.44
+xpu-smi:
+|      70 Graphics                             |                            |                        |
+| N/A               N/A  N/A / 330W            | 228MiB / 32656MiB          |      N/A       Default |
++----------------------------------------------+----------------------------+------------------------+
+|   1  Intel(R) UHD Graphics   Off             | 0000:00:02.0      Off      |               Disabled |
+|      770                                     |                            |                        |
+num_gpu_processes:
+1
+engine_resets_in_current_ring:
+29
+latest_engine_reset_local:
+[Thu Dec 24 10:48:11 2026] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=3, state=0x249
+oops_gpf_in_ring:
+6
+zombie_count:
+0
+containers:
+open-webui Up 43 hours (healthy)
+artex-postgres-1 Up 43 hours (healthy)
+artex-docker-socket-proxy-1 Up 43 hours (healthy)
+mem_gb:
+Mem:              31           2           1           0          28          28
+
+NOTE (honest):
+- engine reset / oops counts are "current dmesg ring" values (the ring rotates, so the
+  number can go up/down between phases).  Phase 42 recorded 29 (ring); this session
+  started at 11:28 local (03:28 UTC) and the latest engine reset in the ring is
+  10:48:11 local (02:48 UTC) — i.e. BEFORE this session.  No engine reset happened
+  during phase 43 (no GPU kernel / device queue was opened).
+- The ring also contains 6 "oops/GPF"-like lines and 5 xpu_pipeline_stages_test
+  segfault lines at 11:14 local (03:14 UTC) — also before this session's first
+  build (11:28 local); they are from earlier work on the host (not phase 43; our
+  xpu_pipeline_stages_test runs pass 0-fail in ctest).
+- GPU idle: xpu-smi shows 228MiB used, no running GPU processes.
+- uptime 1 day 19:22 continuous (no reboot); owner containers healthy.
+- No owner container was stopped/restarted; no owner venv / ~/h3-intel / system
+  package touched.

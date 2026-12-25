@@ -1,0 +1,13 @@
+Phase 34 (item 112) end state (B70):
+ 06:24:55 up 1 day, 13:44,  2 users,  load average: 0.29, 3.09, 5.95
+zombie=0
+healthy=3
+reset=26
+oops=0
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Memory Used (MiB)        Tile 0: avg: 415, min: 415, max: 415, current: 415            
+leftover GPU procs: 0
+2.1G	/tmp/xuan-xpu-p34
+500K	/tmp/p34_logs
+536K	/tmp/p34build

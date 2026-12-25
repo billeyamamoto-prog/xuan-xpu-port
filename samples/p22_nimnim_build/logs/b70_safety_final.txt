@@ -1,0 +1,13 @@
+ 19:51:00 up 1 day,  3:10,  3 users,  load average: 0.38, 0.43, 0.45
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 60, min: 59, max: 60, current: 60                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+resets=21
+zombies=0
+open-webui Up 27 hours (healthy)
+artex-artex-gateway-1 Up 27 hours
+artex-artex-1 Up 27 hours
+artex-postgres-1 Up 27 hours (healthy)
+artex-docker-socket-proxy-1 Up 27 hours (healthy)
+juice-shop Up 27 hours
+/tmp/xuan-xpu-p22

@@ -1,0 +1,41 @@
+--- a/xpu/phase68/scripts/p68b_run_minharness.sh
++++ b/xpu/phase68/scripts/p68c_run_minharness.sh
+@@ -1,8 +1,8 @@
+ #!/usr/bin/env bash
+ # Phase-67: THE single safe formal (monitor + gate + timeout) B70 test —
+-# native fused KV (+MLP) harness on /tmp/xuan-xpu-p68b.
++# native fused KV (+MLP) harness on /tmp/xuan-xpu-p68c.
+ #
+-#   usage: bash ./p68b_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
++#   usage: bash ./p68c_run_minharness.sh <tag> <timeout_s> <R> <mlp_blocks> <S> <Sp> [row_offset]
+ #
+ # Fixes vs p64_run_minharness.sh: --S AND --Sp are now both forwarded to the
+ # native harness (the p64 script forwarded --S but never --Sp -> the harness
+@@ -29,15 +29,15 @@
+ # PHASE68 static optimizations: default OFF (p67 parity path). P68_OPT_TILE=1 flips the compact
+ # prologue / in-place epilogue (compile-only validated in Phase 68; NOT run on GPU).
+ export P68_OPT_TILE=${P68_OPT_TILE:-0}
+-R=/tmp/xuan-xpu-p68b
+-TAG="${1:-minharness_mlp_R64_p68b_profile}"
++R=/tmp/xuan-xpu-p68c
++TAG="${1:-minharness_mlp_R64_p68c_profile}"
+ TO="${2:-180}"
+ RROWS="${3:-64}"
+ MLP_BLOCKS="${4:-0}"
+ SEQ="${5:-128}"
+ SP="${6:-128}"
+ ROW_OFF="${7:-0}"
+-BIN_NATIVE="$R/bin/xpu_p68b_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p68c_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -56,7 +56,7 @@
+     echo "-- uptime=$(uptime | sed 's/^ *//')"
+     sudo -n xpu-smi stats -d 0 2>&1 | grep -E "GPU Utilization|GPU Memory Used|GPU Power|GPU Core Temperature|GPU Memory Util|Compute Engines Util" | head -8
+     echo "-- xpu-smi ps nodata=$(xpu-smi ps 2>&1 | grep -c "No data")"
+-    echo "-- leftover p68 procs=$(pgrep -c -f "xpu_p68b_minharness" || true)"
++    echo "-- leftover p68 procs=$(pgrep -c -f "xpu_p68c_minharness" || true)"
+   }
+ }
+ # --- baseline gate: must be a clean boot (resets=0 / Oops=0 / OOM=0 / zombies=0) ---

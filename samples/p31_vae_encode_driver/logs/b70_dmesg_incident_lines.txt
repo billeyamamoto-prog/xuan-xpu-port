@@ -1,0 +1,60 @@
+[125307.748804] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.748809] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.750894] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.750896] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.750900] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.750901] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.750904] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.750905] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.750908] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.750909] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.750913] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.750914] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.750966] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[125307.751018] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[125307.751044] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[125307.751178] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.751179] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.751191] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.751192] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.751197] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.751198] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.751247] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[125307.751297] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[125307.751401] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[125307.754381] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=ccs, logical_mask: 0x1, guc_id=6, state=0x249
+[125307.754415] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754417] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754421] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754422] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754425] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754426] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754429] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754430] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754433] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754434] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754438] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754438] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754442] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754442] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754445] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754446] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754450] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754451] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754454] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754455] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754458] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754459] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754462] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754463] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754466] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754467] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754470] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754471] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754474] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754473] xe 0000:03:00.0: [drm] Tile0: GT0: Timedout job: seqno=4294967175, lrc_seqno=4294967175, guc_id=6, flags=0x20 in smoke_video_enc [1329893]
+[125307.754475] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754479] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754480] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[125307.754484] xe 0000:03:00.0: [drm] Tile0: GT0: 
+[125307.754485] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT

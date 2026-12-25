@@ -1,0 +1,47 @@
+Phase 23 — xpu-sparse-attn static/resource check (NO kernel launched)
+=====================================================================
+Device query (devprobe; no kernel submit):
+  device=Intel(R) Arc(TM) Pro B70 Graphics
+  max_work_group_size=1024
+  max_work_item_sizes=[1024,1024,1024]
+  max_compute_units=256
+  local_mem_size=131072            (128 KiB per XVE)
+  global_mem_size=34242297856      (~31.9 GiB)
+  sub_group_sizes: 16, 32
+
+Kernel SLM layout (static_assert in attn_sparse_xpu.cpp:966):
+  2*kSmemQElems*2 (64*128 bf16)  = 16384 B
+  4*kSmemSElems*4 (64*64 f32)    = 16384 B
+  4*kSmemOElems*4 (64*128 f32)   = 32768 B
+  total                          = 65536 B == 64 KiB exactly (64 KiB / 128 KiB = 50%)
+
+Launch geometry (launch_attn_sparse_xpu):
+  kThreadsPerWG = 256, kMaxWorkgroups = 384  => max gws = 384*256 = 98304
+  gws = min(kMaxWorkgroups, max(1, H*NQ)) * 256 ; lws = 256
+  H=1, S_q=S_kv=128, block_q=block_kv=64  => NQ=NK=2 => num_wgs=2 => gws=512, lws=256
+  (work-group valid: 256 <= 1024; gws 512 <= 98304)
+
+Gate evaluation:
+  sparse_xmx_available(q): q.get_device().is_gpu() true, local_mem_size 131072 >= 65536
+    => TRUE  (so launch_attn_sparse_xpu would set use_xmx=true and the fused kernel
+       would take the joint_matrix (XMX) path for eligible blocks)
+  static SPIR-V (phase-22 audit + this phase's unbundle re-check, 33248 B):
+    OpTypePointer storage class 4 (Workgroup) x5
+    OpCooperativeMatrixMulAddKHR x5, OpControlBarrier x20
+  The kernel's *actual* local_mem_size attribute could NOT be queried with SYCL
+  2026.2 (info::kernel has no local_mem_size trait; UR_KERNEL_GROUP_INFO_LOCAL_MEM_SIZE
+  exists but there is no SYCL-exposed accessor).  zeKernelGetProperties needs the
+  kernel handle; the fused kernel is an anonymous lambda inside
+  launch_attn_sparse_xpu and get_kernel_ids() on a bundle compiled without a
+  submit returns 0 ids (the kernel is only registered by a submit).
+  => the only "strict" resource evidence is the static 64 KiB < 128 KiB (2x).
+
+DECISION (per task gate + the F16 engine-reset stop condition in this phase):
+  Do NOT launch the XMX fused kernel in Phase 23.  The 64 KiB exactly (2 WGs per
+  XVE would not fit: 1 WG per XVE) remains the phase-22 risk; and the phase-23
+  F16 incident (2 engine resets) triggered the stop rule.
+  => xpu-sparse-attn XMX fused kernel: deferred to Phase 24 (shrink SLM/tile or
+     0-SLM scalar path), together with F16 conv path.
+  Note: the scalar fallback (use_xmx=false) also goes through the SAME fused
+  kernel with the SAME three local_accessors (64 KiB SLM) — so there is no
+  "zero-SLM scalar" launch path to test safely; the whole kernel is deferred.

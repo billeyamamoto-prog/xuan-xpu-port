@@ -1,0 +1,103 @@
+{
+  "phase": 43,
+  "item": 128,
+  "cpu_only": true,
+  "no_gpu_kernel": true,
+  "no_sycl_device_queue": true,
+  "no_real_weights": true,
+  "base": "xpu/phase42 state (p40 snapshot + p42_pipeline_stages.patch)",
+  "p3_real_adapters": {
+    "errors_before": 62,
+    "errors_after": 0,
+    "root_causes": [
+      "P3 real-module includes were inside namespace xpu_pipeline_integration -> nested std:: headers (incl. <sycl/sycl.hpp>)",
+      "fail() in anonymous namespace not visible in host_modules.hpp -> fail_nq",
+      "EncodeResult::hidden_bf16 looked up inside namespace (xpu_pipeline_integration::xpu_qwen3vl)",
+      "__hip_bfloat16 is a struct (uint16_t bits) -> static_cast<uint32_t>(v) invalid -> use v.bits",
+      "HostAudioVaeAdapter::encode called AudioVaeXpu::encode with wrong arg order -> fixed (batch=1, stereo=2, num_samples, workspace)",
+      "VideoVaeAdapter q_.memcpy -> q_->memcpy",
+      "HostTextEncoderAdapter missing pure virtual plan_device_bytes -> added",
+      "Pipeline unqualified -> xpu_pipeline::Pipeline in declaration/definition",
+      "pipeline_integration_main.cpp had invalid `{ ... } else { ... }` real-modules branch",
+      "xpu-pipeline-integration CMakeLists called target_compile_definitions before add_library",
+      "superbuild+xpu-pipeline both add_subdirectory the same modules -> duplicate targets; fixed by XPU_SUPERBUILD_ADDED_DIRS pre-registration + skip",
+      "VMM/sycl includes not on real-modules include path -> added"
+    ],
+    "build_real_modules_configure": "rc 0",
+    "build_real_modules_build": "rc 0",
+    "build_real_modules_ctest": "23/23 passed (22 + xpu_p43_real_adapters_test)",
+    "build_host_configure": "rc 0",
+    "build_host_build": "rc 0",
+    "build_host_ctest": "22/22 passed (21 + xpu_p43_dit_adapter_test)",
+    "te_host_tests": "4/4 PASS (ALL HOST TESTS PASS)"
+  },
+  "idit_adapter": {
+    "files": [
+      "xpu-pipeline/include/dit_adapter.hpp",
+      "xpu-pipeline/src/dit_adapter.cpp"
+    ],
+    "backend_seam": "IDiTBackend (probe/plan_device_bytes/stage/forward/hidden_size/is_staged/release)",
+    "real_adapter": "RealDiTAdapter : xpu_pipeline::IDiT (maps forward_step -> DiTForwardArgs -> backend; forward_step_cfg CFG blend)",
+    "cpu_backend": "CpuReferenceDiTBackend (host-testable deterministic)",
+    "device_backend": "P6DiTBackend declaration (device; maps to p6_dit.cpp / p13b_dit.cpp extern C API; needs B70/SYCL; reports needs B70/SYCL on host)",
+    "existing_code_mapped": [
+      "xpu/phase6/p6_dit.cpp (p6_open/p6_reset/p6_upload/p6_embed_batch/p6_text_rope/p6_forward/p6_close)",
+      "xpu/phase13/p13b_dit.cpp (p13b_forward_fp etc.)",
+      "xpu/src/p5_dit_run.cpp (50-block loop helpers)"
+    ]
+  },
+  "cfg": {
+    "idit_hook": "IDiT::forward_step_cfg (additive default forwards to forward_step)",
+    "geometry_hook": "IDiT::configure_latent_geometry (additive no-op default)",
+    "pipeline_b1": "xpu_pipeline.cpp calls forward_step_cfg when sa.cfg_active && cfg!=1 && neg_text_embed non-empty; else forward_step",
+    "blend": "v = v_pos + cfg_scale * (v_pos - v_neg)"
+  },
+  "stage_boundary_allocator": {
+    "seam": "StageBufferAllocator (HostStubStageBufferAllocator, SyclStageBufferAllocator)",
+    "wired": "StagePlanManager::load_stage allocs stage buffer (resident_bytes); finish_stage frees it; fail-closed on alloc failure"
+  },
+  "hostmux_pcm": {
+    "change": "AudioLatent gained pcm/pcm_channels/pcm_samples; HostMux::mux prefers pcm, falls back to latent-shape placeholder; pipeline Stage D TODO(phase 44)"
+  },
+  "tests": {
+    "xpu_p43_dit_adapter_test": "102 assertions, 0 failed",
+    "xpu_p43_real_adapters_test": "25 assertions, 0 failed (real-modules build only)",
+    "ctest_host": "22/22 passed",
+    "ctest_real_modules": "23/23 passed"
+  },
+  "changed_files_md5": {
+    "xpu-superbuild/CMakeLists.txt": "3e3df4b1eb622054b881934ddb2e3b0d",
+    "xpu-pipeline-integration/CMakeLists.txt": "258a580598dec5d6b5eeca7a5951bfd6",
+    "xpu-pipeline-integration/src/pipeline_integration_main.cpp": "d2b25234d06af39c8295da41a7a005fa",
+    "xpu-pipeline-integration/src/host_modules.cpp": "c2f099c18f028e690bc849c632213b93",
+    "xpu-pipeline-integration/include/host_modules.hpp": "c180b5357cfcc3888a72e99abbfe044f",
+    "xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp": "51abeca752b602c1fe4388e73604a3d6",
+    "xpu-pipeline-integration/tests/test_p43_real_adapters.cpp": "e8d39068d421065eed08a23dd2b66011",
+    "xpu-pipeline/CMakeLists.txt": "2b9445b5a4ab5ed861c25e9858d5a741",
+    "xpu-pipeline/src/dit_adapter.cpp": "c990115fe5232c059556a8f5820e77f6",
+    "xpu-pipeline/src/stage_plan_manager.cpp": "311c5ee1c536e408e2b9cabb5a254ec3",
+    "xpu-pipeline/src/xpu_pipeline.cpp": "fb3c99c96211ff38bec54c88d964469c",
+    "xpu-pipeline/include/module_interfaces.hpp": "39db4d11fb139dfc2052034addb18b96",
+    "xpu-pipeline/include/stage_plan_manager.hpp": "e42cf8d46241044851bff28d7ab71f6c",
+    "xpu-pipeline/include/dit_adapter.hpp": "54112e99bf25027ba3523b9844612fc0"
+  },
+  "b70": {
+    "uptime": "1 day 19:22 continuous (no reboot)",
+    "gpu_idle": true,
+    "engine_resets_in_ring": 29,
+    "latest_engine_reset_local": "2026-12-24 10:48:11 CST (before this session start 11:28 CST)",
+    "owner_containers_healthy": [
+      "open-webui",
+      "artex-postgres-1",
+      "artex-docker-socket-proxy-1"
+    ],
+    "zombies": 0,
+    "tmp_p43_cleaned": true
+  },
+  "deliverables": [
+    "XPU_PORT_PHASE43.md",
+    "xpu/phase43/work/ (14 files)",
+    "xpu/phase43/patches/p43_real_adapter_idit.patch",
+    "samples/p43_real_adapter_idit/{logs,results}"
+  ]
+}

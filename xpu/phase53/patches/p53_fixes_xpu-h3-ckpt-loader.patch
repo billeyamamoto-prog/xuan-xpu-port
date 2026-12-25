@@ -1,0 +1,321 @@
+diff -ruN h3ck_orig/xpu-h3-ckpt-loader/include/h3_ckpt_schema.hpp p53fix/xpu-h3-ckpt-loader/include/h3_ckpt_schema.hpp
+--- h3ck_orig/xpu-h3-ckpt-loader/include/h3_ckpt_schema.hpp	2026-12-24 16:18:00.000000000 +0000
++++ p53fix/xpu-h3-ckpt-loader/include/h3_ckpt_schema.hpp	2026-12-24 19:56:32.000000000 +0000
+@@ -69,6 +69,12 @@
+ 
+ namespace h3ckpt {
+ 
++// Phase 53: forward declarations (the JSON parser is defined at the bottom of
++// this header; the safetensors header parser above it calls json_parse).
++struct JsonValue;
++inline bool json_parse(const char* s, size_t n, JsonValue* out, std::string* err);
++
++
+ // ---------------------------------------------------------------------------
+ // Verdicts (worst case wins across all modules)
+ // ---------------------------------------------------------------------------
+@@ -85,7 +91,7 @@
+     UNSUPPORTED         // fail-closed: see report.message
+ };
+ 
+-const char* verdict_name(Verdict v) {
++inline const char* verdict_name(Verdict v) {  // Phase 53: was non-inline in a header -> multiple definition when 2 TUs include it
+     switch (v) {
+         case Verdict::VALIDATED: return "VALIDATED";
+         case Verdict::ADAPTER_LOSSLESS: return "ADAPTER_LOSSLESS";
+@@ -117,7 +123,7 @@
+         return (v && v->type == BOOL) ? v->b : dflt;
+     }
+     // ints parse through num
+-    bool get_num(const std::string& k, double dflt) const {
++    double get_num(const std::string& k, double dflt) const {  // Phase 53: was declared bool -> callers got 1/0 instead of the value (convrot_groupsize read as 1)
+         const JsonValue* v = find(k);
+         return (v && v->type == NUM) ? v->num : dflt;
+     }
+@@ -328,7 +334,7 @@
+ // Component the file most likely is (by tensor-name prefixes).
+ enum class Component { DIT, VIDEO_VAE, AUDIO_VAE, TE, UNKNOWN };
+ 
+-const char* component_name(Component c) {
++inline const char* component_name(Component c) {  // Phase 53: ditto (header-only inline)
+     switch (c) {
+         case Component::DIT: return "DiT";
+         case Component::VIDEO_VAE: return "video VAE";
+diff -ruN h3ck_orig/xpu-h3-ckpt-loader/src/h3_ckpt_adapters.cpp p53fix/xpu-h3-ckpt-loader/src/h3_ckpt_adapters.cpp
+--- h3ck_orig/xpu-h3-ckpt-loader/src/h3_ckpt_adapters.cpp	2026-12-24 16:17:11.000000000 +0000
++++ p53fix/xpu-h3-ckpt-loader/src/h3_ckpt_adapters.cpp	2026-12-24 19:59:51.000000000 +0000
+@@ -32,8 +32,8 @@
+     for (int r = 0; r < 4; ++r)
+         for (int c = 0; c < 4; ++c) cur[(size_t)r * 4 + c] = h4[r][c];
+     for (int step = 0; step < 3; ++step) {
+-        const int n = 4 << step;         // cur is n x n
+-        const int m = n * 4;             // next is m x m
++        const int n = 4 << (2 * step);   // cur is n x n: 4, 16, 64 (Phase 53: was 4<<step = 4, 8, 16 -> ended 64x64, not 256x256)
++        const int m = n * 4;             // next is m x m: 16, 64, 256
+         next.assign((size_t)m * m, 0.0);
+         for (int r = 0; r < n; ++r)
+             for (int c = 0; c < n; ++c) {
+@@ -62,6 +62,17 @@
+     return false;
+ }
+ 
++// Phase 53: normalize_checkpoint accumulated into a local ConvertReport r and
++// only copied it to the caller on success -> every failure returned an EMPTY
++// message / default in_verdict. This helper syncs the local report out before
++// returning false.
++#define H3_FAIL_OUT(report, local, call)                                        \
++    do {                                                                        \
++        fail(&(local), (call));                                                 \
++        if (report) *(report) = (local);                                        \
++        return false;                                                           \
++    } while (0)
++
+ // bf16/fp16/f32 helpers live in h3_ckpt_adapters.hpp (shared with the tests).
+ 
+ struct FileRAII {
+@@ -259,22 +270,22 @@
+     r.out_path = out_path;
+ 
+     StHeader h = parse_safetensors_header_file(in_path);
+-    if (!h.ok) return fail(&r, "probe: " + h.error);
++    if (!h.ok) H3_FAIL_OUT(report, r, "probe: " + h.error);
+ 
+     FileRAII in;
+     in.f = std::fopen(in_path.c_str(), "rb");
+-    if (!in.f) return fail(&r, "cannot open input '" + in_path + "'");
++    if (!in.f) H3_FAIL_OUT(report, r, "cannot open input '" + in_path + "'");
+ 
+     // ---- classify (global checks; per-module state is derived marker-aware
+     // below by passing the open FILE* so classify_linear can read the
+     // comfy_quant payloads) ----
+     Report cls = classify(h, prof, nullptr, 0, in.f);
+     if (cls.component != Component::DIT)
+-        return fail(&r, std::string("component is ") + component_name(cls.component) +
++        H3_FAIL_OUT(report, r, std::string("component is ") + component_name(cls.component) +
+                             "; only DiT checkpoints are normalized (TE/VAE are "
+                             "Phase-2 design, NOTES-IMPL.md §8)");
+     if (!cls.errors.empty())
+-        return fail(&r, "input has blocking findings: " + cls.errors.front() +
++        H3_FAIL_OUT(report, r, "input has blocking findings: " + cls.errors.front() +
+                             " — run tools/h3_ckpt_convert --probe-only for the report");
+ 
+     // per-module state (marker-aware via the FILE*)
+@@ -304,16 +315,16 @@
+             }
+         }
+         if (n_unsup > 0)
+-            return fail(&r, "module(s) not convertible: " + first_bad);
++            H3_FAIL_OUT(report, r, "module(s) not convertible: " + first_bad);
+         r.in_verdict = n_requant > 0 ? Verdict::ADAPTER_REQUANT
+                        : n_island > 0 ? Verdict::ADAPTER_MIXED
+                        : n_lossless > 0 ? Verdict::ADAPTER_LOSSLESS
+                        : Verdict::VALIDATED;
+         if (r.in_verdict == Verdict::VALIDATED)
+-            return fail(&r, "input already classifies VALIDATED — no conversion needed");
++            H3_FAIL_OUT(report, r, "input already classifies VALIDATED — no conversion needed");
+         if ((r.in_verdict == Verdict::ADAPTER_REQUANT || r.in_verdict == Verdict::ADAPTER_MIXED) &&
+             !opts.allow_requant)
+-            return fail(&r, verdict_name(r.in_verdict) +
++            H3_FAIL_OUT(report, r, verdict_name(r.in_verdict) +
+                                 std::string(": normalization needs the LOSSY requantize "
+                                             "(unrotated int8 or BF16/fp16 islands); re-run "
+                                             "with --allow-requant after reviewing "
+@@ -362,14 +373,14 @@
+             if (kind == "weight") {
+                 if (st == "requant") {
+                     if (!opts.allow_requant)
+-                        return fail(&r, "module " + mod + " needs the lossy requantize "
++                        H3_FAIL_OUT(report, r, "module " + mod + " needs the lossy requantize "
+                                         "(--allow-requant)");
+                     p.action = "requant-int8";
+                     ModuleAction a; a.module = mod; a.action = "requant-from-unrotated";
+                     r.actions.push_back(a);
+                 } else if (st == "bf16-island") {
+                     if (!opts.allow_requant)
+-                        return fail(&r, "module " + mod + " is a BF16/fp16 island; the "
++                        H3_FAIL_OUT(report, r, "module " + mod + " is a BF16/fp16 island; the "
+                                         "lossy requantize requires --allow-requant");
+                     p.action = kv.second.dtype == "BF16" ? "requant-bf16" : "requant-fp16";
+                     ModuleAction a; a.module = mod; a.action = p.action;
+@@ -402,14 +413,23 @@
+                 }
+             }
+         }
++        // Phase 53: requant-* actions write int8 codes -> the output dtype is
++        // I8 (the delivered code left out_dtype = source dtype (BF16/F16/I8
++        // with source scale) -> header declared 2 bytes/elem for a 1-byte
++        // payload -> the normalized file failed its own header offsets check).
++        if (p.action == "requant-int8" || p.action == "requant-bf16" ||
++            p.action == "requant-fp16") {
++            p.out_dtype = "I8";
++            p.out_shape = kv.second.shape;
++        }
+         const int esz = dtype_size(p.out_dtype);
+         if (esz == 0)
+-            return fail(&r, "tensor " + kv.first + ": dtype " + p.out_dtype +
++            H3_FAIL_OUT(report, r, "tensor " + kv.first + ": dtype " + p.out_dtype +
+                             " is not supported by the conversion path");
+         if ((p.action == "requant-int8" || p.action == "requant-bf16" ||
+              p.action == "requant-fp16") &&
+             (kv.second.shape.size() != 2 || kv.second.shape[1] % 256 != 0))
+-            return fail(&r, "module " + p.module + ": requantize needs a 2-D weight "
++            H3_FAIL_OUT(report, r, "module " + p.module + ": requantize needs a 2-D weight "
+                             "with K a multiple of the 256-wide ConvRot group (K=" +
+                             std::to_string(kv.second.shape.size() == 2 ? kv.second.shape[1] : -1) + ")");
+         uint64_t elems = 1;
+@@ -450,13 +470,13 @@
+ 
+     FileRAII out;
+     out.f = std::fopen(out_path.c_str(), "wb");
+-    if (!out.f) return fail(&r, "cannot open output '" + out_path + "'");
++    if (!out.f) H3_FAIL_OUT(report, r, "cannot open output '" + out_path + "'");
+     {
+         const uint64_t hl = header.size();
+         uint8_t hlen[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+         for (int i = 0; i < 8; ++i) hlen[i] = (uint8_t)((hl >> (8 * i)) & 0xff);
+         if (!write_all(out.f, hlen, 8) || !write_all(out.f, header.data(), header.size()))
+-            return fail(&r, "write failed (header) on '" + out_path + "'");
++            H3_FAIL_OUT(report, r, "write failed (header) on '" + out_path + "'");
+     }
+     requant_scales().clear();
+ 
+@@ -466,7 +486,7 @@
+         if (p.action == "marker-rewrite") {
+             const std::string& js = marker_rewrite[p.module];
+             if (!write_all(out.f, js.data(), js.size()))
+-                return fail(&r, "write failed on " + p.name);
++                H3_FAIL_OUT(report, r, "write failed on " + p.name);
+             r.bytes_converted += js.size();
+         } else if (p.action == "passthrough") {
+             const uint64_t bytes = t.off_end - t.off_begin;
+@@ -475,9 +495,9 @@
+             while (done < bytes) {
+                 const size_t take = (size_t)std::min<uint64_t>(bytes - done, copy_buf.size());
+                 if (!read_at(in.f, h.header_bytes + t.off_begin + done, copy_buf.data(), take))
+-                    return fail(&r, "read failed on " + p.name);
++                    H3_FAIL_OUT(report, r, "read failed on " + p.name);
+                 if (!write_all(out.f, copy_buf.data(), take))
+-                    return fail(&r, "write failed on " + p.name);
++                    H3_FAIL_OUT(report, r, "write failed on " + p.name);
+                 done += take;
+             }
+             r.bytes_passthrough += bytes;
+@@ -485,7 +505,7 @@
+             std::vector<float> row((size_t)(t.off_end - t.off_begin) / 4);
+             if (!read_at(in.f, h.header_bytes + t.off_begin, row.data(),
+                          (size_t)(t.off_end - t.off_begin)))
+-                return fail(&r, "read failed on " + p.name);
++                H3_FAIL_OUT(report, r, "read failed on " + p.name);
+             std::vector<float> flat((size_t)p.out_shape[0]);
+             if (p.action == "flatten") {
+                 std::memcpy(flat.data(), row.data(), flat.size() * 4);
+@@ -493,17 +513,17 @@
+                 for (auto& v : flat) v = row.empty() ? 0.0f : row[0];
+             }
+             if (!write_all(out.f, flat.data(), flat.size() * 4))
+-                return fail(&r, "write failed on " + p.name);
++                H3_FAIL_OUT(report, r, "write failed on " + p.name);
+             r.bytes_converted += flat.size() * 4;
+         } else if (p.action == "requant-scales") {
+             auto it = requant_scales().find(p.module + ".weight");
+             if (it == requant_scales().end())
+-                return fail(&r, "internal: new per-row scales for " + p.module +
++                H3_FAIL_OUT(report, r, "internal: new per-row scales for " + p.module +
+                                     " were not produced (plan order violation)");
+             if (it->second.size() != (size_t)p.out_shape[0])
+-                return fail(&r, "internal: scale count mismatch for " + p.module);
++                H3_FAIL_OUT(report, r, "internal: scale count mismatch for " + p.module);
+             if (!write_all(out.f, it->second.data(), it->second.size() * 4))
+-                return fail(&r, "write failed on " + p.name);
++                H3_FAIL_OUT(report, r, "write failed on " + p.name);
+             r.bytes_converted += it->second.size() * 4;
+         } else {
+             // requant-*: stream rows in bounded chunks
+@@ -522,7 +542,7 @@
+                 if (!read_at(in.f, h.header_bytes + t.off_begin +
+                                       (uint64_t)r0 * (uint64_t)k * (uint64_t)esz_in,
+                              srows.data(), sbytes))
+-                    return fail(&r, "read failed on " + p.name);
++                    H3_FAIL_OUT(report, r, "read failed on " + p.name);
+                 for (int64_t ri = 0; ri < rows; ++ri) {
+                     const uint8_t* srow =
+                         srows.data() + (size_t)ri * (size_t)k * (size_t)esz_in;
+@@ -533,15 +553,15 @@
+                         // source scale: flat [N] or scalar [1] (classifier
+                         // rejected groupwise shapes before we got here)
+                         const StTensorInfo* sc = h.find(p.module + ".weight_scale");
+-                        if (!sc) return fail(&r, "missing weight_scale for " + p.module);
++                        if (!sc) H3_FAIL_OUT(report, r, "missing weight_scale for " + p.module);
+                         float sval = 0;
+                         if (sc->numel() == 1) {
+                             if (!read_at(in.f, h.header_bytes + sc->off_begin, &sval, 4))
+-                                return fail(&r, "read failed on scale of " + p.module);
++                                H3_FAIL_OUT(report, r, "read failed on scale of " + p.module);
+                         } else {
+                             if (!read_at(in.f, h.header_bytes + sc->off_begin +
+                                                  (uint64_t)(r0 + ri) * 4, &sval, 4))
+-                                return fail(&r, "read failed on scale of " + p.module);
++                                H3_FAIL_OUT(report, r, "read failed on scale of " + p.module);
+                         }
+                         requant_int8_row((const int8_t*)srow, sval, k, drow, &ds, &merr, &rel);
+                     } else {
+@@ -554,13 +574,13 @@
+                     }
+                 }
+                 if (!write_all(out.f, drows.data(), (size_t)rows * (size_t)k))
+-                    return fail(&r, "write failed on " + p.name);
++                    H3_FAIL_OUT(report, r, "write failed on " + p.name);
+                 requant_scales()[p.name] = dscales;
+             }
+             r.bytes_converted += (uint64_t)n_out * (uint64_t)k;
+         }
+     }
+-    if (std::fflush(out.f) != 0) return fail(&r, "flush failed on '" + out_path + "'");
++    if (std::fflush(out.f) != 0) H3_FAIL_OUT(report, r, "flush failed on '" + out_path + "'");
+     r.bytes_written = (uint64_t)std::ftell(out.f);
+     requant_scales().clear();
+ 
+diff -ruN h3ck_orig/xpu-h3-ckpt-loader/tests/test_h3_ckpt_schema.cpp p53fix/xpu-h3-ckpt-loader/tests/test_h3_ckpt_schema.cpp
+--- h3ck_orig/xpu-h3-ckpt-loader/tests/test_h3_ckpt_schema.cpp	2026-12-24 16:18:07.000000000 +0000
++++ p53fix/xpu-h3-ckpt-loader/tests/test_h3_ckpt_schema.cpp	2026-12-24 19:54:36.000000000 +0000
+@@ -177,6 +177,31 @@
+     t.payload = payload; return t;
+ }
+ 
++// Phase 53: the real-profile (header-only) tests call tensor(name, dtype, shape,
++// payload) — the helper was missing from the delivered test file (compile error).
++static MockTensor tensor(const std::string& name, const std::string& dtype,
++                         std::vector<int64_t> shape, const std::vector<uint8_t>& payload) {
++    MockTensor t; t.name = name; t.dtype = dtype; t.shape = std::move(shape);
++    t.payload = payload;
++    if (payload.empty()) {
++        // header-only mock: declare the byte span without carrying a payload
++        uint64_t elems = 1;
++        for (int64_t d : t.shape) elems *= (d < 0 ? 0 : static_cast<uint64_t>(d));
++        uint64_t esz = 1;
++        if (dtype == "F32") esz = 4; else if (dtype == "BF16" || dtype == "F16") esz = 2;
++        else if (dtype == "I8" || dtype == "U8") esz = 1;
++        t.declared_bytes = elems * esz;
++    }
++    return t;
++}
++
++// Phase 53: the 2-argument form tensor(name, json) is the comfy_quant marker
++// builder (U8 JSON payload) used by several verdict scenarios.
++static MockTensor marker(const std::string& name, const std::string& json);
++static MockTensor tensor(const std::string& name, const std::string& json) {
++    return marker(name, json);
++}
++
+ static MockTensor marker(const std::string& name, const std::string& json) {
+     MockTensor t; t.name = name; t.dtype = "U8";
+     t.shape = {(int64_t)json.size()};
+@@ -302,7 +327,7 @@
+         for (int r = 0; r < 4; ++r)
+             for (int c = 0; c < 4; ++c) ref[(size_t)r * 4 + c] = h4[r][c];
+         for (int step = 0; step < 3; ++step) {
+-            const int n = 4 << step, m = n * 4;
++            const int n = 4 << (2 * step), m = n * 4;  // Phase 53: running dim 4 -> 16 -> 64 -> 256 (was 4<<step = 4,8,16 -> ref ended 64x64, then memcmp(256*256) read OOB -> ASAN heap-buffer-overflow)
+             std::vector<double> nxt((size_t)m * m, 0.0);
+             for (int r = 0; r < n; ++r)
+                 for (int c = 0; c < n; ++c)

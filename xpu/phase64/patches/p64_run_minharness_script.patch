@@ -1,0 +1,42 @@
+--- a/samples/p63_minharness/p63_run_minharness.sh
++++ b/samples/p64_minharness/p64_run_minharness.sh
+@@ -1,22 +1,25 @@
+ #!/usr/bin/env bash
+ # Phase-63: THE single safe B70 test — native MLP (+KV) R=1 harness
+-# (`--mlp --R 1 --dump-stages`) on /tmp/xuan-xpu-p63.
++# (`--mlp --R "${RROWS:-1}" --mlp-blocks "${MLP_BLOCKS:-0}" --S "${SEQ:-8}" --dump-rows`) on /tmp/xuan-xpu-p64.
+ # Rules:
+ #   * NEVER run the ASan/-O0 binary on the GPU (harness also refuses, rc=6).
+ #   * External timeout is INT first, KILL only after a 45 s grace — the
+ #     harness SIGINT handler DRAINS the queue before exiting.
+ #   * ONE process / ONE queue / ONE handle.  NO retry inside this script.
+-#   * Phase 62 baseline after the owner's 12:54 (+08) reboot:
++#   * Phase 64 baseline (same boot as 63, 12:54 +08 reboot):
+ #     engine_resets=0 / Oops=0 (new boot).  Do NOT use the old 3.
+ #   * STOP immediately on segfault / timeout / engine reset (0->1) / Oops /
+ #     SSH hang.  No reboot/poweroff.  Model weights are NOT loaded.
+ #   * --mlp runs the fused MLP stage as well as the fused KV stage in the
+ #     same case (the harness runs KV first, then MLP); KV-only is `--R 1`.
+ set -uo pipefail
+-R=/tmp/xuan-xpu-p63
+-TAG="${1:-minharness_mlp_p63}"
++R=/tmp/xuan-xpu-p64
++TAG="${1:-minharness_mlp_p64}"
++RROWS="${3:-1}"
++MLP_BLOCKS="${4:-0}"
++SEQ="${5:-8}"
+ TO="${2:-180}"
+-BIN_NATIVE="$R/bin/xpu_p63_minharness_native"
++BIN_NATIVE="$R/bin/xpu_p64_minharness_native"
+ RUN=$R/runs/$TAG
+ [ -e "$RUN" ] && { echo "FAIL: run dir exists: $RUN"; exit 2; }
+ [ -x "$BIN_NATIVE" ] || { echo "FAIL: missing native binary $BIN_NATIVE (build it first)"; exit 2; }
+@@ -57,7 +60,7 @@
+ export SYCL_PI_LEVEL0_TRACING=0
+ # INT at $TO, KILL only +45 s later (grace for the drain path; must never fire).
+ z0=$(date +%s.%N)
+-timeout -k 45 --signal=INT "$TO" "$BIN_NATIVE" --mlp --R 1 --dump-stages > "$RUN/harness.log" 2>&1
++timeout -k 45 --signal=INT "$TO" "$BIN_NATIVE" --mlp --R "${RROWS:-1}" --mlp-blocks "${MLP_BLOCKS:-0}" --S "${SEQ:-8}" --dump-rows > "$RUN/harness.log" 2>&1
+ rc=$?
+ z1=$(date +%s.%N)
+ echo "rc=$rc" > "$RUN/rc.txt"

@@ -1,0 +1,250 @@
+In file included from include/host_modules.hpp:290,
+                 from src/host_modules.cpp:15:
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:82:11: error: ‘__hip_bfloat16’ does not name a type
+   82 |     const __hip_bfloat16* embed_tokens = nullptr;   // [vocab, hidden] bf16
+      |           ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:84:23: error: ISO C++ forbids declaration of ‘type name’ with no type [-fpermissive]
+   84 |     std::vector<const __hip_bfloat16*> input_ln_w;   // [hidden]
+      |                       ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:84:38: error: template argument 1 is invalid
+   84 |     std::vector<const __hip_bfloat16*> input_ln_w;   // [hidden]
+      |                                      ^
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:84:38: error: template argument 2 is invalid
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:84:10: error: ‘<expression error>’ in namespace ‘std’ does not name a type
+   84 |     std::vector<const __hip_bfloat16*> input_ln_w;   // [hidden]
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:85:23: error: ISO C++ forbids declaration of ‘type name’ with no type [-fpermissive]
+   85 |     std::vector<const __hip_bfloat16*> post_attn_ln_w; // [hidden]
+      |                       ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:85:38: error: template argument 1 is invalid
+   85 |     std::vector<const __hip_bfloat16*> post_attn_ln_w; // [hidden]
+      |                                      ^
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:85:38: error: template argument 2 is invalid
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:85:10: error: ‘<expression error>’ in namespace ‘std’ does not name a type
+   85 |     std::vector<const __hip_bfloat16*> post_attn_ln_w; // [hidden]
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:86:23: error: ISO C++ forbids declaration of ‘type name’ with no type [-fpermissive]
+   86 |     std::vector<const __hip_bfloat16*> q_norm_w;     // [head_dim]
+      |                       ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:86:38: error: template argument 1 is invalid
+   86 |     std::vector<const __hip_bfloat16*> q_norm_w;     // [head_dim]
+      |                                      ^
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:86:38: error: template argument 2 is invalid
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:86:10: error: ‘<expression error>’ in namespace ‘std’ does not name a type
+   86 |     std::vector<const __hip_bfloat16*> q_norm_w;     // [head_dim]
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:87:23: error: ISO C++ forbids declaration of ‘type name’ with no type [-fpermissive]
+   87 |     std::vector<const __hip_bfloat16*> k_norm_w;     // [head_dim]
+      |                       ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:87:38: error: template argument 1 is invalid
+   87 |     std::vector<const __hip_bfloat16*> k_norm_w;     // [head_dim]
+      |                                      ^
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:87:38: error: template argument 2 is invalid
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:87:10: error: ‘<expression error>’ in namespace ‘std’ does not name a type
+   87 |     std::vector<const __hip_bfloat16*> k_norm_w;     // [head_dim]
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:96:5: error: ‘__hip_bfloat16’ does not name a type
+   96 |     __hip_bfloat16* norm_buf = nullptr;     // [max_seq, hidden]  (unused legacy; kept 2B/el)
+      |     ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:112:5: error: ‘__hip_bfloat16’ does not name a type
+  112 |     __hip_bfloat16* mlp_act = nullptr;      // [max_seq, intermediate] (unused legacy)
+      |     ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:142:17: error: ‘__hip_bfloat16’ was not declared in this scope
+  142 |     std::vector<__hip_bfloat16> hidden_bf16;   // [S, hidden] on host
+      |                 ^~~~~~~~~~~~~~
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:142:31: error: template argument 1 is invalid
+  142 |     std::vector<__hip_bfloat16> hidden_bf16;   // [S, hidden] on host
+      |                               ^
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:142:31: error: template argument 2 is invalid
+../xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp:142:10: error: ‘<expression error>’ in namespace ‘std’ does not name a type
+  142 |     std::vector<__hip_bfloat16> hidden_bf16;   // [S, hidden] on host
+      |          ^~~~~~~~~~~~~~~~~~~~~~
+include/host_modules.hpp:351:30: error: ‘__hip_bfloat16’ has not been declared
+  351 |     static float bf16_to_f32(__hip_bfloat16 v) {
+      |                              ^~~~~~~~~~~~~~
+include/host_modules.hpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoderAdapter::stage(void*, size_t, std::string*)’:
+include/host_modules.hpp:321:30: error: ‘fail’ was not declared in this scope
+  321 |         if (!probed_) return fail(err, "HostTextEncoderAdapter: not probed");
+      |                              ^~~~
+include/host_modules.hpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoderAdapter::encode(const int32_t*, int32_t, const int64_t*, float*, int32_t&, std::string*)’:
+include/host_modules.hpp:331:30: error: ‘fail’ was not declared in this scope
+  331 |         if (!staged_) return fail(err, "HostTextEncoderAdapter: not staged");
+      |                              ^~~~
+include/host_modules.hpp:337:20: error: ‘struct xpu_pipeline_integration::xpu_qwen3vl::EncodeResult’ has no member named ‘hidden_bf16’; did you mean ‘hidden_f32’?
+  337 |         if (result.hidden_bf16.size() < numel) {
+      |                    ^~~~~~~~~~~
+      |                    hidden_f32
+include/host_modules.hpp:338:20: error: ‘fail’ was not declared in this scope
+  338 |             return fail(err, "HostTextEncoderAdapter: EncodeResult too small");
+      |                    ^~~~
+include/host_modules.hpp:341:55: error: ‘struct xpu_pipeline_integration::xpu_qwen3vl::EncodeResult’ has no member named ‘hidden_bf16’; did you mean ‘hidden_f32’?
+  341 |             out_hidden_device[i] = bf16_to_f32(result.hidden_bf16[i]);
+      |                                                       ^~~~~~~~~~~
+      |                                                       hidden_f32
+include/host_modules.hpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVaeAdapter::encode(const float*, int32_t, float*, int32_t&, int32_t&, int32_t&, std::string*)’:
+include/host_modules.hpp:413:34: error: invalid conversion from ‘int32_t’ {aka ‘int’} to ‘float*’ [-fpermissive]
+  413 |         return real_.encode(pcm, num_samples, out_latent_device, out_c,
+      |                                  ^~~~~~~~~~~
+      |                                  |
+      |                                  int32_t {aka int}
+In file included from include/host_modules.hpp:292:
+../xpu-av-vd/include/xpu_av_vd_xpu.hpp:115:49: note:   initializing argument 2 of ‘bool xpu_pipeline_integration::xpu_av_vd::AudioVaeXpu::encode(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’
+  115 |     bool encode(const float* d_waveform, float* d_latents_out,
+      |                                          ~~~~~~~^~~~~~~~~~~~~
+include/host_modules.hpp:413:47: error: invalid conversion from ‘float*’ to ‘int32_t’ {aka ‘int’} [-fpermissive]
+  413 |         return real_.encode(pcm, num_samples, out_latent_device, out_c,
+      |                                               ^~~~~~~~~~~~~~~~~
+      |                                               |
+      |                                               float*
+../xpu-av-vd/include/xpu_av_vd_xpu.hpp:116:25: note:   initializing argument 3 of ‘bool xpu_pipeline_integration::xpu_av_vd::AudioVaeXpu::encode(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’
+  116 |                 int32_t batch, int32_t stereo_ch, int32_t num_samples,
+      |                 ~~~~~~~~^~~~~
+include/host_modules.hpp:414:41: error: invalid conversion from ‘int32_t’ {aka ‘int’} to ‘void*’ [-fpermissive]
+  414 |                             out_stereo, out_t, err);
+      |                                         ^~~~~
+      |                                         |
+      |                                         int32_t {aka int}
+../xpu-av-vd/include/xpu_av_vd_xpu.hpp:117:23: note:   initializing argument 6 of ‘bool xpu_pipeline_integration::xpu_av_vd::AudioVaeXpu::encode(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’
+  117 |                 void* d_workspace, size_t workspace_bytes, std::string* err = nullptr);
+      |                 ~~~~~~^~~~~~~~~~~
+include/host_modules.hpp:414:48: error: invalid conversion from ‘std::string*’ {aka ‘std::__cxx11::basic_string<char>*’} to ‘size_t’ {aka ‘long unsigned int’} [-fpermissive]
+  414 |                             out_stereo, out_t, err);
+      |                                                ^~~
+      |                                                |
+      |                                                std::string* {aka std::__cxx11::basic_string<char>*}
+../xpu-av-vd/include/xpu_av_vd_xpu.hpp:117:43: note:   initializing argument 7 of ‘bool xpu_pipeline_integration::xpu_av_vd::AudioVaeXpu::encode(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’
+  117 |                 void* d_workspace, size_t workspace_bytes, std::string* err = nullptr);
+      |                                    ~~~~~~~^~~~~~~~~~~~~~~
+include/host_modules.hpp: In member function ‘virtual void xpu_pipeline_integration::HostAudioVaeAdapter::release()’:
+include/host_modules.hpp:435:44: error: ‘free’ is not a member of ‘sycl’
+  435 |         if (decode_workspace_ && q_) sycl::free(decode_workspace_, *q_);
+      |                                            ^~~~
+include/host_modules.hpp:435:44: note: suggested alternatives:
+In file included from /usr/include/c++/13/cstdlib:79,
+                 from /usr/include/c++/13/ext/string_conversions.h:43,
+                 from /usr/include/c++/13/bits/basic_string.h:4109,
+                 from /usr/include/c++/13/string:54,
+                 from ../xpu-pipeline/include/module_interfaces.hpp:21,
+                 from include/host_modules.hpp:22:
+/usr/include/stdlib.h:687:13: note:   ‘free’
+  687 | extern void free (void *__ptr) __THROW;
+      |             ^~~~
+/usr/include/stdlib.h:687:13: note:   ‘free’
+include/host_modules.hpp: In member function ‘bool xpu_pipeline_integration::HostAudioVaeAdapter::alloc_workspace(size_t, std::string*)’:
+include/host_modules.hpp:448:44: error: ‘free’ is not a member of ‘sycl’
+  448 |         if (decode_workspace_ && q_) sycl::free(decode_workspace_, *q_);
+      |                                            ^~~~
+include/host_modules.hpp:448:44: note: suggested alternatives:
+/usr/include/stdlib.h:687:13: note:   ‘free’
+  687 | extern void free (void *__ptr) __THROW;
+      |             ^~~~
+/usr/include/stdlib.h:687:13: note:   ‘free’
+include/host_modules.hpp:454:27: error: ‘malloc_device’ is not a member of ‘sycl’
+  454 |         void* buf = sycl::malloc_device(plan_bytes, *q_);
+      |                           ^~~~~~~~~~~~~
+include/host_modules.hpp:456:20: error: ‘fail’ was not declared in this scope
+  456 |             return fail(err, "HostAudioVaeAdapter: sycl::malloc_device "
+      |                    ^~~~
+include/host_modules.hpp:464:19: error: ‘free’ is not a member of ‘sycl’
+  464 |             sycl::free(buf, *q_);
+      |                   ^~~~
+include/host_modules.hpp:464:19: note: suggested alternatives:
+/usr/include/stdlib.h:687:13: note:   ‘free’
+  687 | extern void free (void *__ptr) __THROW;
+      |             ^~~~
+/usr/include/stdlib.h:687:13: note:   ‘free’
+include/host_modules.hpp:469:19: error: ‘free’ is not a member of ‘sycl’
+  469 |             sycl::free(buf, *q_);
+      |                   ^~~~
+include/host_modules.hpp:469:19: note: suggested alternatives:
+/usr/include/stdlib.h:687:13: note:   ‘free’
+  687 | extern void free (void *__ptr) __THROW;
+      |             ^~~~
+/usr/include/stdlib.h:687:13: note:   ‘free’
+include/host_modules.hpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVaeAdapter::encode(const float*, int32_t, int32_t, int32_t, float*, int32_t&, int32_t&, int32_t&, int32_t&, std::string*)’:
+include/host_modules.hpp:542:20: error: ‘fail’ was not declared in this scope
+  542 |             return fail(err, "HostVideoVaeAdapter: not staged");
+      |                    ^~~~
+include/host_modules.hpp:553:20: error: ‘fail’ was not declared in this scope
+  553 |             return fail(err, "HostVideoVaeAdapter: encoder output too small");
+      |                    ^~~~
+include/host_modules.hpp:557:12: error: request for member ‘memcpy’ in ‘((xpu_pipeline_integration::HostVideoVaeAdapter*)this)->xpu_pipeline_integration::HostVideoVaeAdapter::q_’, which is of pointer type ‘sycl::queue*’ (maybe you meant to use ‘->’ ?)
+  557 |         q_.memcpy(out_latent_device, host_latent.data(),
+      |            ^~~~~~
+include/host_modules.hpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVaeAdapter::decode(const float*, int32_t, int32_t, int32_t, float*, std::string*)’:
+include/host_modules.hpp:564:16: error: ‘fail’ was not declared in this scope
+  564 |         return fail(err, "HostVideoVaeAdapter::decode: encoder-only module "
+      |                ^~~~
+include/host_modules.hpp: At global scope:
+include/host_modules.hpp:589:36: error: ‘Pipeline’ was not declared in this scope; did you mean ‘xpu_pipeline::Pipeline’?
+  589 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                    ^~~~~~~~
+      |                                    xpu_pipeline::Pipeline
+../xpu-pipeline/include/module_interfaces.hpp:291:7: note: ‘xpu_pipeline::Pipeline’ declared here
+  291 | class Pipeline {
+      |       ^~~~~~~~
+include/host_modules.hpp:589:46: error: ‘pipeline’ was not declared in this scope; did you mean ‘inline’?
+  589 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                              ^~~~~~~~
+      |                                              inline
+include/host_modules.hpp:589:67: error: expected primary-expression before ‘&’ token
+  589 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                                                   ^
+include/host_modules.hpp:589:69: error: ‘q’ was not declared in this scope
+  589 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                                                     ^
+include/host_modules.hpp:590:36: error: expected primary-expression before ‘const’
+  590 |                                    const SyntheticModelSpec& spec,
+      |                                    ^~~~~
+include/host_modules.hpp:591:47: error: expected primary-expression before ‘*’ token
+  591 |                                    std::string* err);
+      |                                               ^
+include/host_modules.hpp:591:49: error: ‘err’ was not declared in this scope
+  591 |                                    std::string* err);
+      |                                                 ^~~
+include/host_modules.hpp:591:52: error: expression list treated as compound expression in initializer [-fpermissive]
+  591 |                                    std::string* err);
+      |                                                    ^
+src/host_modules.cpp: In function ‘float xpu_pipeline_integration::{anonymous}::bf16_to_f32(__hip_bfloat16)’:
+src/host_modules.cpp:383:28: error: invalid ‘static_cast’ from type ‘__hip_bfloat16’ to type ‘uint32_t’ {aka ‘unsigned int’}
+  383 |     const uint32_t sign = (static_cast<uint32_t>(v) >> 15) & 0x1u;
+      |                            ^~~~~~~~~~~~~~~~~~~~~~~~
+src/host_modules.cpp:384:28: error: invalid ‘static_cast’ from type ‘__hip_bfloat16’ to type ‘uint32_t’ {aka ‘unsigned int’}
+  384 |     const uint32_t exp  = (static_cast<uint32_t>(v) >> 7) & 0xffu;
+      |                            ^~~~~~~~~~~~~~~~~~~~~~~~
+src/host_modules.cpp:385:28: error: invalid ‘static_cast’ from type ‘__hip_bfloat16’ to type ‘uint32_t’ {aka ‘unsigned int’}
+  385 |     const uint32_t man  =  static_cast<uint32_t>(v) & 0x7fu;
+      |                            ^~~~~~~~~~~~~~~~~~~~~~~~
+src/host_modules.cpp: At global scope:
+src/host_modules.cpp:399:6: error: redefinition of ‘bool xpu_pipeline_integration::build_and_inject_real_modules’
+  399 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+include/host_modules.hpp:589:6: note: ‘bool xpu_pipeline_integration::build_and_inject_real_modules’ previously defined here
+  589 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+src/host_modules.cpp:399:36: error: ‘Pipeline’ was not declared in this scope; did you mean ‘xpu_pipeline::Pipeline’?
+  399 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                    ^~~~~~~~
+      |                                    xpu_pipeline::Pipeline
+../xpu-pipeline/include/module_interfaces.hpp:291:7: note: ‘xpu_pipeline::Pipeline’ declared here
+  291 | class Pipeline {
+      |       ^~~~~~~~
+src/host_modules.cpp:399:46: error: ‘pipeline’ was not declared in this scope; did you mean ‘inline’?
+  399 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                              ^~~~~~~~
+      |                                              inline
+src/host_modules.cpp:399:67: error: expected primary-expression before ‘&’ token
+  399 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                                                   ^
+src/host_modules.cpp:399:69: error: ‘q’ was not declared in this scope
+  399 | bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
+      |                                                                     ^
+src/host_modules.cpp:400:36: error: expected primary-expression before ‘const’
+  400 |                                    const SyntheticModelSpec& spec,
+      |                                    ^~~~~
+src/host_modules.cpp:401:47: error: expected primary-expression before ‘*’ token
+  401 |                                    std::string* err) {
+      |                                               ^
+src/host_modules.cpp:401:49: error: ‘err’ was not declared in this scope
+  401 |                                    std::string* err) {
+      |                                                 ^~~

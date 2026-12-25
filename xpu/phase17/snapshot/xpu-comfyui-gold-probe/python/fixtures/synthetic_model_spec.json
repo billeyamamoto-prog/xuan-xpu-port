@@ -1,0 +1,47 @@
+{
+  "name": "synthetic_minimax_h3_model_spec",
+  "version": "1.0",
+  "description": "Synthetic MiniMax-H3 model specification for probe testing (no real weights).",
+  "modules": {
+    "qwen3vl_te": {
+      "model_file": "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "clip_type": "MINIMAX",
+      "hidden_size": 5120,
+      "num_layers": 50,
+      "quantization": "int8_convrot",
+      "mrope_sections": [24, 20, 20],
+      "rope_theta": 5000000.0
+    },
+    "video_vae": {
+      "model_file": "vae/minimax_h3_video_vae_fp16.safetensors",
+      "z_channels": 24,
+      "spatial_ratio": 16,
+      "temporal_ratio": 4,
+      "clip_length": 17,
+      "token_drop": 3,
+      "dtype": "fp16"
+    },
+    "audio_vae": {
+      "model_file": "vae/minimax_h3_audio_vae_fp32.safetensors",
+      "latent_channels": 32,
+      "sample_rate": 32000,
+      "hop_length": 800,
+      "dtype": "fp32"
+    },
+    "dit": {
+      "model_file": "diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors",
+      "decoder_dim": 3072,
+      "decoder_layers": 36,
+      "quantization": "int8_convrot"
+    },
+    "addguide_ref2va": {
+      "kind_codes": [0, 1, 2, 3, 4],
+      "mod_tags": [0, 1, 2]
+    }
+  },
+  "frame_token_map": [1, 4, 4, 4, 4],
+  "frame_rescale": 1.6667,
+  "canvas_multiple": 32,
+  "fps": 24,
+  "audio_latent_fps": 40
+}

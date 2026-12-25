@@ -1,0 +1,3 @@
+[plan] TE 25215.3 MiB, DiT 20304.4 MiB, video VAE 9269.5 MiB, audio VAE 579.137 MiB; max_stage 25217.9 MiB; required 25476.6 MiB; fits=1 stages=3
+[preflight] prepare ok; plan fits 1; no device run (preflight-only)
+success: output=/tmp/xpu_cli_runner_out.mp4 frames=0 0x0 total_ms=895

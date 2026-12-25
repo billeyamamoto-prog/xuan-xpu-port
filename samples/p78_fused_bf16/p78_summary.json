@@ -1,0 +1,76 @@
+{
+ "phase": 78,
+ "task": "item 272: Phase 78 radix-4 inner m loop + bf16_round RoPE/V reconcile + Option A bf16 fc1 tiny parity gate (no 1-step: gate FAIL on KV k)",
+ "tree": "/tmp/xuan-xpu-p78 (cp -a /tmp/xuan-xpu-p77; p77/p76/p75 untouched; kept)",
+ "reconcile": {
+  "bot2_module_src_md5": "cf5ff4e502af990c65a214dc55f04da4",
+  "bot2_hpp_md5": "7cf6d54563a26d760bd9f3db39ac17d6",
+  "bot2_lineage": "pre-p76 (pre-p77) -> NOT copied wholesale; only inner-m radix4 + bf16_round restart ported",
+  "p77_module_before_md5": "6bbb284b32d54f156cd26f3ae0dbee59",
+  "p78_module_md5": "e48882cfeb96490f3133ee6c75900805",
+  "p77_long_dit_md5": "34ba5c93320f36aca67273326d1479c4 (before)",
+  "p78_long_dit_md5": "ba2b101d7614619321917a1f587141fa (with Option A toggle)",
+  "p78_hpp_md5": "e50d9d3d9b5d97cb3b5848506920c46f (unchanged)",
+  "changes": [
+   "bf16_round(float) helper added (f32->bf16 round-half-up at bit 16)",
+   "host radix4_convrot_f32 + 7 device lane-0 scalar ConvRot sites get the inner m loop (nquads=(gn/(4*stride))*stride; b=(q/stride)*4*stride; m=q%stride; i0=b+m); p71_butterfly_wg (WG-parallel) already exact from p77",
+   "serial + parallel (P71_OPT_PAR=1) RoPE kernels: bf16_round for norm output / cos / sin / x*c / rope output before f16 store / V pre-scale",
+   "p10 integration: c.f32_fc1_output = P10_FUSED_FC1_F32 env (default 0 => bf16 fc1 output = dense fc1 dtype; =1 => old p67 f32 fc1)"
+  ],
+  "cpu_parity_check": {
+   "scalar_radix4_with_inner_m_vs_esimd_radix4_stage_relL2": 0.0,
+   "groups": [4, 16, 64, 256],
+   "k_5376_21groups_relL2": 0.0,
+   "note": "bot-2 inner m loop port verified exact (0.000000e+00, maxabs 0.0)"
+  }
+ },
+ "build": {
+  "script": "p78_build_p10.sh",
+  "rc": 0, "errors": 0, "warnings": 4,
+  "warnings_detail": "p75-original 2 kinds x2: 'main' macro redefined (p6_dit.cpp:47), tautological compare (p10_long_dit.cpp:692)",
+  "lib_md5": "c3303bcaaf765e2c227e53c16e79d412",
+  "lib_md5_p77": "e2da218ac4cc28aa812efa6e6449b69a",
+  "lib_md5_p76": "dfe4d06527d7c4dd7c7fe2945756b742",
+  "lib_md5_p75": "150c75a4328a8e4c0dbdde18f93ca816"
+ },
+ "tiny_parity_gate_runs": [
+  {
+   "tag": "p78_gate_bf16fc1",
+   "lib_md5": "c3303bcaaf765e2c227e53c16e79d412",
+   "env": {"P11_ATTN_MICRO": 0, "P10_USE_FUSED_KV": 1, "P10_USE_FUSED_MLP": 1, "P10_FUSED_PARITY_GATE": 1,
+           "P68_OPT_FAST": 1, "P68_OPT_TILE": 1, "P71_OPT_PAR": 1, "P68_OPT_WARMUP": 1,
+           "P69_KV_SLM_CAP": 65536, "P69_MLP_SLM_CAP": 131072, "P10_FUSED_FC1_F32": "<unset> -> 0 (Option A bf16 fc1)"},
+   "rc": 0, "wall_s": 10.821, "gate": "PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)",
+   "option_a_fc1_effective": true,
+   "option_a_evidence": "[p10][fused-config] f32_fc1_output=0 (P10_FUSED_FC1_F32=0; Option A default bf16 fc1)",
+   "parity_gate": "FAIL",
+   "kv": {"k_relL2": 3.451051e-03, "k_maxabs": 0.0625, "k_mismatch": 300539,
+          "v_relL2": 2.069456e-04, "v_maxabs": 0.00390625, "v_mismatch": 4394,
+          "n": 917504, "nonfinite": 0, "pad_mismatch": 0},
+   "mlp": {"delta_relL2": 6.300955e-04, "delta_maxabs": 1.0, "mismatch": 22976,
+           "n": 688128, "nonfinite": 0},
+   "fail_closed": true,
+   "monitor": {"vram_peak_mib": 20833, "host_avail_min_mib": 28724, "power_peak_w": 130,
+               "temp_core_peak_c": 45, "temp_mem_peak_c": 46, "util_peak_pct": 65},
+   "vs_p77": {"k_relL2": "3.242595e-03 -> 3.451051e-03 (worse, FAIL)", "v_relL2": "2.069456e-04 -> 2.069456e-04 (unchanged PASS)",
+              "delta_relL2": "6.133860e-03 -> 6.300955e-04 (PASS, 9.7x better)"},
+   "forward": {"rc": 0, "wall_ms": 0.71, "ms": [710.4, 2.2, 7.9, 358.7, 308.5], "finite": true, "absmax_vo": 1.8648546934127808, "absmax_ao": 0.912539541721344}
+  }
+ ],
+ "tiny_parity_gate_total_runs": 1,
+ "one_step_fused_on": "NOT DONE (tiny parity gate FAIL on KV k 3.451e-03 -> stop per rules; no 1-step, no 8-step, no R=8192, no retry)",
+ "health_after": {"resets": 0, "oops": 0, "oom": 0, "zombies": 0, "healthy": 3,
+                  "gpu_idle_mib": 228, "host_avail_mib": 29162, "uptime": "10:04"},
+ "accidents": "0 (rc=0; no segfault/timeout/reset 0->1/Oops/OOM/SSH hang; no retry; single process/queue/handle; 1 GPU run total: 1 tiny gate)",
+ "limits": [
+  "fused KV/MLP toggles remain default off; fused-on still NOT validated (gate FAIL on KV k)",
+  "Option A (bf16 fc1) effective: fused MLP delta now matches dense (6.30e-4 PASS)",
+  "KV k 3.451051e-03 vs 3e-3 tolerance: FAIL (1.15x); v PASS unchanged 2.069456e-04; k mismatch dropped 530614 -> 300539 but maxabs rose 0.046875 -> 0.0625",
+  "bf16_round is round-half-up while the validated dense rope uses RNE casts; CPU sim: RNE + output rounding == dense (0.0), half-up ~4.4e-4, p77 arithmetic ~1.47e-3 -> half-up alone does not explain the k regression; needs device-side dump/IR check"
+ ],
+ "next": [
+  "Phase 79: device-side dump of fused rope outputs vs dense (P10_DUMP_QKVROPE / diag) to localise the KV k residual (3.45e-3) after Option A already fixed the MLP delta; try RNE bf16_round (or (float)(bf16) casts) + output rounding variant",
+  "when gate PASS: one 1-step fused-on res_multistep cell (1344x768/124f/S=37740/seed4242/P10_VSCALE=2^-12, P11_ATTN_MICRO=0) vs p74 old_step1 anchor; VRAM<28GiB, monitor/gate",
+  "then Phase 79/80: 8-step fused A/B vs old (26,069.7 ms/step) / micro3 (25,068.9 ms/step) / omni, R=8192 end-to-end, closed sidecar, p50c/d/e, av-vd/vae, B18/B19, phase51 patch"
+ ]
+}

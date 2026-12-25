@@ -1,0 +1,289 @@
+# =============================================================================
+# phase51-integration.patch — Consolidated Phase 51 tree integration patch
+#
+# Consolidates four standalone modules into the Phase 51 tree:
+#   1. xpu-dit-lora          (MiniMax-H3 standalone DiT LoRA: fold + runtime adapter)
+#   2. xpu-model-compat      (VAE fp16 / detail-X2 / TE NVFP4_AWQ / TE qwen fp8)
+#   3. xpu-stage-c-upscale   (Stage C 3D latent upscaler 544p->1088p)
+#   4. xpu-stage-e-detailx2  (detail-X2 Stage E: detail enhancement on decoded pixels)
+#
+# Target files (Phase 51 tree, readable under
+# /home/node/orca/workspaces/xuan-xpu/xuan-xpu-port/xpu/phase51/):
+#   phase51/work/xpu_pipeline.hpp   — PipelineConfig: add 4 new config structs
+#   phase51/work/xpu_pipeline.cpp   — wire all 4 modules into prepare() + run()
+#
+# These are ADDITIVE patches: existing validated paths (TE/DiT/VAE decode,
+# Stage A/B1/D) are untouched. When all new config fields are empty/disabled,
+# behavior is identical to the base pipeline. detail-X2 is NOT a drop-in for
+# H3 DiT/VAE decode (detail_x2_is_drop_in_replace()==false).
+#
+# All four modules are delivered as standalone tarballs (xpu-dit-lora.tar.gz,
+# xpu-model-compat.tar.gz, xpu-stage-c-upscale.tar.gz,
+# xpu-stage-e-detailx2.tar.gz) and are already registered in xpu-superbuild
+# (module_config.cmake + module_index.md).
+#
+# Apply manually on the Phase 51 tree. Host C++20 portions compile standalone
+# (no GPU). SYCL device portions need B70/icpx (not compiled here).
+# Label: "not compiled here".
+# =============================================================================
+
+# =============================================================================
+# FILE: phase51/work/xpu_pipeline.hpp
+# STATUS: done (host C++, additive)
+# -----------------------------------------------------------------------------
+# Add four new config structs to PipelineConfig (after the two_pass block,
+# before Memory & synchronization).
+# -----------------------------------------------------------------------------
+
+--- a/phase51/work/xpu_pipeline.hpp
++++ b/phase51/work/xpu_pipeline.hpp
+@@ -116,6 +116,57 @@ struct PipelineConfig {
+     bool pass2_lock_audio = true;
+
+     // ---------- MiniMax-H3 standalone DiT LoRA (xpu-dit-lora, additive;
+     //             empty => base weights only) ----------
++    struct LoraConfig {
++        std::vector<std::string> paths;        // LoRA safetensors paths (public)
++        std::vector<float> strengths;          // per-LoRA strength (default 1.0)
++        bool enable_fold = true;               // fold into int8 weights (one-time)
++        bool enable_runtime = false;           // runtime low-rank branch (per-step)
++        bool backup_and_restore = false;       // keep base-weight backup for switching
++        int32_t convrot_group = 256;           // 64 or 256
++    } lora;
++
+     // ---------- Model compatibility (xpu-model-compat, additive; empty => base) ----------
++    struct ModelCompatConfig {
++        // VAE fp16
++        bool vae_fp16_enable_dequant = true;       // dequant fp16 -> f32 at load
++        bool vae_fp16_keep_fp16_compute = false;   // (future) fp16/bf16 compute kernel
++        // detail-X2 (NOT a drop-in VAE decode replacement)
++        bool detail_x2_enable = false;             // optional Stage E detail enhancement
++        std::string detail_x2_vae_path;            // detail-X2 VAE safetensors path
++        // TE NVFP4_AWQ
++        bool te_nvfp4_awq_enable_dequant = true;   // dequant NVFP4_AWQ -> f32 at load
++        bool te_nvfp4_awq_keep_packed = false;     // (future) keep packed, NVFP4 kernel
++        // TE qwen fp8
++        bool te_qwen_fp8_enable_dequant = true;    // dequant FP8 -> f32 at load
++        // Fail-closed
++        bool reject_unknown_quant = true;          // reject INT4/NF4/AWQ/GPTQ not in list
++    } model_compat;
++
+     // ---------- Stage C latent upscale (xpu-stage-c-upscale, additive;
+     //             two_pass only) ----------
++    struct StageCUpscaleConfig {
++        bool enable = false;                  // two_pass Stage C upscale on/off
++        std::string safetensors_path;         // latent upscaler 3D conv weights
++        int32_t out_scale = 2;                // spatial upscale factor (2x)
++        bool fail_closed = true;              // fail if enabled but weights missing/invalid
++    } stage_c;
++
+     // ---------- detail-X2 Stage E (xpu-stage-e-detailx2, additive;
+     //             detail_x2_enable only) ----------
++    struct StageEDetailX2Config {
++        bool enable = false;                  // Stage E detail-X2 on/off
++        std::string safetensors_path;         // detail-X2 VAE weights
++        int32_t role = 1;                     // DetailX2Role::PostDecodeDetail=1
++        bool fail_closed = true;              // fail if enabled but weights missing
++    } stage_e;
+
+     // ---------- Memory & synchronization ----------
+
+# =============================================================================
+# FILE: phase51/work/xpu_pipeline.cpp
+# STATUS: done (host C++ orchestration) / needs-B70 (device kernel calls)
+# -----------------------------------------------------------------------------
+# 1) At TE/DiT probe: detect Stage C / Stage E / TE / VAE dtypes; probe the
+#    relevant safetensors (host mmap, 0 GPU). Fail-closed if enabled but
+#    weights missing/invalid.
+# 2) In prepare() / compute_stage_plan(): add ModuleResidency entries for
+#    "dit_lora" (LoRA), "model_compat" (TE NVFP4_AWQ/qwen fp8 / VAE fp16),
+#    "stage_c" (when two_pass && loaded && needed) and "stage_e" (when enable
+#    && loaded), keyed by stage_c_module_name() / stage_e_module_name().
+#    Stage C accounted only in Stage C residency; Stage E only in Stage E
+#    residency — never summed with TE/DiT/VAE.
+# 3) In run(): when two_pass, between Stage B1 and Stage B2, call Stage C
+#    upscale() on the B1 latent; when Stage E enabled, after Stage D decode,
+#    call Stage E enhance() on decoded pixels.
+# 4) Include the four module headers; link all four modules.
+# -----------------------------------------------------------------------------
+
+--- a/phase51/work/xpu_pipeline.cpp
++++ b/phase51/work/xpu_pipeline.cpp
+@@ includes
+ #include "vmm_staging_allocator.hpp"
+ #include "sycl_compat.hpp"
++#include "xpu_dit_lora/dit_lora.hpp"           // xpu-dit-lora
++#include "xpu_model_compat/model_compat.hpp"   // xpu-model-compat
++#include "xpu_stage_c_upscale/stage_c_upscale.hpp"   // xpu-stage-c-upscale
++#include "xpu_stage_e_detailx2/stage_e_detailx2.hpp"   // xpu-stage-e-detailx2
++
++using namespace xpu_dit_lora;
++using namespace xpu_model_compat;
++using namespace xpu_stage_c_upscale;
++using namespace xpu_stage_e_detailx2;
+
+@@ prepare() — before compute_stage_plan(), build module_plans:
++    // ---- DitLoraLoader: probe DiT targets + load + fold (once, before DiT
++    //        stage). LoRA is independent of Stage C/E; both can be enabled.
++    if (!impl_->cfg.lora.paths.empty()) {
++        std::string err;
++        std::vector<H3BlockLoraTargets> dit_blocks;
++        DitLoraLoader loader;
++        loader.cfg.enable_fold = impl_->cfg.lora.enable_fold;
++        loader.cfg.backup_and_restore = impl_->cfg.lora.backup_and_restore;
++        loader.cfg.convrot_group = impl_->cfg.lora.convrot_group;
++        if (!loader.probe_dit(impl_->cfg.dit_model_path, 50, dit_blocks, &err)) {
++            if (impl_->cfg.lora.fail_closed)
++                return fail(err, "prepare: LoRA probe_dit failed: " + err);
++        } else {
++            std::vector<LoraPack> packs;
++            for (size_t i = 0; i < impl_->cfg.lora.paths.size(); ++i) {
++                float strength = (i < impl_->cfg.lora.strengths.size())
++                    ? impl_->cfg.lora.strengths[i] : 1.0f;
++                LoraPack pack;
++                if (!loader.load_lora(impl_->cfg.lora.paths[i], dit_blocks,
++                                      pack, &err)) {
++                    if (impl_->cfg.lora.fail_closed)
++                        return fail(err, "prepare: load_lora " +
++                                    impl_->cfg.lora.paths[i] +
++                                    " failed: " + err);
++                } else {
++                    packs.push_back(std::move(pack));
++                    packs.back().strength = strength;
++                }
++            }
++            if (impl_->cfg.lora.enable_fold && !packs.empty()) {
++                float strength = impl_->cfg.lora.strengths.empty()
++                    ? 1.0f : impl_->cfg.lora.strengths[0];
++                if (!loader.fold_targets(impl_->queue(), dit_blocks, packs,
++                                         strength, &err)) {
++                    if (impl_->cfg.lora.fail_closed)
++                        return fail(err, "prepare: LoRA fold failed: " + err);
++                }
++            }
++            impl_->dit_lora_loader =
++                std::make_unique<DitLoraLoader>(std::move(loader));
++            impl_->dit_lora_blocks = std::move(dit_blocks);
++            impl_->dit_lora_packs = std::move(packs);
++        }
++    }
++
++    // ---- Stage C residency (two_pass only) ----
++    StageCUpscaleXpu stage_c_upscaler;
++    if (impl_->cfg.stage_c.enable &&
++        !impl_->cfg.stage_c.safetensors_path.empty()) {
++        std::string err;
++        if (!stage_c_upscaler.load_and_probe(
++                impl_->cfg.stage_c.safetensors_path, &err)) {
++            if (impl_->cfg.stage_c.fail_closed)
++                return fail(err, "prepare: Stage C probe failed: " + err);
++        } else {
++            module_plans.push_back(stage_c_residency(
++                stage_c_upscaler,
++                impl_->cfg.latent_batch, impl_->cfg.latent_t,
++                impl_->cfg.latent_h, impl_->cfg.latent_w,
++                impl_->cfg.stage_c.out_scale * impl_->cfg.latent_h,
++                impl_->cfg.stage_c.out_scale * impl_->cfg.latent_w,
++                impl_->cfg.two_pass));
++        }
++    }
++
++    // ---- Stage E residency (detail-X2) ----
++    StageEDetailX2Xpu stage_e_detailx2;
++    if (impl_->cfg.stage_e.enable &&
++        !impl_->cfg.stage_e.safetensors_path.empty()) {
++        std::string err;
++        if (!stage_e_detailx2.load_and_probe(
++                impl_->cfg.stage_e.safetensors_path, &err)) {
++            if (impl_->cfg.stage_e.fail_closed)
++                return fail(err, "prepare: Stage E probe failed: " + err);
++        } else {
++            module_plans.push_back(stage_e_residency(
++                stage_e_detailx2, impl_->cfg.stage_e.enable));
++        }
++    }
+
+@@ run() — between Stage B1 and Stage B2 (two_pass):
++    // ---- Stage C: upscale B1 544p latent -> 1088p latent for B2 ----
++    if (impl_->cfg.two_pass && impl_->cfg.stage_c.enable &&
++        impl_->stage_c_upscaler.is_staged()) {
++        std::string err;
++        if (!impl_->stage_c_upscaler.upscale(
++                impl_->queue(),
++                impl_->d_b1_latent, impl_->d_b2_latent,
++                impl_->cfg.latent_batch, impl_->cfg.latent_t,
++                impl_->cfg.latent_h, impl_->cfg.latent_w,
++                impl_->cfg.stage_c.out_scale * impl_->cfg.latent_h,
++                impl_->cfg.stage_c.out_scale * impl_->cfg.latent_w,
++                &err)) {
++            if (impl_->cfg.stage_c.fail_closed)
++                return fail(err, "run: Stage C upscale failed: " + err);
++        }
++    }
+
+@@ run() — after Stage D decode (Stage E):
++    // ---- Stage E: detail-X2 enhancement on decoded pixels
++    //        (pixels in, pixels out; NOT a VAE decode drop-in) ----
++    if (impl_->cfg.stage_e.enable && impl_->stage_e_detailx2.is_staged()) {
++        std::string err;
++        if (!impl_->stage_e_detailx2.enhance(
++                impl_->d_pixels_in, impl_->d_pixels_out,
++                impl_->cfg.latent_batch, impl_->cfg.latent_t,
++                impl_->cfg.latent_h, impl_->cfg.latent_w,
++                &err)) {
++            if (impl_->cfg.stage_e.fail_closed)
++                return fail(err, "run: Stage E enhance failed: " + err);
++        }
++    }
+
+# =============================================================================
+# FILE: phase47/work/p6_dit.cpp  (LoRA only; model-compat/Stage C/E do not touch
+#                                the DiT int8 ConvRot path)
+# STATUS: needs-B70 (SYCL device kernels + p5_dit_run.cpp BlockWeights access)
+# -----------------------------------------------------------------------------
+# Add extern "C" LoRA API + runtime branch call sites in run_block().
+# -----------------------------------------------------------------------------
+
+--- a/phase47/work/p6_dit.cpp
++++ b/phase47/work/p6_dit.cpp
+@@ extern "C" API additions (after p6_release_weights / before p6_close):
++extern "C" int p6_lora_load(int h, const char* lora_path, const char** err_out);
++extern "C" int p6_lora_fold(int h, float strength, const char** err_out);
++extern "C" int p6_lora_restore(int h, const char** err_out);
++
++// p6_lora_load: probe_dit + load_lora, store LoraPack in P6Ctx (host, 0 GPU).
++// p6_lora_fold: fold_targets into BlockWeights wqkv/wo/wfc1/wfc2 (device SYCL).
++// p6_lora_restore: restore_weights from backup.
+
+@@ run_block() — after each xpu_i8_gemm_bf16 call (runtime adapter path):
++    // xpu_i8_gemm_bf16(w.qi8, bw.wqkv, ..., w.qkv, S, HIDDEN, 21504, &q, &impl);
++    if (lora_runtime_enabled) {
++        // DitLoraAdapter::compute_lora_branch(q, w.x, S, HIDDEN, lora_qkv,
++        //                                     strength, w.qkv, 3*INNER, &err);
++        // similarly for wo (S,INNER,HIDDEN), wfc1 (S,HIDDEN,2*FFN),
++        // wfc2 (S,FFN,HIDDEN)
++    }
+
+# =============================================================================
+# VERIFICATION (on B70):
+#   1. Host: g++ -std=c++20 xpu-dit-lora + xpu-model-compat +
+#          xpu-stage-c-upscale + xpu-stage-e-detailx2 tests pass
+#          (no B70 needed, no SYCL)
+#   2. B70: icpx -fsycl build of all four modules
+#   3. B70: LoRA fold relL2 vs ComfyUI gold < 3e-3 per layer
+#   4. B70: LoRA runtime adapter per-step diff vs base+LoRA gold < 1e-2
+#   5. B70: LoRA strength==0 => base weights bit-identical, 0 ms
+#   6. B70: LoRA multi-LoRA fold == runtime (within bf16 rounding)
+#   7. B70: TE NVFP4_AWQ dequant -> relL2 vs bf16 TE gold < 3e-2/layer
+#   8. B70: TE qwen fp8 7B vs 32B mismatch -> fail-closed rejection
+#   9. B70: VAE fp16 dequant -> latent relL2 vs fp16 VAE gold < 1e-3
+#   10. B70: detail-X2 NOT loaded into decode path
+#   11. B70: Stage C upscale end-to-end vs ComfyUI gold latent relL2 <= 3e-3
+#   12. B70: Stage C slab edges no seam; single kernel <= 98,304 WI
+#   13. B70: Stage C VRAM < 8 GiB or fail-closed
+#   14. B70: Stage E enhance output finite vs detail-X2 gold
+#   15. B70: compute_stage_plan accounts Stage C only when two_pass, Stage E
+#       only when enable; fail-closed on budget overflow
+#   16. B70: two_pass end-to-end B1->C->B2 shape integration; B2 DiT input
+#       matches upscaled latent geometry
+# =============================================================================

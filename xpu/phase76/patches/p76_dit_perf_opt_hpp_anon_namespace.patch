@@ -1,0 +1,18 @@
+--- dit_perf_opt.hpp.orig	2026-12-25 12:00:46.754654620 +0000
++++ dit_perf_opt.hpp	2026-12-25 12:07:56.630479552 +0000
+@@ -538,6 +538,7 @@
+ // ---------------------------------------------------------------------------
+ 
+ namespace detail_kernels {
++namespace {
+ 
+ // Fused prologue: RMSNorm + per-row AdaLN modulation + ConvRot + rowwise
+ // int8 quant. REVIEW3 FIX (C5): the AdaLN tables are PER-ROW
+@@ -703,6 +704,7 @@
+     int32_t base, int32_t n, int32_t hidden, const float* wt,
+     const float* bt, float* out, int32_t OUT);
+ 
++}  // namespace (anonymous detail_kernels)
+ }  // namespace detail_kernels
+ 
+ // ---------------------------------------------------------------------------

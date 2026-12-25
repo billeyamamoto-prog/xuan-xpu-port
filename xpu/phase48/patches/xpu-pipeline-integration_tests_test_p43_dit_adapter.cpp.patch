@@ -1,0 +1,420 @@
+--- a/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp	2026-12-24 15:47:27.127051534 +0800
++++ b/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp	2026-12-24 17:47:58.460721188 +0800
+@@ -12,6 +12,7 @@
+ #include "stage_plan_manager.hpp"
+ #include "dit_adapter.hpp"
+ #include "p47_cond_ref_data.hpp"   // phase 47 cond-rows reference (p6_layout.py, torch CPU)
++#include "p48_cond_ref_data.hpp"   // phase 48 extended cond-rows reference (refs cursor / kf audio)
+ 
+ #include <algorithm>
+ #include <array>
+@@ -1632,19 +1633,21 @@
+             segs.push_back(s);
+             cur += rows;
+         } else {
+-            // refs: ref_img (1 frame 4x4), ref_audio (T=2), ref_audio (T=1), ref_img (vt=1)
+-            // The reference layout order: ref_img 4 rows, ref_audio 4 rows,
+-            // ref_audio 2 rows, ref_img 4 rows, audio 4, video 4.
+-            // Map: ref_img -> CondVideo; ref_audio -> RefAudio.
++            // refs (validated p6_layout refs kinds): ref_img (target frame
++            // block, 4 rows) -> RefImage; ref_audio (T=2) -> RefAudio (4
++            // rows); ref video vt=1 rt=1 -> RefVideo: its 2 ref audio rows
++            // (sub_index = rt) followed by 1 video frame block (4 rows) ->
++            // 6 rows.  Phases 48: the validated refs cursor rule is now
++            // implemented (p6_rope_build: RefImage +1, RefAudio +rt,
++            // RefVideo +max(rt, t_spans)).
+             auto push = [&](int32_t n, H3SegmentKind k, int32_t sub) {
+                 H3SegmentDesc s; s.start = cur; s.stop = cur + n;
+                 s.kind_code = static_cast<int32_t>(k); s.sub_index = sub;
+                 segs.push_back(s); cur += n;
+             };
+-            push(4, H3SegmentKind::CondVideo, 0);
++            push(4, H3SegmentKind::RefImage, 0);
+             push(4, H3SegmentKind::RefAudio, 0);
+-            push(2, H3SegmentKind::RefAudio, 0);
+-            push(4, H3SegmentKind::CondVideo, 0);
++            push(6, H3SegmentKind::RefVideo, 1);   // 2 audio rows + 4 video rows
+         }
+         // target audio / video
+         segs.push_back({cur, cur + audio_rows, static_cast<int32_t>(H3SegmentKind::Audio), 0});
+@@ -1672,29 +1675,16 @@
+             for (size_t i = 0; i < std::min<size_t>(plan.positions.size(), size_t(rows) * 3); ++i)
+                 maxpos = std::fmax(maxpos, std::fabs(plan.positions[i] - c.pos[i]));
+             char buf[160];
+-            if (kf) {
+-                std::snprintf(buf, sizeof(buf), "cond parity [%s]: positions maxabs <= 1e-6 (got %.3e)", c.name, maxpos);
+-                check(maxpos <= 1e-6, buf);
+-            } else {
+-                // refs: the validated ref2va cursor rule advances the cursor
+-                // per ref block (p6_layout refs: ref_img adds 1, ref_audio
+-                // adds rt, video adds max(rt, t_spans)); phase 46's
+-                // p6_rope_positions_segments implements the keyframe-style
+-                // cond_t = text_len + FRAME_RESCALE*sub_index rule only -> the
+-                // refs positions differ from the reference.  Recorded as a
+-                // Phase 48 gap (refs cursor rule) — the refs case is checked
+-                // for rows / S / M / mod table only.
+-                char b2[200];
+-                std::snprintf(b2, sizeof(b2),
+-                    "cond parity [%s]: refs positions (Phase 48 cursor rule gap; maxabs %.3f != 0)",
+-                    c.name, maxpos);
+-                std::printf("  INFO %s\n", b2);
+-                check(true, b2);
+-            }
++            // Phase 48: the validated refs cursor rules are implemented
++            // (ref_img/ref_audio/ref_video blocks advance the cursor; the
++            // keyframe CondVideo sub_index rule stays); the refs case is now
++            // checked to the same tolerance as kf.
++            std::snprintf(buf, sizeof(buf), "cond parity [%s]: positions maxabs <= 1e-6 (got %.3e)", c.name, maxpos);
++            check(maxpos <= 1e-6, buf);
+             std::vector<float> cf, sf;
+             const bool okc = p6_rope_cos_sin(plan.positions, plan.rows, inv.data(), &cf, &sf, &err);
+             check(okc, (std::string("cond parity [") + c.name + "]: cos/sin built").c_str());
+-            if (okc && kf) {
++            if (okc) {
+                 double mxc = 0.0, mxs = 0.0;
+                 for (size_t i = 0; i < cf.size() && i < size_t(rows) * 48; ++i) {
+                     mxc = std::fmax(mxc, std::fabs(double(cf[i]) - double(c.cos[i])));
+@@ -1730,14 +1720,23 @@
+         fb.stage(nullptr, 0, &err);
+         std::vector<float> hidden(a.hidden_numel, 0.25f), out(a.hidden_numel, 0.0f),
+             aout(size_t(audio_rows) * 32, 0.0f), text(size_t(TL) * 5376, 0.125f);
+-        // cond latents sized from the cond segments (CondVideo rows*96,
+-        // RefAudio rows*32 each), matching the backend's validation.
++        // cond latents sized from the cond segments (CondVideo / RefImage /
++        // RefVideo video rows*96; RefAudio rows*32 each; a RefVideo segment
++        // = its ref audio rows (2*sub_index) + video rows), matching the
++        // backend's validation.
+         size_t cond_v_rows = 0, cond_a_rows = 0;
+         for (const auto& sd : segs) {
+-            if (sd.kind_code == static_cast<int32_t>(H3SegmentKind::CondVideo))
+-                cond_v_rows += sd.stop - sd.start;
+-            if (sd.kind_code == static_cast<int32_t>(H3SegmentKind::RefAudio))
+-                cond_a_rows += sd.stop - sd.start;
++            const auto k = static_cast<H3SegmentKind>(sd.kind_code);
++            const int32_t n = sd.stop - sd.start;
++            if (k == H3SegmentKind::CondVideo || k == H3SegmentKind::RefImage) {
++                cond_v_rows += n;
++            } else if (k == H3SegmentKind::RefVideo) {
++                const int32_t rt = sd.sub_index > 0 ? sd.sub_index : 0;
++                cond_a_rows += rt * 2;
++                cond_v_rows += n - rt * 2;
++            } else if (k == H3SegmentKind::RefAudio) {
++                cond_a_rows += n;
++            }
+         }
+         std::vector<float> cond_v(cond_v_rows * 96, 0.5f);
+         std::vector<float> cond_a(cond_a_rows * 32, 0.75f);
+@@ -1780,6 +1779,155 @@
+     check(p47_cond_ref::kNCases == 3, "3 cond reference cases loaded (kf0, kf2, refs)");
+ }
+ 
++// ---------------------------------------------------------------------------
++// Phase 48 (item 136) tests: validated refs cursor rules + extra cond cases.
++// Builds the segment tables for the extended p6_layout reference (p48_cond_ref_
++// data.hpp: kf_audio, refs2, refs3, kf_audio_only) and checks positions /
++// cos/sin / rows / S / M / tvals / mod segments against the torch CPU
++// reference.  Also checks the pipeline cond-row segment construction for a
++// refs-style layout (RefImage / RefVideo / RefAudio) and the keyframe + audio.
++// ---------------------------------------------------------------------------
++static void test_p48_cond_rows_parity_ext() {
++    section("Phase 48: refs cursor / kf audio cond rows parity vs p6_layout.py");
++    std::vector<float> inv(16);
++    for (int i = 0; i < 16; ++i) inv[i] = 1.0f / std::pow(10000.0f, float(i) / 16.0f);
++    for (int ci = 0; ci < p48_cond_ref::kNCases; ++ci) {
++        const auto& c = p48_cond_ref::kCases[ci];
++        const int32_t TL = c.text_len, lt = c.lt, lh = c.lh, lw = c.lw, at = c.at;
++        const int32_t frame_rows = (lh / 2) * (lw / 2);
++        const int32_t video_rows = lt * frame_rows;
++        const int32_t audio_rows = 2 * at;
++        DiTForwardArgs a;
++        a.text_len = TL; a.latent_t = lt; a.latent_h = lh; a.latent_w = lw;
++        a.audio_t = at;
++        a.sigma_v = 0.8f; a.t_v = 0.2f; a.t_a = 0.5f;
++        std::vector<H3SegmentDesc> segs;
++        segs.push_back({0, TL, static_cast<int32_t>(H3SegmentKind::Text), 0});
++        int32_t cur = TL;
++        auto push = [&](int32_t n, H3SegmentKind k, int32_t sub) {
++            H3SegmentDesc sd; sd.start = cur; sd.stop = cur + n;
++            sd.kind_code = static_cast<int32_t>(k); sd.sub_index = sub;
++            segs.push_back(sd); cur += n;
++        };
++        if (std::string(c.kind) == "kf") {
++            // keyframe cond blocks (validated p6_layout names: cond for the
++            // video block, cond_audio for the audio block): CondVideo /
++            // CondAudio with sub_index = resolved frame index.
++            if (std::string(c.seg_kinds).find("cond,") != std::string::npos)
++                push(frame_rows, H3SegmentKind::CondVideo, c.kf_index);
++            if (c.kf_audio_t > 0)
++                push(c.kf_audio_t * 2, H3SegmentKind::CondAudio, c.kf_index);
++        } else {
++            for (int r = 0; r < c.n_refs; ++r) {
++                const int32_t rk = c.ref_kind[r];
++                if (rk == 6) {        // RefImage: one frame block
++                    push(frame_rows, H3SegmentKind::RefImage, 0);
++                } else if (rk == 5) { // RefVideo: audio rows (2*rt) + video rows
++                    const int32_t rt = c.ref_rt[r], vt = c.ref_vt[r];
++                    push(rt * 2 + vt * frame_rows, H3SegmentKind::RefVideo, rt);
++                } else if (rk == 2) { // RefAudio: 2*rt rows
++                    push(c.ref_rt[r] * 2, H3SegmentKind::RefAudio, 0);
++                }
++            }
++        }
++        segs.push_back({cur, cur + audio_rows, static_cast<int32_t>(H3SegmentKind::Audio), 0});
++        cur += audio_rows;
++        segs.push_back({cur, cur + video_rows, static_cast<int32_t>(H3SegmentKind::Video), 0});
++        cur += video_rows;
++        a.segments = segs.data();
++        a.n_segments = static_cast<int32_t>(segs.size());
++        a.hidden_numel = static_cast<size_t>(video_rows) * 96 + static_cast<size_t>(audio_rows) * 32;
++        a.hidden_size = 5376;
++        std::string err;
++        P6RoPEPlan plan;
++        const bool okp = p6_rope_positions_segments(a, at, &plan, &err);
++        check(okp, (std::string("p48 parity [") + c.name + "]: positions built").c_str());
++        if (!okp) { std::printf("  ERR %s\n", err.c_str()); continue; }
++        check(plan.rows == c.rows, (std::string("p48 parity [") + c.name + "]: rows == reference").c_str());
++        double maxpos = 0.0;
++        for (size_t i = 0; i < std::min<size_t>(plan.positions.size(), size_t(c.rows) * 3); ++i)
++            maxpos = std::fmax(maxpos, std::fabs(plan.positions[i] - c.pos[i]));
++        char buf[160];
++        std::snprintf(buf, sizeof(buf), "p48 parity [%s]: positions maxabs <= 1e-6 (got %.3e)", c.name, maxpos);
++        check(maxpos <= 1e-6, buf);
++        std::vector<float> cf, sf;
++        const bool okc = p6_rope_cos_sin(plan.positions, plan.rows, inv.data(), &cf, &sf, &err);
++        check(okc, (std::string("p48 parity [") + c.name + "]: cos/sin built").c_str());
++        if (okc) {
++            double mxc = 0.0, mxs = 0.0;
++            for (size_t i = 0; i < cf.size() && i < size_t(c.rows) * 48; ++i) {
++                mxc = std::fmax(mxc, std::fabs(double(cf[i]) - double(c.cos[i])));
++                mxs = std::fmax(mxs, std::fabs(double(sf[i]) - double(c.sin[i])));
++            }
++            std::snprintf(buf, sizeof(buf), "p48 parity [%s]: cos maxabs <= 1e-5 (got %.3e)", c.name, mxc);
++            check(mxc <= 1e-5, buf);
++            std::snprintf(buf, sizeof(buf), "p48 parity [%s]: sin maxabs <= 1e-5 (got %.3e)", c.name, mxs);
++            check(mxs <= 1e-5, buf);
++        }
++        std::vector<float> tcf, tsf;
++        const bool okt = p6_rope_cos_sin(plan.text_positions, plan.text_rows, inv.data(), &tcf, &tsf, &err);
++        check(okt, (std::string("p48 parity [") + c.name + "]: text cos/sin built").c_str());
++        if (okt) {
++            double mxc = 0.0;
++            for (size_t i = 0; i < tcf.size() && i < size_t(TL) * 48; ++i)
++                mxc = std::fmax(mxc, std::fabs(double(tcf[i]) - double(c.tcos[i])));
++            std::snprintf(buf, sizeof(buf), "p48 parity [%s]: text cos maxabs <= 1e-5 (got %.3e)", c.name, mxc);
++            check(mxc <= 1e-5, buf);
++        }
++        // unique-t table + mod segments via the fake runtime (p6_make_mod_table)
++        g_fake = FakeP6State{};
++        P6DiTRuntime rt = make_fake_runtime();
++        P6DiTBackend fb(&rt);
++        set_test_inv_freq(fb);
++        fb.probe("fake.safetensors", &err);
++        fb.stage(nullptr, 0, &err);
++        size_t cond_v_rows = 0, cond_a_rows = 0;
++        for (const auto& sd : segs) {
++            const auto k = static_cast<H3SegmentKind>(sd.kind_code);
++            const int32_t n = sd.stop - sd.start;
++            if (k == H3SegmentKind::CondVideo || k == H3SegmentKind::RefImage) {
++                cond_v_rows += n;
++            } else if (k == H3SegmentKind::RefVideo) {
++                const int32_t rt_a = sd.sub_index > 0 ? sd.sub_index : 0;
++                cond_a_rows += rt_a * 2;
++                cond_v_rows += n - rt_a * 2;
++            } else if (k == H3SegmentKind::RefAudio ||
++                       k == H3SegmentKind::CondAudio) {
++                cond_a_rows += n;
++            }
++        }
++        std::vector<float> cond_v(cond_v_rows * 96, 0.5f);
++        std::vector<float> cond_a(cond_a_rows * 32, 0.75f);
++        std::vector<float> hidden(a.hidden_numel, 0.25f), out(a.hidden_numel, 0.0f),
++            aout(size_t(audio_rows) * 32, 0.0f), text(size_t(TL) * 5376, 0.125f);
++        a.hidden = hidden.data();
++        a.out_velocity = out.data(); a.out_velocity_numel = a.hidden_numel;
++        a.out_audio_velocity = aout.data(); a.out_audio_velocity_numel = aout.size();
++        a.text_embed = text.data();
++        a.cond_video = cond_v.data(); a.cond_video_numel = cond_v.size();
++        a.cond_audio = cond_a.data(); a.cond_audio_numel = cond_a.size();
++        const bool okf = fb.forward(a, &err);
++        check(okf, (std::string("p48 parity [") + c.name + "]: fake-runtime forward ok").c_str());
++        if (!okf) { std::printf("  ERR %s\n", err.c_str()); fb.release(); continue; }
++        check(g_fake.last_S == c.rows, (std::string("p48 parity [") + c.name + "]: S == reference").c_str());
++        check(g_fake.last_M == c.n_t, (std::string("p48 parity [") + c.name + "]: M == reference unique_t count").c_str());
++        double mt = 0.0;
++        for (int i = 0; i < g_fake.last_M && i < c.n_t; ++i)
++            mt = std::fmax(mt, std::fabs(double(g_fake.last_tvals[i]) - c.unique_t[i]));
++        std::snprintf(buf, sizeof(buf), "p48 parity [%s]: tvals match unique_t (maxabs %.3e)", c.name, mt);
++        check(mt <= 1e-6, buf);
++        bool same = g_fake.last_triples.size() == size_t(c.n_mod) * 3;
++        double mtri = 0.0;
++        if (same) {
++            for (int i = 0; i < c.n_mod * 3; ++i)
++                mtri = std::fmax(mtri, std::fabs(double(g_fake.last_triples[i]) - double(c.mod_segments[i])));
++        }
++        std::snprintf(buf, sizeof(buf), "p48 parity [%s]: mod segments match reference (n=%d)", c.name, c.n_mod);
++        check(same && mtri == 0.0, buf);
++        fb.release();
++    }
++}
++
+ // 2) Stage transitions: TE -> DiT -> VAE never resident together; the host
+ //    path records the transitions and releases the stage buffers; measured plan
+ //    numbers come from module plan_device_bytes().
+@@ -1999,6 +2147,148 @@
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// Phase 48 (item 136): pipeline refs-style cond blocks (cfg.ref_blocks) ->
++// validated segments [text | keyframe cond | ref blocks | audio | video] and
++// the cond_video / cond_audio block stacking order the P6 backend reads.
++// ---------------------------------------------------------------------------
++static void test_p48_pipeline_ref_blocks() {
++    section("Phase 48: pipeline ref_blocks -> refs segments (validated layout)");
++    // --- refs layout: RefImage + RefAudio(T=2) + RefVideo(vt=1, rt=1) ---
++    {
++        Pipeline pipeline;
++        PipelineConfig cfg;
++        cfg.width = 64; cfg.height = 64; cfg.length = 8;   // latent 2x4x4
++        cfg.steps = 1; cfg.cfg = 1.0f; cfg.prompt = "a cat";
++        cfg.out_path = "/tmp/p48_refblocks_test.mp4";
++        // latents: ref image block [24,1,4,4] = 384 floats; ref audio T=2 =
++        // 32*2*2 = 128 floats; ref video block vt=1 (384 floats) + its ref
++        // audio T=1 (32*2*1 = 64 floats).
++        std::vector<float> img(24 * 1 * 4 * 4, 0.11f);
++        std::vector<float> aud(32 * 2 * 2, 0.22f);
++        std::vector<float> vid(24 * 1 * 4 * 4, 0.33f);
++        std::vector<float> vaud(32 * 2 * 1, 0.44f);
++        PipelineConfig::RefSpan b1; b1.kind = (int32_t)H3SegmentKind::RefImage;
++        b1.video_latent = img.data(); b1.video_numel = img.size();
++        b1.latent_t = 1; b1.latent_h = 4; b1.latent_w = 4;
++        PipelineConfig::RefSpan b2; b2.kind = (int32_t)H3SegmentKind::RefAudio;
++        b2.audio_latent = aud.data(); b2.audio_numel = aud.size(); b2.audio_t = 2;
++        PipelineConfig::RefSpan b3; b3.kind = (int32_t)H3SegmentKind::RefVideo;
++        b3.video_latent = vid.data(); b3.video_numel = vid.size();
++        b3.latent_t = 1; b3.latent_h = 4; b3.latent_w = 4;
++        b3.audio_latent = vaud.data(); b3.audio_numel = vaud.size(); b3.audio_t = 1;
++        cfg.ref_blocks = {b1, b2, b3};
++        std::string err;
++        check(pipeline.configure(cfg, &err), "configure (ref_blocks)");
++        pipeline.set_tokenizer(std::make_unique<ByteTokenizer>(), true);
++        pipeline.set_sampler(make_host_sampler(), true);
++        pipeline.set_mux(std::make_unique<HostMux>(), true);
++        pipeline.set_text_encoder(std::make_unique<FakeTE>(), true);
++        static std::unique_ptr<RecordingBackend> kept_rb48;
++        kept_rb48 = std::make_unique<RecordingBackend>(0.01f);
++        auto ad = std::make_unique<RealDiTAdapter>();
++        ad->set_backend(kept_rb48.get());
++        pipeline.set_dit(std::move(ad), true);
++        pipeline.set_video_vae(std::make_unique<HostVideoVae>(), true);
++        pipeline.set_audio_vae(std::make_unique<HostAudioVae>(), true);
++        bool ok = pipeline.prepare(&err);
++        check(ok, "prepare (ref_blocks)");
++        if (ok) {
++            PipelineResult res;
++            bool ran = pipeline.run("a cat", res, &err);
++            check(ran || err.find("needs B70/SYCL") != std::string::npos,
++                  "run reaches device boundary (ref_blocks)");
++            check(kept_rb48->n_calls() >= 1, "DiT forward called (ref_blocks)");
++            const auto& la = kept_rb48->last();
++            // text 5 tokens (ByteTokenizer "a cat" -> 5) | RefImage 4 rows |
++            // RefAudio 2*T=4 rows | RefVideo 2*rt + vt*4 = 2+4=6 rows | audio
++            // 4 rows | video 8 rows -> 6 segments, S = 31.
++            check(la.n_segments == 6, "DiT got 6 segments (text|RefImage|RefAudio|RefVideo|audio|video)");
++            if (la.n_segments == 6) {
++                check(la.segments[0].start == 0 && la.segments[0].stop == 5,
++                      "text segment 0..5");
++                check(la.segments[1].kind_code == (int32_t)H3SegmentKind::RefImage &&
++                          la.segments[1].start == 5 && la.segments[1].stop == 9,
++                      "RefImage rows 5..9");
++                check(la.segments[2].kind_code == (int32_t)H3SegmentKind::RefAudio &&
++                          la.segments[2].start == 9 && la.segments[2].stop == 13,
++                      "RefAudio rows 9..13");
++                check(la.segments[3].kind_code == (int32_t)H3SegmentKind::RefVideo &&
++                          la.segments[3].start == 13 && la.segments[3].stop == 19 &&
++                          la.segments[3].sub_index == 1,
++                      "RefVideo rows 13..19 (sub_index = ref audio T=1)");
++                check(la.segments[4].kind_code == (int32_t)H3SegmentKind::Audio &&
++                          la.segments[4].start == 19 && la.segments[4].stop == 23,
++                      "Audio rows 19..23");
++                check(la.segments[5].kind_code == (int32_t)H3SegmentKind::Video &&
++                          la.segments[5].start == 23 && la.segments[5].stop == 31,
++                      "Video rows 23..31");
++                // cond video blocks stacked in segment order: RefImage
++                // (384 floats, fill 0.11) then RefVideo video rows (384,
++                // 0.33); cond audio: RefAudio (128, 0.22) then RefVideo audio
++                // rows (64, 0.44).  The adapter derives the numels from the
++                // segments; check the stacked block values instead.
++                check(la.cond_video != nullptr && la.cond_audio != nullptr,
++                      "cond_video/cond_audio pointers non-null");
++                if (la.cond_video) {
++                    check(la.cond_video[0] == 0.11f, "cond_video[0] = RefImage block (0.11)");
++                    check(la.cond_video[384] == 0.33f, "cond_video[384] = RefVideo block (0.33)");
++                }
++                if (la.cond_audio) {
++                    check(la.cond_audio[0] == 0.22f, "cond_audio[0] = RefAudio block (0.22)");
++                    check(la.cond_audio[128] == 0.44f, "cond_audio[128] = RefVideo audio rows (0.44)");
++                }
++            }
++            pipeline.release();
++        }
++    }
++    // --- keyframe layout: CondVideo (sub_index=2) + CondAudio (sub_index=2) ---
++    {
++        Pipeline pipeline;
++        PipelineConfig cfg;
++        cfg.width = 64; cfg.height = 64; cfg.length = 8;
++        cfg.steps = 1; cfg.cfg = 1.0f; cfg.prompt = "a cat";
++        cfg.out_path = "/tmp/p48_kfblocks_test.mp4";
++        std::vector<float> kv(24 * 1 * 4 * 4, 0.5f), ka(32 * 2 * 2, 0.25f);
++        PipelineConfig::RefSpan v; v.kind = (int32_t)H3SegmentKind::CondVideo;
++        v.video_latent = kv.data(); v.video_numel = kv.size();
++        v.latent_t = 1; v.latent_h = 4; v.latent_w = 4; v.sub_index = 2;
++        PipelineConfig::RefSpan a; a.kind = (int32_t)H3SegmentKind::CondAudio;
++        a.audio_latent = ka.data(); a.audio_numel = ka.size(); a.audio_t = 2;
++        a.sub_index = 2;
++        cfg.ref_blocks = {v, a};
++        std::string err;
++        check(pipeline.configure(cfg, &err), "configure (kf ref_blocks)");
++        pipeline.set_tokenizer(std::make_unique<ByteTokenizer>(), true);
++        pipeline.set_sampler(make_host_sampler(), true);
++        pipeline.set_mux(std::make_unique<HostMux>(), true);
++        pipeline.set_text_encoder(std::make_unique<FakeTE>(), true);
++        static std::unique_ptr<RecordingBackend> kept_rb48b;
++        kept_rb48b = std::make_unique<RecordingBackend>(0.01f);
++        auto ad = std::make_unique<RealDiTAdapter>();
++        ad->set_backend(kept_rb48b.get());
++        pipeline.set_dit(std::move(ad), true);
++        pipeline.set_video_vae(std::make_unique<HostVideoVae>(), true);
++        pipeline.set_audio_vae(std::make_unique<HostAudioVae>(), true);
++        bool ok = pipeline.prepare(&err);
++        check(ok, "prepare (kf ref_blocks)");
++        if (ok) {
++            PipelineResult res;
++            bool ran = pipeline.run("a cat", res, &err);
++            check(ran || err.find("needs B70/SYCL") != std::string::npos,
++                  "run reaches device boundary (kf ref_blocks)");
++            const auto& la = kept_rb48b->last();
++            check(la.n_segments == 5 &&
++                      la.segments[1].kind_code == (int32_t)H3SegmentKind::CondVideo &&
++                      la.segments[1].sub_index == 2 &&
++                      la.segments[2].kind_code == (int32_t)H3SegmentKind::CondAudio &&
++                      la.segments[2].sub_index == 2,
++                  "keyframe cond segments: CondVideo(sub 2) + CondAudio(sub 2)");
++            pipeline.release();
++        }
++    }
++}
++
+ int main() {
+     test_real_dit_adapter_lifecycle();
+     test_cfg_wiring();
+@@ -2019,6 +2309,8 @@
+     test_p46_cond_rows_layout();
+     test_p46_pcm_host_visible_copy();
+     test_p47_cond_rows_parity();
++    test_p48_cond_rows_parity_ext();
++    test_p48_pipeline_ref_blocks();
+     test_p47_stage_transitions_and_plan();
+     test_p47_pipeline_cond_and_outputs();
+ 

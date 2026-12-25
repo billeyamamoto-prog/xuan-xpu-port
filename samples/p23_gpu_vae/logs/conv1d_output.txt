@@ -1,0 +1,2 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+RESULT op=conv1d relL2=0.0000e+00 maxabs=0.0000e+00 finite=yes PASS 24.283 ms

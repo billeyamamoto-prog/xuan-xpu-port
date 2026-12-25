@@ -1,0 +1,84 @@
+diff -ruN xpu/phase29/work/xpu-vae-perf-opt/include/vae_perf_opt.hpp xpu/phase37/work/xpu-vae-perf-opt/include/vae_perf_opt.hpp
+--- xpu/phase29/work/xpu-vae-perf-opt/include/vae_perf_opt.hpp	2026-12-23 16:55:33.701096318 +0000
++++ xpu/phase37/work/xpu-vae-perf-opt/include/vae_perf_opt.hpp	2026-12-24 00:07:22.702513970 +0000
+@@ -275,7 +275,8 @@
+ 
+     // ------------------------------------------------------------------
+     // conv_transpose1d (audio VAE decode upsample): [N, C, L] x [C, Cout, Kw]
+-    // stride 2, pad 0 (fixed; audio VAE upsample semantics).
++    // stride default 2 (audio VAE upsample semantics), pad 0.  Phase 37:
++    // stride is a parameter (scatter primitive stores at i*stride + k).
+     // ------------------------------------------------------------------
+     bool conv_transpose1d_bf16(
+         queue& q,
+@@ -285,7 +286,8 @@
+         __hip_bfloat16* output,
+         int32_t& out_L,
+         std::string* err = nullptr,
+-        void* workspace = nullptr, size_t workspace_bytes = 0);
++        void* workspace = nullptr, size_t workspace_bytes = 0,
++        int32_t stride = 2);
+ 
+     // ------------------------------------------------------------------
+     // linear (x_embedder / proj_out / AttNProjection): out[M, N] = input[M, K] x
+diff -ruN xpu/phase29/work/xpu-vae-perf-opt/src/vae_perf_opt.cpp xpu/phase37/work/xpu-vae-perf-opt/src/vae_perf_opt.cpp
+--- xpu/phase29/work/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 16:55:33.701096318 +0000
++++ xpu/phase37/work/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-24 00:08:46.911650124 +0000
+@@ -654,7 +654,7 @@
+                              int32_t Cout, int32_t Kw, const __hip_bfloat16* bias,
+                              __hip_bfloat16* output, int32_t oL, std::string* err,
+                              void* workspace, size_t workspace_bytes,
+-                             const VaePerfOptConfig& cfg) {
++                             const VaePerfOptConfig& cfg, int32_t stride = 2) {
+     if (cfg.precision != VaePrecision::BF16) {
+         return fail(err, "conv_transpose1d_bf16: only BF16 mode is supported "
+                          "(F16 upsample path needs B70 validation)");
+@@ -679,7 +679,7 @@
+     // overwrote the k=1 slots (and the k=1..Kw-1 sums collided).  See
+     // XPU_PORT_PHASE23.md §2 (GPU smoke: relL2 1.24 -> 0).
+     const auto dst_md = dnnl::memory::desc(dnnl::memory::dims{L, Cout}, dt,
+-                                           dnnl::memory::dims{2, oL});
++                                           dnnl::memory::dims{stride, oL});
+     const auto bias_md = dnnl::memory::desc(dnnl::memory::dims{1, Cout}, dt,
+                                             dnnl::memory::dims{Cout, 1});
+ 
+@@ -700,7 +700,8 @@
+     // Two cached primitives: first tap (with bias), later taps (with sum).
+     const std::string key0 =
+         std::string("deconv1d_tap0:") + std::to_string(N) + ":" + std::to_string(C) +
+-        ":" + std::to_string(L) + ":" + std::to_string(Cout) + ":" + std::to_string(Kw);
++        ":" + std::to_string(L) + ":" + std::to_string(Cout) + ":" + std::to_string(Kw) +
++        ":" + std::to_string(stride);
+     const std::string keyK = key0 + ":sum";
+     OneDnnRt::CachedPrim cp0, cpK;
+     if (!cached_prim<dnnl::matmul>(key0, [&]() {
+@@ -1328,7 +1329,7 @@
+     const __hip_bfloat16* bias,
+     __hip_bfloat16* output,
+     int32_t& out_L,
+-    std::string* err, void* workspace, size_t workspace_bytes) {
++    std::string* err, void* workspace, size_t workspace_bytes, int32_t stride) {
+     if (!input || !weight || !output || N <= 0 || C <= 0 || L <= 0 ||
+         Cout <= 0 || Kw <= 0) {
+         return fail(err, "conv_transpose1d_bf16: invalid args");
+@@ -1342,15 +1343,17 @@
+     // phase 24 (item 93): F16 is fail-closed -- return false before any
+     // oneDNN engine / primitive / kernel is created.  See kF16FastPathEnabled.
+     if (!f16_fast_path_gate(cfg_, err, "conv_transpose1d_bf16")) return false;
+-    // Audio VAE upsample: stride=2, padding=0
+-    const int32_t stride = 2;
++    // Audio VAE upsample: padding=0; stride defaults to 2 (BigVGAN) but the
++    // scatter primitive is stride-general (store at i*stride + k), so callers
++    // may pass other strides (e.g. 5) via the extra argument.
++    if (stride <= 0) return fail(err, "conv_transpose1d_bf16: bad stride");
+     const int32_t padding = 0;
+     out_L = (L - 1) * stride - 2 * padding + Kw;
+     if (out_L <= 0) return fail(err, "conv_transpose1d_bf16: output length <= 0");
+ #ifdef XPU_USE_ONEDNN
+     return conv_transpose1d_onednn(q, input, N, C, L, weight, Cout, Kw, bias,
+                                    output, out_L, err, workspace, workspace_bytes,
+-                                   cfg_);
++                                   cfg_, stride);
+ #else
+     (void)q; (void)workspace; (void)workspace_bytes;
+     return fail(err, "conv_transpose1d_bf16: fast path not compiled "

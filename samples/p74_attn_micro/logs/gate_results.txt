@@ -1,0 +1,6 @@
+# Phase 74 gated cell stdout GATE verdicts (p74_run_cell.sh prints "GATE: PASS|FAIL" to stdout; not in gate.log)
+old_step1:     GATE: PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)
+micro1_step1:  GATE: PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)
+micro2_step1:  GATE: PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)
+micro3_step1:  GATE: PASS (rc=0, resets 0->0, oops 0->0, oom 0->0, zombies 0->0)
+# per-run gate.log has baseline + after snapshots; RESET/OOPS/OOM/ZOMBIES lines: before=after=0 in all 4.

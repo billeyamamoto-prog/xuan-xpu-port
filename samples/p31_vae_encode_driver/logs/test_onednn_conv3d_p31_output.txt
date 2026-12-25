@@ -1,0 +1,1 @@
+launch_onednn_conv3d C=128 T=17 H=16 W=16 ok=1 out[128,17,16,16] ms=27.7 mean=0.5325 absmax=0.5346 finite=1

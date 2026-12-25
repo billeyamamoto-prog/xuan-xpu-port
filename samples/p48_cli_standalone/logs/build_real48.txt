@@ -1,0 +1,263 @@
+make: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[1]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[  1%] Built target test_xmx_tiling
+[  3%] Built target test_xmx_p41_repro
+[  4%] Built target xpu_qwen3vl_encoder_host_gemm_test
+[  5%] Built target xpu_addguide_multiref_host
+[ 10%] Built target xpu_bf16_attn_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 15%] Built target xpu_vmm_staging_allocator_host
+[ 15%] Built target xpu_qwen3vl_encoder_host
+[ 16%] Built target xpu_av_vd
+[ 22%] Built target test_kernels_oracle
+[ 22%] Built target xpu_video_vae_encode
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 24%] Built target test_xmx_emulation
+[ 29%] Built target xpu_fusion
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 35%] Built target test_end_to_end
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 35%] Built target xpu_qwen3vl_encoder_host_mmap_test
+[ 38%] Built target xpu_missing_modules_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 42%] Built target xpu_longctx
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 43%] Built target xpu_elementwise_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 45%] Built target xpu_lora_upscale
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 47%] Built target xpu_lora_upscale_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 48%] Built target xpu_conditioning_host
+[ 54%] Built target xpu_audio_vae_encode_host
+[ 50%] Built target xpu_cross_attn_grounding_host
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 55%] Built target xpu_te_vae_stage_runtime_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 60%] Built target xpu_sparse_attn_host
+[ 60%] Built target xpu_controlnet_host
+[ 60%] Built target xpu_conditioning_elementwise_sycl_kernels_host
+[ 61%] Built target xpu_preprocess_host
+[ 62%] Built target xpu_addguide_reinject_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 65%] Built target xpu_xmx_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 66%] Built target xpu_vae_perf_opt_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 67%] Built target test_vmm_staging_allocator
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 67%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/xpu_pipeline.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 68%] Built target tokenize
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 69%] Built target sample_schedule
+[ 70%] Built target xpu_conditioning_test
+[ 71%] Built target xpu_conditioning_elementwise_sycl_kernels_test
+[ 73%] Built target muxer
+[ 74%] Built target xpu_audio_vae_encode_test
+[ 75%] Built target xpu_preprocess_test
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 76%] Built target convert_weights
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 77%] Built target xpu_controlnet_test
+[ 78%] Built target xpu_elementwise_test
+[ 80%] Built target xpu_lora_upscale_sycl_kernels_test
+[ 81%] Built target xpu_cross_attn_grounding_test
+[ 82%] Built target xpu_sparse_attn_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 83%] Built target test_stage_runtime
+[ 85%] Built target xpu_xmx_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 86%] Built target xpu_vae_perf_opt_test
+[ 87%] Built target xpu_addguide_reinject_sycl_kernels_test
+[ 87%] Linking CXX static library libxpu_pipeline.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 90%] Built target xpu_pipeline
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 91%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/host_modules.cpp.o
+[ 91%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/pipeline_integration_main.cpp.o
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoder::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:210:48: warning: unused parameter ‘path’ [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                             ~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:210:67: warning: unused parameter ‘err’ [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                      ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoder::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:215:57: warning: unused parameter ‘err’ [-Wunused-parameter]
+  215 | bool HostTextEncoder::stage(void*, size_t, std::string* err) {
+      |                                            ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVae::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:245:59: warning: unused parameter ‘err’ [-Wunused-parameter]
+  245 | bool HostVideoVae::probe(const std::string&, std::string* err) {
+      |                                              ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVae::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:254:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  254 | bool HostVideoVae::stage(void*, size_t, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVae::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:277:59: warning: unused parameter ‘err’ [-Wunused-parameter]
+  277 | bool HostAudioVae::probe(const std::string&, std::string* err) {
+      |                                              ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVae::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:286:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  286 | bool HostAudioVae::stage(void*, size_t, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostDiT::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:308:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  308 | bool HostDiT::probe(const std::string&, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostDiT::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:317:49: warning: unused parameter ‘err’ [-Wunused-parameter]
+  317 | bool HostDiT::stage(void*, size_t, std::string* err) {
+      |                                    ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAttention::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:340:60: warning: unused parameter ‘err’ [-Wunused-parameter]
+  340 | bool HostAttention::probe(const std::string&, std::string* err) { return true; }
+      |                                               ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAttention::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:341:55: warning: unused parameter ‘err’ [-Wunused-parameter]
+  341 | bool HostAttention::stage(void*, size_t, std::string* err) {
+      |                                          ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostFusion::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:357:52: warning: unused parameter ‘err’ [-Wunused-parameter]
+  357 | bool HostFusion::stage(void*, size_t, std::string* err) {
+      |                                       ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/pipeline_integration_main.cpp: In function ‘bool xpu_pipeline_integration::build_and_inject_host_modules(xpu_pipeline::Pipeline&, const SyntheticModelSpec&, bool, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/pipeline_integration_main.cpp:116:42: warning: unused parameter ‘use_stubs_for_device’ [-Wunused-parameter]
+  116 |                                     bool use_stubs_for_device,
+      |                                     ~~~~~^~~~~~~~~~~~~~~~~~~~
+[ 92%] Linking CXX static library libxpu_pipeline_integration_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 92%] Built target xpu_pipeline_integration_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 92%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_p43_real_adapters_test.dir/tests/test_p43_real_adapters.cpp.o
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 92%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_stages_test.dir/tests/test_pipeline_stages.cpp.o
+[ 92%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_test.dir/tests/test_integration.cpp.o
+[ 92%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_p43_dit_adapter_test.dir/tests/test_p43_dit_adapter.cpp.o
+[ 92%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner_host.dir/src/cli_runner.cpp.o
+[ 93%] Linking CXX executable xpu_p43_real_adapters_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 93%] Built target xpu_p43_real_adapters_test
+[ 94%] Linking CXX executable xpu_pipeline_integration_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 94%] Built target xpu_pipeline_integration_test
+[ 95%] Linking CXX executable xpu_pipeline_stages_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 95%] Built target xpu_pipeline_stages_test
+[ 96%] Linking CXX executable xpu_p43_dit_adapter_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 96%] Built target xpu_p43_dit_adapter_test
+[ 97%] Linking CXX static library libxpu_cli_runner_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 97%] Built target xpu_cli_runner_host
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 97%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner_test.dir/tests/test_cli_runner.cpp.o
+[ 97%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner.dir/src/main.cpp.o
+[ 98%] Linking CXX executable xpu_cli_runner
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[ 98%] Built target xpu_cli_runner
+[100%] Linking CXX executable xpu_cli_runner_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+[100%] Built target xpu_cli_runner_test
+make[1]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'
+make: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_real48'

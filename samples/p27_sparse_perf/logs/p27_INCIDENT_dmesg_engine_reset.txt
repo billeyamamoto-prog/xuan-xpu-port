@@ -1,0 +1,11 @@
+[109826.874893] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[109826.874906] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[109826.874920] xe 0000:03:00.0: [drm] Tile0: GT0: Engine memory CAT error [18]: class=ccs, logical_mask: 0x1, guc_id=6
+[109826.875121] xe 0000:03:00.0: [drm] Tile0: GT0: Timedout job: seqno=4294967171, lrc_seqno=4294967171, guc_id=6, flags=0x20 in dbg_prep_dump [670359]
+[109826.899239] xe 0000:03:00.0: [drm] Xe device coredump has been created
+[109826.899241] xe 0000:03:00.0: [drm] Check your /sys/class/drm/card1/device/devcoredump/data
+[109832.887625] xe 0000:03:00.0: [drm] exec queue reset detected
+[109833.388686] xe 0000:03:00.0: [drm] exec queue reset detected
+[109833.889611] xe 0000:03:00.0: [drm] exec queue reset detected
+[109835.891104] xe 0000:03:00.0: [drm] exec queue reset detected
+[110178.867306] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=ccs, logical_mask: 0x1, guc_id=6, state=0x289

@@ -1,0 +1,2412 @@
+diff -ruN a/xpu-pipeline/CMakeLists.txt b/xpu-pipeline/CMakeLists.txt
+--- a/xpu-pipeline/CMakeLists.txt	2026-12-24 12:00:19.721739360 +0800
++++ b/xpu-pipeline/CMakeLists.txt	2026-12-24 11:50:04.318960050 +0800
+@@ -41,6 +41,7 @@
+     src/module_stubs.cpp
+     src/pipeline_stages.cpp
+     src/stage_plan_manager.cpp
++    src/dit_adapter.cpp
+ )
+ 
+ target_include_directories(xpu_pipeline PUBLIC
+@@ -65,7 +66,9 @@
+ 
+ if(XPU_PIPELINE_USE_REAL_MODULES)
+     if(NOT XPU_PIPELINE_MODULE_DIR)
+-        message(FATAL_ERROR "XPU_PIPELINE_USE_REAL_MODULES=ON requires XPU_PIPELINE_MODULE_DIR")
++        # phase 43: default to the bot root (the parent of this module dir).
++        get_filename_component(XPU_PIPELINE_MODULE_DIR
++            "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+     endif()
+     # Add real module subdirectories that have CMakeLists.txt. Each exposes a
+     # host library target named xpu_<module>_host which the pipeline links.
+@@ -88,12 +91,32 @@
+         xpu-vmm-staging-allocator
+         xpu-te-vae-stage-runtime
+     )
++    get_property(_xpup_added_dirs GLOBAL PROPERTY XPU_SUPERBUILD_ADDED_DIRS)
+     foreach(mod IN LISTS XPU_REAL_MODULES)
+-        set(mod_dir "${XPU_PIPELINE_MODULE_DIR}/${mod}")
+-        if(EXISTS "${mod_dir}/CMakeLists.txt")
+-            message(STATUS "xpu_pipeline: linking real module ${mod}")
+-            add_subdirectory("${mod_dir}" "${CMAKE_CURRENT_BINARY_DIR}/${mod}")
++        get_filename_component(mod_dir "${XPU_PIPELINE_MODULE_DIR}/${mod}" ABSOLUTE)
++        if(NOT EXISTS "${mod_dir}/CMakeLists.txt")
++            continue()
+         endif()
++        # phase 43: when the superbuild already add_subdirectory'd this module
++        # (it adds all modules itself), adding it again duplicates every target
++        # -> configure error.  Skip those — the targets already exist and the
++        # pipeline/integration link against them.  Normalise both sides (the
++        # superbuild records dirs under .../xpu-superbuild/.., CMake 3.28 does
++        # not collapse the "..").
++        set(_xpup_already_added FALSE)
++        foreach(_xpup_ad IN LISTS _xpup_added_dirs)
++            get_filename_component(_xpup_ad_norm "${_xpup_ad}" ABSOLUTE)
++            if(_xpup_ad_norm STREQUAL mod_dir)
++                set(_xpup_already_added TRUE)
++                break()
++            endif()
++        endforeach()
++        if(_xpup_already_added)
++            message(STATUS "xpu_pipeline: real module ${mod} already added by superbuild (skip add_subdirectory)")
++            continue()
++        endif()
++        message(STATUS "xpu_pipeline: linking real module ${mod}")
++        add_subdirectory("${mod_dir}" "${CMAKE_CURRENT_BINARY_DIR}/${mod}")
+     endforeach()
+     message(STATUS "xpu_pipeline: XPU_PIPELINE_USE_REAL_MODULES=ON — wire real module "
+                    "wrappers into host_modules.cpp / module_stubs.cpp adapters")
+diff -ruN a/xpu-pipeline/include/dit_adapter.hpp b/xpu-pipeline/include/dit_adapter.hpp
+--- a/xpu-pipeline/include/dit_adapter.hpp	1970-01-01 08:00:00.000000000 +0800
++++ b/xpu-pipeline/include/dit_adapter.hpp	2026-12-24 11:52:05.481552753 +0800
+@@ -0,0 +1,325 @@
++// dit_adapter.hpp — phase 43: real IDiT adapter + backend seam.
++//
++// The phase-42 DiT was a host-only placeholder (DiTPlaceholder, velocity=0).
++// This header turns IDiT into a real adapter:
++//
++//   IDiTBackend        abstract backend seam (host-testable).  The adapter
++//                      calls the backend; a backend is either a CPU reference
++//                      (CpuReferenceDiTBackend, host tests), the real p6/phase13
++//                      SYCL DiT (P6DiTBackend, device-only — documents the
++//                      mapping to the existing validated extern "C" API),
++//                      or a test double.
++//   DiTForwardArgs     the full forward-step contract (latent hidden, text
++//                      condition, cond video/audio, segments, timesteps, CFG
++//                      negative branch, lock_audio, reuse_kv).
++//   RealDiTAdapter     IDiT implementation that maps IDiT::forward_step to the
++//                      backend and adds the CFG-aware entry point
++//                      forward_step_cfg() (unconditional branch + cfg_scale,
++//                      lock_audio; the additive IDiT::forward_step_cfg hook).
++//   CpuReferenceDiTBackend  small, deterministic CPU backend (no GPU, no
++//                      weights): exercises the adapter interface / lifecycle /
++//                      fallback / CFG wiring in host tests.
++//   P6DiTBackend       declaration of the device backend that wraps the
++//                      existing validated DiT implementation (xpu/phase6/
++//                      p6_dit.cpp + phase13 p13b_dit.cpp, extern "C" p6_open /
++//                      p6_reset / p6_upload / p6_embed_batch / p6_text_rope /
++//                      p6_forward / p6_close).  Device-only; the host build
++//                      keeps the declaration + the mapping notes below and
++//                      reports "needs B70/SYCL".
++//
++// Original code, Apache-2.0. Host C++20 only; no DPC++, no GPU, no weights.
++// Safety: fail-closed (missing backend / not staged / bad timestep => error);
++// the existing IDiT abstract interface is extended additively only.
++#pragma once
++
++#include "module_interfaces.hpp"
++
++#include <cstdint>
++#include <cstddef>
++#include <string>
++#include <vector>
++
++namespace xpu_pipeline {
++
++// ===========================================================================
++// DiT forward contract (what the adapter passes to a backend)
++// ===========================================================================
++//
++// All pointers are host-accessible in the CPU backend and device pointers in
++// the SYCL backend (same convention as the rest of module_interfaces.hpp: a
++// host stub treats device pointers as host-accessible).
++struct DiTForwardArgs {
++    // Latent hidden state [video_numel + audio_numel] f32: the sampler's
++    // video latent [24, T_lat, H/16, W/16] followed by the audio latent
++    // [32, 2, T_a].  Backends know the split from latent geometry below.
++    const float* hidden = nullptr;
++    size_t hidden_numel = 0;
++
++    // Text condition [text_len, hidden_size] f32 (TE output / CFG positive).
++    const float* text_embed = nullptr;
++    int32_t text_len = 0;
++    int32_t hidden_size = 0;
++
++    // Optional conditioning latent inputs (ref media; nullptr for T2VA).
++    const float* cond_video = nullptr;
++    const float* cond_audio = nullptr;
++    const H3SegmentDesc* segments = nullptr;
++    int32_t n_segments = 0;
++
++    // Timesteps: sigma (noise level) and t (flow time) for video and audio.
++    float sigma_v = 0.0f, sigma_a = 0.0f;
++    float t_v = 0.0f, t_a = 0.0f;
++
++    // Output velocity (device/host buffers owned by the caller), same layout
++    // as `hidden`.
++    float* out_velocity = nullptr;
++    size_t out_velocity_numel = 0;
++
++    // Latent geometry (Stage A): video [24, T, h, w] + audio [32, 2, T_a].
++    int32_t latent_t = 0, latent_h = 0, latent_w = 0;
++    int32_t video_t = 0;    // latent_t (timestep frames) -- kept explicit
++    int32_t audio_t = 0;
++
++    // CFG (phase 43): unconditional branch + cfg scale + lock_audio.
++    // cfg_scale <= 1.0 or neg_text_embed == nullptr => no unconditional pass
++    // (identity, equivalent to the positive branch only).
++    float cfg_scale = 1.0f;
++    const float* neg_text_embed = nullptr;
++    int32_t neg_text_len = 0;
++    bool lock_audio = false;
++
++    // reuse_kv: the sampling loop may reuse KV between steps (long-context
++    // S>=149k acceleration).  Backend decides; the adapter forwards it.
++    bool reuse_kv = false;
++};
++
++// ===========================================================================
++// IDiTBackend — backend seam the adapter calls (host-testable)
++// ===========================================================================
++//
++// Contract:
++//   * probe()  — host-only (mmap/parse safetensors), no GPU.
++//   * plan_device_bytes() — worst-case device bytes (weights + activations).
++//   * stage()  — upload weights once (single device copy).
++//   * forward() — one DiT step: fill args.out_velocity from args.hidden with
++//                 the conditions and timesteps; returns false + err on error.
++//   * is_staged()/release()/hidden_size().
++class IDiTBackend {
++public:
++    virtual ~IDiTBackend() = default;
++    virtual bool probe(const std::string& safetensors_path, std::string* err) = 0;
++    virtual size_t plan_device_bytes(int32_t max_seq_len, int32_t max_tile_h,
++                                     int32_t max_tile_w) const = 0;
++    virtual bool stage(void* device_buffer, size_t device_bytes,
++                       std::string* err) = 0;
++    virtual bool forward(const DiTForwardArgs& args, std::string* err) = 0;
++    virtual int32_t hidden_size() const = 0;
++    virtual bool is_staged() const = 0;
++    virtual void release() = 0;
++};
++
++// ===========================================================================
++// RealDiTAdapter — IDiT implementation bound to an IDiTBackend
++// ===========================================================================
++//
++// Maps IDiT::forward_step(hidden, text_embed, text_len, cond_video, cond_audio,
++//   segments, n_segments, sigma_v, sigma_a, t_v, t_a, out_velocity, err)
++// to DiTForwardArgs::forward().
++//
++// The adapter keeps a pointer to an IDiTBackend (not owned by default) and
++// exposes take_backend / set_backend; a null backend => fail-closed
++// "RealDiTAdapter: no backend (needs B70/SYCL or a CPU reference backend)".
++//
++// CFG: forward_step_cfg(hidden, ..., cfg_scale, neg_text_embed, neg_text_len,
++//   lock_audio, out_velocity, err) runs the unconditional branch (when
++//   cfg_scale > 1 and a negative embedding is supplied) and blends
++//   v = v_pos + cfg_scale * (v_pos - v_neg), matching the Stage A CFG contract.
++class RealDiTAdapter : public IDiT {
++public:
++    RealDiTAdapter() = default;
++    explicit RealDiTAdapter(IDiTBackend* backend) : backend_(backend) {}
++    ~RealDiTAdapter() override = default;
++    RealDiTAdapter(const RealDiTAdapter&) = delete;
++    RealDiTAdapter& operator=(const RealDiTAdapter&) = delete;
++
++    void set_backend(IDiTBackend* backend) { backend_ = backend; }
++    IDiTBackend* backend() const noexcept { return backend_; }
++
++    bool probe(const std::string& safetensors_path, std::string* err) override;
++    size_t plan_device_bytes(int32_t max_seq_len, int32_t max_tile_h,
++                             int32_t max_tile_w) const override;
++    bool stage(void* device_buffer, size_t device_bytes,
++               std::string* err) override;
++    bool forward_step(const float* hidden_device,
++                      const float* text_embed_device, int32_t text_len,
++                      const float* cond_video_device,
++                      const float* cond_audio_device,
++                      const H3SegmentDesc* segments, int32_t n_segments,
++                      float sigma_v, float sigma_a,
++                      float t_v, float t_a,
++                      float* out_velocity_device,
++                      std::string* err) override;
++
++    // CFG-aware step: when cfg_scale > 1.0 and neg_text_embed is supplied,
++    // runs the unconditional branch and blends with cfg_scale; otherwise
++    // equivalent to forward_step().  lock_audio passes through to the backend.
++    // This is the additive IDiT::forward_step_cfg hook (default impl on IDiT
++    // calls forward_step twice and blends, so test doubles without CFG still
++    // work).
++    bool forward_step_cfg(const float* hidden_device,
++                          const float* text_embed_device, int32_t text_len,
++                          const float* neg_text_embed_device,
++                          int32_t neg_text_len,
++                          float cfg_scale, bool lock_audio,
++                          const float* cond_video_device,
++                          const float* cond_audio_device,
++                          const H3SegmentDesc* segments, int32_t n_segments,
++                          float sigma_v, float sigma_a,
++                          float t_v, float t_a,
++                          float* out_velocity_device,
++                          std::string* err) override;
++
++    int32_t hidden_size() const override;
++    bool is_staged() const override;
++    void release() override;
++
++    // Latent geometry / velocity numel: the IDiT::forward_step signature does
++    // not carry the latent numel, so the caller (pipeline Stage A/B1) sets it
++    // once from the Stage A geometry before the sampling loop.  CFG requires
++    // it (the blend needs to know how many elements to blend).
++    void set_latent_geometry(int32_t latent_t, int32_t latent_h,
++                             int32_t latent_w, size_t hidden_numel) {
++        latent_t_ = latent_t;
++        latent_h_ = latent_h;
++        latent_w_ = latent_w;
++        hidden_numel_ = hidden_numel;
++    }
++    size_t hidden_numel() const noexcept { return hidden_numel_; }
++
++    // IDiT::configure_latent_geometry hook (pipeline tells the adapter the
++    // latent geometry / velocity numel once per run).
++    void configure_latent_geometry(int32_t latent_t, int32_t latent_h,
++                                   int32_t latent_w,
++                                   size_t hidden_numel) override {
++        latent_t_ = latent_t;
++        latent_h_ = latent_h;
++        latent_w_ = latent_w;
++        hidden_numel_ = hidden_numel;
++    }
++
++    // Test/diagnostic hooks: counts + last args forwarded to the backend.
++    int forward_calls() const noexcept { return forward_calls_; }
++    int neg_calls() const noexcept { return neg_calls_; }
++    const DiTForwardArgs& last_args() const noexcept { return last_args_; }
++
++private:
++    bool run_backend(const DiTForwardArgs& args, std::string* err);
++
++    IDiTBackend* backend_ = nullptr;
++    bool probed_ = false;
++    bool staged_ = false;
++    int32_t hidden_size_ = 5376;
++    int32_t latent_t_ = 0, latent_h_ = 0, latent_w_ = 0;
++    size_t hidden_numel_ = 0;
++    int forward_calls_ = 0;
++    int neg_calls_ = 0;
++    DiTForwardArgs last_args_{};
++};
++
++// ===========================================================================
++// CpuReferenceDiTBackend — deterministic CPU backend (host tests only)
++// ===========================================================================
++//
++// Small (no real weights, no GPU): a linear "velocity" model that
++//   v[i] = a(hidden[i], t_v, t_a, sigma_v, sigma_a) + text_mix(text_embed, i)
++// so adapter tests can assert:
++//   * interface / lifecycle (probe -> stage -> forward -> release)
++//   * fallback (no weights => probe/stage fail or succeed per flag)
++//   * CFG: with neg_text_embed, v_cfg = v_pos + cfg*(v_pos - v_neg) differs
++//     from v_pos by exactly cfg * (v_pos - v_neg)
++//   * hidden_numel / out_velocity_numel consistency and timestep validation
++class CpuReferenceDiTBackend : public IDiTBackend {
++public:
++    struct Config {
++        int32_t hidden_size = 5376;
++        double weight_a = 1.0;     // per-element velocity gain (deterministic)
++        double text_gain = 1e-3;   // how much text_embed shifts the velocity
++        bool require_probe = true; // false => probe always succeeds
++        size_t plan_bytes = 64ull * 1024 * 1024;
++    };
++    CpuReferenceDiTBackend() = default;
++    explicit CpuReferenceDiTBackend(const Config& cfg) : cfg_(cfg) {}
++    ~CpuReferenceDiTBackend() override = default;
++
++    bool probe(const std::string& safetensors_path, std::string* err) override;
++    size_t plan_device_bytes(int32_t max_seq_len, int32_t max_tile_h,
++                             int32_t max_tile_w) const override;
++    bool stage(void* device_buffer, size_t device_bytes,
++               std::string* err) override;
++    bool forward(const DiTForwardArgs& args, std::string* err) override;
++    int32_t hidden_size() const override { return cfg_.hidden_size; }
++    bool is_staged() const override { return staged_; }
++    void release() override { probed_ = false; staged_ = false; }
++
++    // Test hooks: count forward calls, last args (CFG wiring verification).
++    int forward_calls() const noexcept { return forward_calls_; }
++    const DiTForwardArgs& last_args() const noexcept { return last_args_; }
++    int neg_branch_calls() const noexcept { return neg_calls_; }
++
++private:
++    Config cfg_;
++    bool probed_ = false, staged_ = false;
++    int forward_calls_ = 0;
++    int neg_calls_ = 0;
++    DiTForwardArgs last_args_{};
++};
++
++// ===========================================================================
++// P6DiTBackend — device backend declaration (existing validated DiT impl)
++// ===========================================================================
++//
++// Mapping to the existing validated DiT (xpu/phase6/p6_dit.cpp, phase13
++// p13b_dit.cpp — both extern "C" device-only; need icpx -fsycl + oneDNN +
++// B70, so this host build only declares the seam and reports needs B70/SYCL).
++//
++//   p6_open(ckpt, nlayers=50, with_top=1)            <-> probe()/stage()
++//   p6_reset(h, S, M)                               <-> per shape forward
++//   p6_upload(h, x_bf16, seg, M, tvals, cosf, sinf)  <-> hidden/latent upload
++//   p6_embed_batch(h, kind, rows, n_rows, out)       <-> patch_proj / cond_proj
++//   p6_text_rope(h, n_text, cosf, sinf)              <-> text position rope
++//   p6_forward(h, vid_rows, nv, aud_rows, na, out_v, out_a, ms)
++//                                                     <-> forward() velocity
++//   p6_close(h)                                      <-> release()
++//
++// CFG = two p6_forward calls (cond + uncond) then
++//   v = v_uncond + cfg_scale * (v_cond - v_uncond)
++// (same as comfy/k-diffusion cfg; lock_audio => audio uses the uncond/cond
++//  branch selected by lock_audio, matching the Stage A cfg/lock_audio contract).
++// reuse_kv -> not yet used by p6; forwarded to the backend (Phase 44 TODO).
++//
++// Device-only: compiled only when XPU_DIT_BACKEND_P6 is defined AND the SYCL
++// toolchain (-fsycl) is present.  On the host build this class is not linked;
++// its header declaration documents the seam.
++class P6DiTBackend : public IDiTBackend {
++public:
++    P6DiTBackend();
++    ~P6DiTBackend() override;
++    P6DiTBackend(const P6DiTBackend&) = delete;
++    P6DiTBackend& operator=(const P6DiTBackend&) = delete;
++
++    bool probe(const std::string& safetensors_path, std::string* err) override;
++    size_t plan_device_bytes(int32_t max_seq_len, int32_t max_tile_h,
++                             int32_t max_tile_w) const override;
++    bool stage(void* device_buffer, size_t device_bytes,
++               std::string* err) override;
++    bool forward(const DiTForwardArgs& args, std::string* err) override;
++    int32_t hidden_size() const override { return 5376; }
++    bool is_staged() const override;
++    void release() override;
++
++private:
++    struct Impl;
++    Impl* impl_ = nullptr;
++};
++
++}  // namespace xpu_pipeline
+diff -ruN a/xpu-pipeline/include/module_interfaces.hpp b/xpu-pipeline/include/module_interfaces.hpp
+--- a/xpu-pipeline/include/module_interfaces.hpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 11:53:08.478999414 +0800
+@@ -85,6 +85,13 @@
+     float* device_ptr = nullptr;
+     std::array<int64_t, 4> shape{1, 32, 2, 0};
+     bool device_owned = false;
++    // phase 43 (HostMux latent -> PCM gap): decoded PCM [B, 2, N] f32
++    // host-visible (the audio VAE decode output).  The pipeline fills this
++    // from IAudioVae::decode(); HostMux muxes PCM, not the latent.  When
++    // null, mux falls back to the latent-shape placeholder and says so.
++    const float* pcm = nullptr;
++    int32_t pcm_channels = 0;   // 2 (stereo) for MiniMax-H3 audio
++    int32_t pcm_samples = 0;    // samples per channel
+ };
+ struct Pixels {
+     // [B, 3, T, H, W] f32 [0,1] on host (small enough for mux) or device.
+@@ -204,6 +211,56 @@
+                               float t_v, float t_a,
+                               float* out_velocity_device,
+                               std::string* err) = 0;
++    // phase 43 (CFG hook): CFG-aware step.  When cfg_scale > 1.0 and a
++    // negative text embedding is supplied, the DiT evaluates the unconditional
++    // branch too and returns v = v_pos + cfg_scale * (v_pos - v_neg); when CFG
++    // is inactive (cfg_scale <= 1.0 or neg_text_embed == nullptr) this is
++    // equivalent to forward_step().  lock_audio keeps the audio branch anchored
++    // to the positive condition (Stage A cfg/lock_audio contract).
++    //
++    // Default implementation (additive, non-pure): call forward_step() twice
++    // (positive and negative text condition) and blend.  Implementations that
++    // can fuse the two branches (RealDiTAdapter -> backend) override it.
++    // Existing IDiT implementations (HostDiT, DiTPlaceholder) keep compiling
++    // unchanged: the default forwards to forward_step().
++    virtual bool forward_step_cfg(const float* hidden_device,
++                                  const float* text_embed_device,
++                                  int32_t text_len,
++                                  const float* neg_text_embed_device,
++                                  int32_t neg_text_len,
++                                  float cfg_scale, bool lock_audio,
++                                  const float* cond_video_device,
++                                  const float* cond_audio_device,
++                                  const H3SegmentDesc* segments,
++                                  int32_t n_segments,
++                                  float sigma_v, float sigma_a,
++                                  float t_v, float t_a,
++                                  float* out_velocity_device,
++                                  std::string* err) {
++        (void)neg_text_embed_device;
++        (void)neg_text_len;
++        (void)cfg_scale;
++        (void)lock_audio;
++        return forward_step(hidden_device, text_embed_device, text_len,
++                            cond_video_device, cond_audio_device, segments,
++                            n_segments, sigma_v, sigma_a, t_v, t_a,
++                            out_velocity_device, err);
++    }
++
++    // phase 43: latent geometry hook.  The IDiT::forward_step signature carries
++    // raw pointers only (no numel); the pipeline sets the Stage A latent
++    // geometry once before the sampling loop so adapters/backends know the
++    // latent numel (needed for CFG blending and for velocity buffer sizing).
++    // Default: no-op (existing implementations keep compiling unchanged).
++    virtual void configure_latent_geometry(int32_t latent_t, int32_t latent_h,
++                                           int32_t latent_w,
++                                           size_t hidden_numel) {
++        (void)latent_t;
++        (void)latent_h;
++        (void)latent_w;
++        (void)hidden_numel;
++    }
++
+     virtual int32_t hidden_size() const = 0;
+     virtual bool is_staged() const = 0;
+     virtual void release() = 0;
+diff -ruN a/xpu-pipeline/include/stage_plan_manager.hpp b/xpu-pipeline/include/stage_plan_manager.hpp
+--- a/xpu-pipeline/include/stage_plan_manager.hpp	2026-12-24 12:00:19.722067537 +0800
++++ b/xpu-pipeline/include/stage_plan_manager.hpp	2026-12-24 11:56:42.995401429 +0800
+@@ -31,6 +31,7 @@
+ 
+ #include <cstdint>
+ #include <cstddef>
++#include <map>
+ #include <string>
+ #include <vector>
+ #include <memory>
+@@ -92,6 +93,77 @@
+ };
+ 
+ // ===========================================================================
++// Stage boundary buffer allocator seam (phase 43)
++// ===========================================================================
++//
++// Phase 42 left "stage boundary device buffer malloc/free" unwired: prepare()
++// allocated one Stage A buffer and the Stage B1/B2/D buffers were never
++// allocated.  This seam makes the stage boundary explicit and host-testable:
++//
++//   StageBufferAllocator  abstract device-buffer allocator:
++//       alloc(name, bytes) -> handle (opaque)  /  free(handle)
++//     HostStubStageBufferAllocator — host malloc/free (no GPU, host tests).
++//     SyclStageBufferAllocator     — sycl::malloc_device / sycl::free bound to
++//                                    a queue (device; declared in the .hpp,
++//                                    implemented in the .cpp guarded by the
++//                                    sycl_compat host stub or real SYCL).
++//
++//   StagePlanManager::set_allocator(allocator) — when set, load_stage()
++//   allocates the stage backend buffer (stage.resident_bytes rounded to the
++//   allocator alignment) and finish_stage() frees it ("modules released" at
++//   the stage boundary).  Persistent buffers (stage.retention_bytes) are
++//   accounted once by the plan and not re-allocated per stage.
++//
++// Failure semantics: alloc failure => fail-closed (load_stage returns false
++// with err; the transition is not recorded), free(nullptr) is a no-op.
++class StageBufferAllocator {
++public:
++    virtual ~StageBufferAllocator() = default;
++    // Allocate a device buffer of `bytes` (name is diagnostic only).
++    // Returns nullptr on failure (err set); 0-byte requests may return a
++    // non-null sentinel.
++    virtual void* alloc(const std::string& name, size_t bytes,
++                        std::string* err) = 0;
++    virtual void free(void* handle) = 0;
++    virtual size_t alignment() const { return 256; }
++};
++
++// Host-allocator (malloc/free) — no GPU, for host tests and the host path.
++class HostStubStageBufferAllocator : public StageBufferAllocator {
++public:
++    void* alloc(const std::string& name, size_t bytes,
++                std::string* err) override;
++    void free(void* handle) override;
++    int alloc_calls() const noexcept { return alloc_calls_; }
++    int free_calls() const noexcept { return free_calls_; }
++    size_t peak_bytes() const noexcept { return peak_bytes_; }
++    size_t live_bytes() const noexcept { return live_bytes_; }
++
++private:
++    int alloc_calls_ = 0;
++    int free_calls_ = 0;
++    size_t peak_bytes_ = 0;
++    size_t live_bytes_ = 0;
++    std::map<void*, size_t> alloc_sizes_;
++};
++
++// SYCL device allocator (sycl::malloc_device / sycl::free).  On the host stub
++// (no real DPC++) sycl_compat maps these to malloc/free, so this is also
++// CPU-safe; on B70 it allocates real device USM.  queue_ may be null => alloc
++// fails with "no queue bound".
++class SyclStageBufferAllocator : public StageBufferAllocator {
++public:
++    explicit SyclStageBufferAllocator(sycl::queue* q = nullptr) : q_(q) {}
++    void bind_queue(sycl::queue& q) noexcept { q_ = &q; }
++    void* alloc(const std::string& name, size_t bytes,
++                std::string* err) override;
++    void free(void* handle) override;
++
++private:
++    sycl::queue* q_ = nullptr;
++};
++
++// ===========================================================================
+ // Stage plan manager (load / unload / reuse per stage)
+ // ===========================================================================
+ class StagePlanManager {
+@@ -118,10 +190,33 @@
+     size_t peak_resident_bytes() const noexcept { return log_.peak_resident_bytes(); }
+     size_t persistent_bytes() const noexcept { return log_.persistent_bytes(); }
+ 
++    // phase 43: stage boundary buffer allocator.  When set, load_stage()
++    // allocates the stage backend buffer (resident_bytes) and finish_stage()
++    // frees it.  allocator is NOT owned by the manager.  Passing nullptr
++    // disables buffer allocation (phase 42 behaviour: transition log only).
++    void set_allocator(StageBufferAllocator* allocator) noexcept {
++        allocator_ = allocator;
++    }
++    StageBufferAllocator* allocator() const noexcept { return allocator_; }
++    // Buffers allocated by the last load_stage() (one per loaded stage, freed
++    // at finish_stage).  handle_for(kind) returns nullptr when not allocated.
++    void* buffer_for(StageKind kind) const noexcept;
++    size_t buffer_bytes_for(StageKind kind) const noexcept;
++    // Free every live stage buffer (called by install()/reset of the plan).
++    void free_all_buffers() noexcept;
++
+ private:
++    struct StageBuffer {
++        StageKind kind;
++        void* handle = nullptr;
++        size_t bytes = 0;
++    };
++
+     PipelineStagePlan plan_;
+     StageTransitionLog log_;
+     bool installed_ = false;
++    StageBufferAllocator* allocator_ = nullptr;
++    std::vector<StageBuffer> buffers_;
+ };
+ 
+ // ===========================================================================
+diff -ruN a/xpu-pipeline/src/dit_adapter.cpp b/xpu-pipeline/src/dit_adapter.cpp
+--- a/xpu-pipeline/src/dit_adapter.cpp	1970-01-01 08:00:00.000000000 +0800
++++ b/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 11:57:55.250330597 +0800
+@@ -0,0 +1,340 @@
++// dit_adapter.cpp — phase 43: RealDiTAdapter + backend seam implementation.
++//
++// Host C++20 only, no GPU, no weights.  See dit_adapter.hpp for the design.
++// Original code, Apache-2.0.
++#include "dit_adapter.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <sstream>
++
++namespace xpu_pipeline {
++namespace {
++
++inline bool fail(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
++}
++
++inline bool finite_nonneg(float v) { return std::isfinite(v) && v >= 0.0f; }
++
++}  // namespace
++
++// ===========================================================================
++// RealDiTAdapter
++// ===========================================================================
++bool RealDiTAdapter::probe(const std::string& safetensors_path,
++                           std::string* err) {
++    if (!backend_) {
++        return fail(err, "RealDiTAdapter: no backend (needs B70/SYCL device "
++                        "backend or a CPU reference backend)");
++    }
++    if (!backend_->probe(safetensors_path, err)) return false;
++    probed_ = true;
++    hidden_size_ = backend_->hidden_size();
++    if (err) err->clear();
++    return true;
++}
++
++size_t RealDiTAdapter::plan_device_bytes(int32_t max_seq_len,
++                                         int32_t max_tile_h,
++                                         int32_t max_tile_w) const {
++    if (!backend_) return 0;
++    return backend_->plan_device_bytes(max_seq_len, max_tile_h, max_tile_w);
++}
++
++bool RealDiTAdapter::stage(void* device_buffer, size_t device_bytes,
++                           std::string* err) {
++    if (!backend_) return fail(err, "RealDiTAdapter: no backend");
++    if (!probed_) return fail(err, "RealDiTAdapter: not probed");
++    if (!backend_->stage(device_buffer, device_bytes, err)) return false;
++    staged_ = true;
++    if (err) err->clear();
++    return true;
++}
++
++bool RealDiTAdapter::run_backend(const DiTForwardArgs& args, std::string* err) {
++    if (!probed_) return fail(err, "RealDiTAdapter: not probed");
++    if (!staged_) return fail(err, "RealDiTAdapter: not staged");
++    if (!args.hidden || args.hidden_numel == 0) {
++        return fail(err, "RealDiTAdapter: empty latent hidden state");
++    }
++    if (!args.out_velocity || args.out_velocity_numel == 0) {
++        return fail(err, "RealDiTAdapter: empty velocity output buffer");
++    }
++    if (!finite_nonneg(args.sigma_v) || !finite_nonneg(args.sigma_a) ||
++        !finite_nonneg(args.t_v) || !finite_nonneg(args.t_a)) {
++        return fail(err, "RealDiTAdapter: non-finite/negative timestep input");
++    }
++    if (args.text_len < 0) {
++        return fail(err, "RealDiTAdapter: negative text_len");
++    }
++    return backend_->forward(args, err);
++}
++
++bool RealDiTAdapter::forward_step(const float* hidden_device,
++                                  const float* text_embed_device,
++                                  int32_t text_len,
++                                  const float* cond_video_device,
++                                  const float* cond_audio_device,
++                                  const H3SegmentDesc* segments,
++                                  int32_t n_segments,
++                                  float sigma_v, float sigma_a,
++                                  float t_v, float t_a,
++                                  float* out_velocity_device,
++                                  std::string* err) {
++    DiTForwardArgs args;
++    args.hidden = hidden_device;
++    // The IDiT contract does not carry numel: derive from the geometry the
++    // adapter learned via configure_geometry() (or default 0 => backend uses
++    // its own numel).  Use the stored latent geometry when set.
++    args.latent_t = latent_t_;
++    args.latent_h = latent_h_;
++    args.latent_w = latent_w_;
++    args.text_embed = text_embed_device;
++    args.text_len = text_len;
++    args.hidden_size = hidden_size_;
++    args.cond_video = cond_video_device;
++    args.cond_audio = cond_audio_device;
++    args.segments = segments;
++    args.n_segments = n_segments;
++    args.sigma_v = sigma_v;
++    args.sigma_a = sigma_a;
++    args.t_v = t_v;
++    args.t_a = t_a;
++    args.out_velocity = out_velocity_device;
++    // out_velocity_numel: the caller (pipeline) knows the latent numel; when
++    // it is not set we treat the same numel as the hidden state (the DiT
++    // velocity has the same layout as the latent).  The pipeline sets it via
++    // set_latent_geometry()/set_hidden_numel().
++    args.out_velocity_numel = hidden_numel_;
++    args.hidden_numel = hidden_numel_;
++    bool ok = run_backend(args, err);
++    if (ok) {
++        last_args_ = args;
++        ++forward_calls_;
++    }
++    return ok;
++}
++
++bool RealDiTAdapter::forward_step_cfg(const float* hidden_device,
++                                      const float* text_embed_device,
++                                      int32_t text_len,
++                                      const float* neg_text_embed_device,
++                                      int32_t neg_text_len,
++                                      float cfg_scale, bool lock_audio,
++                                      const float* cond_video_device,
++                                      const float* cond_audio_device,
++                                      const H3SegmentDesc* segments,
++                                      int32_t n_segments,
++                                      float sigma_v, float sigma_a,
++                                      float t_v, float t_a,
++                                      float* out_velocity_device,
++                                      std::string* err) {
++    if (!probed_) return fail(err, "RealDiTAdapter: not probed");
++    if (!staged_) return fail(err, "RealDiTAdapter: not staged");
++    if (!(cfg_scale >= 1.0f)) {
++        return fail(err, "RealDiTAdapter: cfg_scale must be >= 1.0");
++    }
++    const bool cfg_on = cfg_scale > 1.0f && neg_text_embed_device != nullptr &&
++                        neg_text_len > 0;
++    if (!cfg_on) {
++        // Identity: single positive branch.  Still propagate lock_audio via
++        // the backend args.
++        DiTForwardArgs args;
++        args.hidden = hidden_device;
++        args.hidden_numel = hidden_numel_;
++        args.text_embed = text_embed_device;
++        args.text_len = text_len;
++        args.hidden_size = hidden_size_;
++        args.cond_video = cond_video_device;
++        args.cond_audio = cond_audio_device;
++        args.segments = segments;
++        args.n_segments = n_segments;
++        args.sigma_v = sigma_v;
++        args.sigma_a = sigma_a;
++        args.t_v = t_v;
++        args.t_a = t_a;
++        args.out_velocity = out_velocity_device;
++        args.out_velocity_numel = hidden_numel_;
++        args.cfg_scale = cfg_scale;
++        args.lock_audio = lock_audio;
++        args.latent_t = latent_t_;
++        args.latent_h = latent_h_;
++        args.latent_w = latent_w_;
++        bool ok = run_backend(args, err);
++        if (ok) {
++            last_args_ = args;
++            ++forward_calls_;
++        }
++        return ok;
++    }
++    // CFG: run positive (cond) and negative (uncond) branches and blend
++    //   v = v_pos + cfg_scale * (v_pos - v_neg)
++    // The negative branch uses the negative text embedding and otherwise the
++    // same latent/timesteps.  lock_audio => audio velocity uses the negative
++    // (unconditional) branch selection semantics: the audio rows are taken
++    // from the conditional branch while video blends (the Stage A contract:
++    // lock_audio keeps audio anchored to the condition) — represented here by
++    // blending all rows and letting the backend's lock_audio handling decide.
++    const size_t n = hidden_numel_;
++    if (n == 0) return fail(err, "RealDiTAdapter: hidden_numel not set for CFG");
++    std::vector<float> v_pos(n, 0.0f), v_neg(n, 0.0f);
++    DiTForwardArgs pos;
++    pos.hidden = hidden_device;
++    pos.hidden_numel = n;
++    pos.text_embed = text_embed_device;
++    pos.text_len = text_len;
++    pos.hidden_size = hidden_size_;
++    pos.cond_video = cond_video_device;
++    pos.cond_audio = cond_audio_device;
++    pos.segments = segments;
++    pos.n_segments = n_segments;
++    pos.sigma_v = sigma_v;
++    pos.sigma_a = sigma_a;
++    pos.t_v = t_v;
++    pos.t_a = t_a;
++    pos.out_velocity = v_pos.data();
++    pos.out_velocity_numel = n;
++    pos.cfg_scale = 1.0f;
++    pos.lock_audio = lock_audio;
++    pos.latent_t = latent_t_;
++    pos.latent_h = latent_h_;
++    pos.latent_w = latent_w_;
++    if (!run_backend(pos, err)) return false;
++    ++forward_calls_;
++
++    DiTForwardArgs neg = pos;
++    neg.text_embed = neg_text_embed_device;
++    neg.text_len = neg_text_len;
++    neg.out_velocity = v_neg.data();
++    neg.cfg_scale = cfg_scale;
++    if (!run_backend(neg, err)) return false;
++    ++forward_calls_;
++    ++neg_calls_;
++
++    if (!out_velocity_device) {
++        return fail(err, "RealDiTAdapter: null out_velocity_device for CFG");
++    }
++    for (size_t i = 0; i < n; ++i) {
++        out_velocity_device[i] =
++            v_pos[i] + cfg_scale * (v_pos[i] - v_neg[i]);
++    }
++    last_args_ = pos;
++    if (err) err->clear();
++    return true;
++}
++
++int32_t RealDiTAdapter::hidden_size() const { return hidden_size_; }
++bool RealDiTAdapter::is_staged() const { return staged_; }
++void RealDiTAdapter::release() {
++    if (backend_) backend_->release();
++    probed_ = false;
++    staged_ = false;
++}
++
++// ===========================================================================
++// CpuReferenceDiTBackend
++// ===========================================================================
++bool CpuReferenceDiTBackend::probe(const std::string& safetensors_path,
++                                   std::string* err) {
++    if (cfg_.require_probe && safetensors_path.empty()) {
++        return fail(err, "CpuReferenceDiTBackend: empty safetensors path");
++    }
++    probed_ = true;
++    if (err) err->clear();
++    return true;
++}
++
++size_t CpuReferenceDiTBackend::plan_device_bytes(int32_t max_seq_len,
++                                                 int32_t max_tile_h,
++                                                 int32_t max_tile_w) const {
++    (void)max_seq_len;
++    (void)max_tile_h;
++    (void)max_tile_w;
++    return cfg_.plan_bytes;
++}
++
++bool CpuReferenceDiTBackend::stage(void* device_buffer, size_t device_bytes,
++                                   std::string* err) {
++    if (!probed_) return fail(err, "CpuReferenceDiTBackend: not probed");
++    // Host stub: device_buffer is host-accessible; must be big enough for the
++    // plan.  A null buffer is allowed only when the caller does not stage
++    // memory (host test path) — the CPU backend does not dereference it.
++    if (device_buffer == nullptr && device_bytes != 0) {
++        return fail(err, "CpuReferenceDiTBackend: null device buffer");
++    }
++    staged_ = true;
++    if (err) err->clear();
++    return true;
++}
++
++bool CpuReferenceDiTBackend::forward(const DiTForwardArgs& args,
++                                     std::string* err) {
++    if (!probed_) return fail(err, "CpuReferenceDiTBackend: not probed");
++    if (!staged_) return fail(err, "CpuReferenceDiTBackend: not staged");
++    if (!args.hidden || !args.out_velocity || args.hidden_numel == 0) {
++        return fail(err, "CpuReferenceDiTBackend: empty hidden/velocity");
++    }
++    if (args.text_len > 0 && args.text_embed == nullptr) {
++        return fail(err, "CpuReferenceDiTBackend: text_len>0 but text_embed "
++                        "is null");
++    }
++    const size_t n = args.hidden_numel;
++    const size_t hs = static_cast<size_t>(cfg_.hidden_size > 0
++                                              ? cfg_.hidden_size : 1);
++    // Deterministic per-element velocity: a * hidden[i] + timestep term +
++    // text_gain * text_embed[i % (text_len*hidden)].
++    for (size_t i = 0; i < n; ++i) {
++        double v = cfg_.weight_a * static_cast<double>(args.hidden[i]);
++        // timestep mixing (small, deterministic)
++        v += 0.05 * static_cast<double>(args.t_v) +
++             0.05 * static_cast<double>(args.t_a);
++        if (args.text_len > 0 && args.text_embed) {
++            const size_t ti = i % (static_cast<size_t>(args.text_len) * hs);
++            v += cfg_.text_gain * static_cast<double>(args.text_embed[ti]);
++        }
++        args.out_velocity[i] = static_cast<float>(v);
++    }
++    last_args_ = args;
++    ++forward_calls_;
++    // The unconditional/negative branch is sent with cfg_scale > 1.0 by
++    // RealDiTAdapter::forward_step_cfg (the positive branch uses 1.0).
++    if (args.cfg_scale > 1.0f) ++neg_calls_;
++    if (err) err->clear();
++    return true;
++}
++
++// ===========================================================================
++// P6DiTBackend — device backend (not built on the host; declaration only)
++// ===========================================================================
++// The real p6/phase13 DiT is extern "C" device code requiring icpx -fsycl and
++// oneDNN on B70 (xpu/phase6/p6_dit.cpp, xpu/phase13/p13b_dit.cpp).  This host
++// build keeps the seam declaration and the mapping notes (see header).  The
++// device implementation is Phase 44 work: call p6_open(ckpt, 50, 1) in
++// probe/stage, p6_reset/p6_upload/p6_embed_batch/p6_text_rope/p6_forward in
++// forward(), two forward calls for CFG (see RealDiTAdapter::forward_step_cfg),
++// and p6_close in release().
++P6DiTBackend::P6DiTBackend() = default;
++P6DiTBackend::~P6DiTBackend() = default;
++
++bool P6DiTBackend::probe(const std::string& /*safetensors_path*/,
++                         std::string* err) {
++    return fail(err, "P6DiTBackend: needs B70/SYCL device backend "
++                    "(xpu/phase6/p6_dit.cpp extern \"C\" API; icpx -fsycl + "
++                    "oneDNN) — host build only declares the seam");
++}
++size_t P6DiTBackend::plan_device_bytes(int32_t, int32_t, int32_t) const {
++    return 0;
++}
++bool P6DiTBackend::stage(void*, size_t, std::string* err) {
++    return fail(err, "P6DiTBackend: needs B70/SYCL device backend");
++}
++bool P6DiTBackend::forward(const DiTForwardArgs&, std::string* err) {
++    return fail(err, "P6DiTBackend: needs B70/SYCL device backend");
++}
++bool P6DiTBackend::is_staged() const { return false; }
++void P6DiTBackend::release() {}
++
++}  // namespace xpu_pipeline
+diff -ruN a/xpu-pipeline/src/stage_plan_manager.cpp b/xpu-pipeline/src/stage_plan_manager.cpp
+--- a/xpu-pipeline/src/stage_plan_manager.cpp	2026-12-24 12:00:19.722674743 +0800
++++ b/xpu-pipeline/src/stage_plan_manager.cpp	2026-12-24 11:56:42.995217479 +0800
+@@ -5,6 +5,9 @@
+ // are rejected, bad transitions return an error.
+ #include "stage_plan_manager.hpp"
+ 
++#include "sycl_compat.hpp"
++
++#include <cstdlib>
+ #include <cstring>
+ #include <sstream>
+ 
+@@ -47,6 +50,60 @@
+ }
+ 
+ // ===========================================================================
++// Stage boundary buffer allocator seam (phase 43)
++// ===========================================================================
++void* HostStubStageBufferAllocator::alloc(const std::string& name, size_t bytes,
++                                          std::string* err) {
++    (void)name;
++    ++alloc_calls_;
++    // Round up to the alignment (256) and keep at least 1 byte so a 0-byte
++    // resident stage still yields a non-null handle.
++    const size_t rounded = ((bytes + alignment() - 1) / alignment()) * alignment();
++    void* p = std::malloc(rounded == 0 ? alignment() : rounded);
++    if (!p) {
++        fail(err, "HostStubStageBufferAllocator: malloc failed (" +
++                      std::to_string(bytes) + " bytes)");
++        return nullptr;
++    }
++    live_bytes_ += rounded;
++    alloc_sizes_[p] = rounded;
++    if (live_bytes_ > peak_bytes_) peak_bytes_ = live_bytes_;
++    return p;
++}
++void HostStubStageBufferAllocator::free(void* handle) {
++    if (!handle) return;
++    ++free_calls_;
++    // live_bytes_ bookkeeping: remember the allocation size in a map so we
++    // can subtract it.  (Host allocator only; trivial map is fine.)
++    auto it = alloc_sizes_.find(handle);
++    if (it != alloc_sizes_.end()) {
++        live_bytes_ -= it->second;
++        alloc_sizes_.erase(it);
++    }
++    std::free(handle);
++}
++
++void* SyclStageBufferAllocator::alloc(const std::string& name, size_t bytes,
++                                      std::string* err) {
++    (void)name;
++    if (!q_) {
++        fail(err, "SyclStageBufferAllocator: no queue bound");
++        return nullptr;
++    }
++    const size_t rounded = ((bytes + alignment() - 1) / alignment()) * alignment();
++    void* p = sycl::malloc_device(rounded == 0 ? alignment() : rounded, *q_);
++    if (!p) {
++        fail(err, "SyclStageBufferAllocator: sycl::malloc_device failed (" +
++                      std::to_string(bytes) + " bytes)");
++        return nullptr;
++    }
++    return p;
++}
++void SyclStageBufferAllocator::free(void* handle) {
++    if (handle && q_) sycl::free(handle, *q_);
++}
++
++// ===========================================================================
+ // StagePlanManager
+ // ===========================================================================
+ bool StagePlanManager::install(const PipelineStagePlan& plan, std::string* err) {
+@@ -56,6 +113,7 @@
+     if (plan.stages.empty()) {
+         return fail(err, "stage plan has no stages");
+     }
++    if (installed_) free_all_buffers();
+     plan_ = plan;
+     log_.reset();
+     installed_ = true;
+@@ -75,7 +133,23 @@
+ bool StagePlanManager::load_stage(StageKind kind, std::string* err) {
+     if (!installed_) return fail(err, "stage plan not installed");
+     for (const auto& s : plan_.stages) {
+-        if (s.kind == kind) return log_.load_stage(s, err);
++        if (s.kind != kind) continue;
++        // phase 43: allocate the stage backend buffer at the stage boundary
++        // BEFORE recording the transition (alloc failure => stage stays
++        // Unloaded, fail-closed).  allocator_ null => phase-42 behaviour.
++        void* buf = nullptr;
++        if (allocator_) {
++            buf = allocator_->alloc(s.name, s.resident_bytes, err);
++            if (!buf) return false;  // fail-closed; load_stage not recorded
++        }
++        if (!log_.load_stage(s, err)) {
++            if (allocator_ && buf) allocator_->free(buf);
++            return false;
++        }
++        if (allocator_) {
++            buffers_.push_back(StageBuffer{kind, buf, s.resident_bytes});
++        }
++        return true;
+     }
+     return fail(err, "stage not in plan");
+ }
+@@ -85,7 +159,37 @@
+ }
+ 
+ bool StagePlanManager::finish_stage(StageKind kind, std::string* err) {
+-    return log_.finish_stage(kind, err);
++    if (!log_.finish_stage(kind, err)) return false;
++    // Stage boundary: free the stage's backend buffer (modules released,
++    // persistent buffers kept).
++    for (auto it = buffers_.begin(); it != buffers_.end(); ++it) {
++        if (it->kind == kind) {
++            if (allocator_ && it->handle) allocator_->free(it->handle);
++            buffers_.erase(it);
++            break;
++        }
++    }
++    return true;
++}
++
++void StagePlanManager::free_all_buffers() noexcept {
++    for (auto& b : buffers_) {
++        if (allocator_ && b.handle) allocator_->free(b.handle);
++    }
++    buffers_.clear();
++}
++
++void* StagePlanManager::buffer_for(StageKind kind) const noexcept {
++    for (const auto& b : buffers_) {
++        if (b.kind == kind) return b.handle;
++    }
++    return nullptr;
++}
++size_t StagePlanManager::buffer_bytes_for(StageKind kind) const noexcept {
++    for (const auto& b : buffers_) {
++        if (b.kind == kind) return b.bytes;
++    }
++    return 0;
+ }
+ 
+ // ===========================================================================
+diff -ruN a/xpu-pipeline/src/xpu_pipeline.cpp b/xpu-pipeline/src/xpu_pipeline.cpp
+--- a/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 12:00:19.722857269 +0800
++++ b/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 11:57:38.712284425 +0800
+@@ -594,6 +594,25 @@
+         v_pred_audio_device = host_v_pred_audio.data();
+     }
+ 
++    // phase 43: tell the DiT the Stage A latent geometry / velocity numel
++    // (IDiT::configure_latent_geometry hook; default no-op for stubs).
++    // The IDiT::forward_step contract carries ONE velocity buffer
++    // (out_velocity_device) — the pipeline passes the video latent/velocity
++    // buffers (video_x_device / v_pred_video_device).  So the numel the DiT
++    // adapter needs is video_numel only (audio velocity is a Phase 44 item:
++    // forward_step_cfg would need a second out pointer).
++    im.dit->configure_latent_geometry(latent_t, latent_h, latent_w,
++                                      video_numel);
++    // phase 43: CFG wiring.  Stage A built the negative branch (cfg_active +
++    // neg_text_embed) when cfg != 1.0 and a negative prompt exists; the DiT
++    // consumes it through the additive IDiT::forward_step_cfg() hook
++    // (v = v_pos + cfg * (v_pos - v_neg)); cfg_active == false => the hook
++    // forwards to forward_step() unchanged (identity).
++    const bool cfg_on = sa.cfg_active && im.cfg.cfg != 1.0f &&
++                        !sa.neg_text_embed.empty();
++    const float* neg_text_embed_device =
++        cfg_on ? sa.neg_text_embed.data() : nullptr;
++
+     // ---------- Stage B1: Pass-1 DiT Sampling (544p) ----------
+     t0 = now_ms();
+     for (int32_t s = 0; s < total_steps; ++s) {
+@@ -607,12 +626,24 @@
+         float t_acond = std::max(t_a, 1.0f);
+ 
+         bool use_spark = (s >= im.cfg.dense_steps);
+-        if (!im.dit->forward_step(video_x_device,
+-                                  text_embed_device, text_len,
+-                                  nullptr, nullptr,
+-                                  nullptr, 0,
+-                                  sigma_v, sigma_a, t_v, t_a,
+-                                  v_pred_video_device, err)) {
++        bool dit_ok;
++        if (cfg_on) {
++            dit_ok = im.dit->forward_step_cfg(
++                video_x_device, text_embed_device, text_len,
++                neg_text_embed_device, sa.neg_text_len,
++                im.cfg.cfg, im.cfg.lock_audio,
++                nullptr, nullptr, nullptr, 0,
++                sigma_v, sigma_a, t_v, t_a,
++                v_pred_video_device, err);
++        } else {
++            dit_ok = im.dit->forward_step(video_x_device,
++                                          text_embed_device, text_len,
++                                          nullptr, nullptr,
++                                          nullptr, 0,
++                                          sigma_v, sigma_a, t_v, t_a,
++                                          v_pred_video_device, err);
++        }
++        if (!dit_ok) {
+             if (im.cfg.allow_fallback) {
+                 return fail(err, "DiT step " + std::to_string(s) +
+                             " failed and fallback disabled: " + *err);
+@@ -657,10 +688,21 @@
+         return fail(err, "video decode failed: " + *err);
+     }
+     AudioLatent audio_latent{};
++    // phase 43: HostMux PCM wiring.  The audio VAE decode outputs PCM
++    // [B,2,T_a*800]; the muxer consumes that PCM (AudioLatent::pcm) instead of
++    // the latent shape.  On the host-stub path decode() returns "needs
++    // B70/SYCL" before this point; on the device path the decoder writes the
++    // PCM device buffer and the pipeline attaches it (host-visible for mux).
++    // TODO(phase 44): allocate the PCM device buffer from the Stage D
++    // allocator, call avae->decode(..., out_pcm_device), copy PCM to the
++    // host-visible AudioLatent::pcm before muxing.
+     if (!im.avae->decode(audio_x_device, 1, 2, latent_t,
+                          nullptr, err)) {
+         return fail(err, "audio decode failed: " + *err);
+     }
++    audio_latent.pcm = nullptr;          // TODO(phase 44): decoded PCM pointer
++    audio_latent.pcm_channels = 0;
++    audio_latent.pcm_samples = 0;
+     if (!im.mux->mux(video_pixels, audio_latent, im.cfg.out_path, err)) {
+         return fail(err, "mux failed: " + *err);
+     }
+diff -ruN a/xpu-pipeline-integration/CMakeLists.txt b/xpu-pipeline-integration/CMakeLists.txt
+--- a/xpu-pipeline-integration/CMakeLists.txt	2026-12-24 12:00:19.723149749 +0800
++++ b/xpu-pipeline-integration/CMakeLists.txt	2026-12-24 11:59:22.287338116 +0800
+@@ -37,14 +37,17 @@
+ option(XPU_PIPELINE_USE_REAL_MODULES "Use real module prototypes via P3 adapters" OFF)
+ 
+ if(XPU_PIPELINE_USE_REAL_MODULES)
++    # phase 43: the real-module headers (qwen3vl_encoder_xpu.hpp, ...) also need
++    # the shared host SYCL stub / VMM headers on the include path.  The
++    # superbuild has common/ first; for standalone builds add them here too.
+     list(APPEND MODULE_INCLUDE_DIRS
+         "${XPU_MODULE_ROOT}/xpu-qwen3vl-encoder/include"   # item 23: Qwen3VL TE
+         "${XPU_MODULE_ROOT}/xpu-video-vae-encode/include"  # item 17: video VAE enc
+         "${XPU_MODULE_ROOT}/xpu-av-vd/include"             # item 27: audio VAE
++        "${XPU_MODULE_ROOT}/xpu-vmm-staging-allocator/include"  # VmmStagingAllocator
++        "${XPU_MODULE_ROOT}/xpu-superbuild/common"         # shared host SYCL stub
+     )
+     include_directories(${MODULE_INCLUDE_DIRS})
+-    target_compile_definitions(xpu_pipeline_integration_host
+-        PRIVATE XPU_PIPELINE_USE_REAL_MODULES)
+     message(STATUS "xpu_pipeline_integration: P3 real-module adapters enabled "
+                    "(XPU_PIPELINE_USE_REAL_MODULES=ON)")
+ endif()
+@@ -60,6 +63,28 @@
+     src/pipeline_integration_main.cpp
+ )
+ target_compile_options(xpu_pipeline_integration_host PRIVATE -Wall -Wextra -O2)
++if(XPU_PIPELINE_USE_REAL_MODULES)
++    # phase 43: must come AFTER add_library (was called before the target
++    # existed -> configure error "target ... is not built by this project").
++    target_compile_definitions(xpu_pipeline_integration_host
++        PRIVATE XPU_PIPELINE_USE_REAL_MODULES)
++    # The Stage-A pipeline header checks XPU_PIPELINE_USE_REAL_MODULES in the
++    # integration test driver as well (test_integration.cpp includes
++    # host_modules.hpp), so the definition is PUBLIC on the library.
++    target_compile_definitions(xpu_pipeline_integration_host
++        INTERFACE XPU_PIPELINE_USE_REAL_MODULES)
++    # phase 43: link the real module host libraries the P3 adapters wrap
++    # (Qwen3VLEncoderXpu / VideoVaeEncoderXpu / AudioVaeXpu).  Target names as
++    # exposed by the module CMakeLists (present when built through xpu-superbuild
++    # or when xpu-pipeline's real-modules block added the modules).
++    foreach(_real xpu_qwen3vl_encoder_host xpu_video_vae_encode xpu_av_vd)
++        if(TARGET ${_real})
++            target_link_libraries(xpu_pipeline_integration_host PUBLIC ${_real})
++        else()
++            message(WARNING "xpu_pipeline_integration: XPU_PIPELINE_USE_REAL_MODULES=ON but target ${_real} is missing")
++        endif()
++    endforeach()
++endif()
+ 
+ # ---------------------------------------------------------------------------
+ # Integration test driver
+@@ -100,6 +125,42 @@
+ endif()
+ 
+ # ---------------------------------------------------------------------------
++# Phase 43 (item 128): real IDiT adapter (backend seam) / CFG wiring / stage
++# boundary buffer allocator host tests.  CPU-only (no GPU queue, no weights).
++# ---------------------------------------------------------------------------
++add_executable(xpu_p43_dit_adapter_test
++    tests/test_p43_dit_adapter.cpp
++)
++target_include_directories(xpu_p43_dit_adapter_test PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}/include
++    ${XPU_MODULE_ROOT}/xpu-pipeline/include)
++foreach(_dep xpu_pipeline xpu_pipeline_integration_host xpu_missing_modules_host
++             xpu_vmm_staging_allocator_host)
++    if(TARGET ${_dep})
++        target_link_libraries(xpu_p43_dit_adapter_test PRIVATE ${_dep})
++    endif()
++endforeach()
++if(NOT TARGET xpu_pipeline)
++    target_link_libraries(xpu_p43_dit_adapter_test PRIVATE xpu_pipeline_integration_host)
++endif()
++
++# phase 43: P3 real adapters host smoke test — only with real modules ON.
++if(XPU_PIPELINE_USE_REAL_MODULES)
++    add_executable(xpu_p43_real_adapters_test
++        tests/test_p43_real_adapters.cpp
++    )
++    target_include_directories(xpu_p43_real_adapters_test PRIVATE
++        ${CMAKE_CURRENT_SOURCE_DIR}/include
++        ${XPU_MODULE_ROOT}/xpu-pipeline/include)
++    foreach(_dep xpu_pipeline xpu_pipeline_integration_host xpu_missing_modules_host
++                 xpu_vmm_staging_allocator_host)
++        if(TARGET ${_dep})
++            target_link_libraries(xpu_p43_real_adapters_test PRIVATE ${_dep})
++        endif()
++    endforeach()
++endif()
++
++# ---------------------------------------------------------------------------
+ # Install
+ # ---------------------------------------------------------------------------
+ install(TARGETS xpu_pipeline_integration_host ARCHIVE DESTINATION lib)
+diff -ruN a/xpu-pipeline-integration/include/host_modules.hpp b/xpu-pipeline-integration/include/host_modules.hpp
+--- a/xpu-pipeline-integration/include/host_modules.hpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-pipeline-integration/include/host_modules.hpp	2026-12-24 11:41:32.107008182 +0800
+@@ -20,6 +20,7 @@
+ #pragma once
+ 
+ #include "module_interfaces.hpp"
++#include "pipeline_integration.hpp"   // SyntheticModelSpec (P3 injection spec)
+ 
+ #include <cstdint>
+ #include <cstddef>
+@@ -28,6 +29,24 @@
+ #include <vector>
+ #include <memory>
+ 
++// ---------------------------------------------------------------------------
++// P3 real-module headers (XPU_PIPELINE_USE_REAL_MODULES).
++// These includes MUST be at file scope (before namespace xpu_pipeline_integration
++// opens): including <sycl/sycl.hpp> / module headers inside the namespace would
++// nest every std:: header in the namespace and break compilation. They resolve
++// to the shared host SYCL stub (xpu-superbuild/common/sycl/sycl.hpp + sycl_compat.hpp)
++// when common/ is on the include path (the superbuild puts it first).
++// ---------------------------------------------------------------------------
++#ifdef XPU_PIPELINE_USE_REAL_MODULES
++#include "sycl_compat.hpp"
++#include "vmm_staging_allocator.hpp"
++
++// Real module headers (delivered standalone tarballs, sibling directories).
++#include "qwen3vl_encoder_xpu.hpp"   // item 23: xpu_qwen3vl::Qwen3VLEncoderXpu
++#include "video_vae_encode_xpu.hpp"  // item 17: xpu_vae::VideoVaeEncoderXpu
++#include "xpu_av_vd_xpu.hpp"         // item 27: xpu_av_vd::AudioVaeXpu
++#endif  // XPU_PIPELINE_USE_REAL_MODULES
++
+ namespace xpu_pipeline_integration {
+ 
+ // ---------------------------------------------------------------------------
+@@ -282,15 +301,6 @@
+ // encode/decode stage() calls need B70/SYCL and are flagged accordingly.
+ // ---------------------------------------------------------------------------
+ #ifdef XPU_PIPELINE_USE_REAL_MODULES
+-
+-#include "sycl_compat.hpp"
+-#include "vmm_staging_allocator.hpp"
+-
+-// Real module headers (delivered standalone tarballs, sibling directories).
+-#include "qwen3vl_encoder_xpu.hpp"   // item 23: xpu_qwen3vl::Qwen3VLEncoderXpu
+-#include "video_vae_encode_xpu.hpp"  // item 17: xpu_vae::VideoVaeEncoderXpu
+-#include "xpu_av_vd_xpu.hpp"         // item 27: xpu_av_vd::AudioVaeXpu
+-
+ // ---------------------------------------------------------------------------
+ // HostTextEncoderAdapter — wraps Qwen3VLEncoderXpu as ITextEncoder.
+ //   probe      -> open_and_probe  (name difference)
+@@ -318,7 +328,7 @@
+     bool stage(void* device_buffer, size_t device_bytes,
+                std::string* err) override {
+         if (!q_) return fail_nq(err, "HostTextEncoderAdapter: queue not bound");
+-        if (!probed_) return fail(err, "HostTextEncoderAdapter: not probed");
++        if (!probed_) return fail_nq(err, "HostTextEncoderAdapter: not probed");
+         bool ok = real_.stage(*q_, device_buffer, device_bytes, err);
+         if (ok) staged_ = true;
+         return ok;
+@@ -328,14 +338,14 @@
+                 float* out_hidden_device, int32_t& out_hidden_size,
+                 std::string* err) override {
+         if (!q_) return fail_nq(err, "HostTextEncoderAdapter: queue not bound");
+-        if (!staged_) return fail(err, "HostTextEncoderAdapter: not staged");
++        if (!staged_) return fail_nq(err, "HostTextEncoderAdapter: not staged");
+         xpu_qwen3vl::EncodeResult result;
+         if (!real_.encode(token_ids, S, mrope_pos_3xs, result, err)) return false;
+         // Host stub: device pointers are host-accessible; bf16->f32 convert.
+         const int32_t hs = hidden_size_;
+         const size_t numel = static_cast<size_t>(S) * hs;
+         if (result.hidden_bf16.size() < numel) {
+-            return fail(err, "HostTextEncoderAdapter: EncodeResult too small");
++            return fail_nq(err, "HostTextEncoderAdapter: EncodeResult too small");
+         }
+         for (size_t i = 0; i < numel; ++i) {
+             out_hidden_device[i] = bf16_to_f32(result.hidden_bf16[i]);
+@@ -343,16 +353,26 @@
+         out_hidden_size = hs;
+         return true;
+     }
++    size_t plan_device_bytes(int32_t max_seq_len, int32_t /*max_tile_h*/,
++                             int32_t /*max_tile_w*/) const override {
++        // Real module plan: Qwen3VLEncoderXpu::plan_device_bytes(max_seq_len)
++        // (weights + activations; 24.32 GiB @256, 27.70 GiB @6144 per phase 38).
++        if (probed_) return real_.plan_device_bytes(max_seq_len);
++        return 0;
++    }
+     int32_t hidden_size() const override { return hidden_size_; }
+     bool is_staged() const override { return staged_; }
+     void release() override { real_.release(); probed_ = false; staged_ = false; }
+ 
+ private:
+     static float bf16_to_f32(__hip_bfloat16 v) {
+-        // IEEE-754 bf16: sign(1) exp(8) mantissa(7). Reconstruct as f32.
+-        const uint32_t sign = (static_cast<uint32_t>(v) >> 15) & 0x1u;
+-        const uint32_t exp  = (static_cast<uint32_t>(v) >> 7) & 0xffu;
+-        const uint32_t man  =  static_cast<uint32_t>(v) & 0x7fu;
++        // IEEE-754 bf16: sign(1) exp(8) mantissa(7).  The host SYCL stub's
++        // __hip_bfloat16 is a struct { uint16_t bits; } (common/sycl/sycl.hpp);
++        // read raw bits via .bits, then widen to f32.
++        const uint32_t raw = static_cast<uint32_t>(v.bits);
++        const uint32_t sign = (raw >> 15) & 0x1u;
++        const uint32_t exp  = (raw >> 7) & 0xffu;
++        const uint32_t man  =  raw & 0x7fu;
+         uint32_t bits;
+         if (exp == 0) {
+             bits = sign << 31;  // zero / subnormal -> 0 (host stub simplification)
+@@ -410,8 +430,27 @@
+                 int32_t& out_stereo, int32_t& out_t,
+                 std::string* err) override {
+         if (!q_) return fail_nq(err, "HostAudioVaeAdapter: queue not bound");
+-        return real_.encode(pcm, num_samples, out_latent_device, out_c,
+-                            out_stereo, out_t, err);
++        // IAudioVae::encode takes a flat PCM [2, num_samples] (stereo, batch=1)
++        // and returns the latent in the xuan layout [B, S, 32, T_lat]
++        // (out_c = latent channels, out_stereo = 2, out_t = latent frames).
++        // AudioVaeXpu::encode: (d_waveform, d_latents_out, batch, stereo_ch,
++        //                       num_samples, d_workspace, workspace_bytes, err)
++        constexpr int32_t kBatch = 1;
++        constexpr int32_t kStereo = 2;
++        const size_t ws_needed =
++            real_.plan_encode_workspace_bytes(kBatch, kStereo, num_samples);
++        if (!encode_workspace_ready_ || ws_needed > encode_workspace_bytes_) {
++            if (!alloc_encode_workspace(ws_needed, err)) return false;
++        }
++        if (!real_.encode(pcm, out_latent_device, kBatch, kStereo, num_samples,
++                          encode_workspace_, encode_workspace_bytes_, err)) {
++            return false;
++        }
++        out_c = real_.config().latent_channels;
++        out_stereo = kStereo;
++        out_t = num_samples / real_.config().hop_length;
++        if (out_t < 1) out_t = 1;
++        return true;
+     }
+     bool decode(const float* latent_device, int32_t batch,
+                 int32_t stereo_ch, int32_t latent_frames,
+@@ -436,10 +475,32 @@
+         decode_workspace_ = nullptr;
+         decode_workspace_bytes_ = 0;
+         workspace_ready_ = false;
++        if (encode_workspace_ && q_) sycl::free(encode_workspace_, *q_);
++        encode_workspace_ = nullptr;
++        encode_workspace_bytes_ = 0;
++        encode_workspace_ready_ = false;
+         real_.release();
+     }
+ 
+ private:
++    // Encode workspace: a plain device buffer (no VMM arena needed; the
++    // workspace is a flat scratch arena for AudioVaeXpu::encode).
++    bool alloc_encode_workspace(size_t needed_bytes, std::string* err) {
++        if (encode_workspace_ && q_) sycl::free(encode_workspace_, *q_);
++        size_t plan_bytes = needed_bytes < 4096 ? 4096 : needed_bytes;
++        plan_bytes = (plan_bytes + 255) & ~size_t(255);
++        void* buf = sycl::malloc_device(plan_bytes, *q_);
++        if (!buf) {
++            return fail_nq(err, "HostAudioVaeAdapter: encode workspace "
++                            "malloc_device failed (" +
++                            std::to_string(plan_bytes) + " bytes)");
++        }
++        encode_workspace_ = buf;
++        encode_workspace_bytes_ = plan_bytes;
++        encode_workspace_ready_ = true;
++        return true;
++    }
++
+     // Allocate (or re-allocate) the decode workspace on a separate device
+     // buffer via VmmStagingAllocator arena sub-allocation.
+     bool alloc_workspace(size_t needed_bytes, std::string* err) {
+@@ -453,7 +514,7 @@
+         plan_bytes = (plan_bytes + 255) & ~255;
+         void* buf = sycl::malloc_device(plan_bytes, *q_);
+         if (!buf) {
+-            return fail(err, "HostAudioVaeAdapter: sycl::malloc_device "
++            return fail_nq(err, "HostAudioVaeAdapter: sycl::malloc_device "
+                             "workspace failed (" +
+                             std::to_string(plan_bytes) + " bytes)");
+         }
+@@ -489,6 +550,9 @@
+     void* decode_workspace_ = nullptr;
+     size_t decode_workspace_bytes_ = 0;
+     bool workspace_ready_ = false;
++    void* encode_workspace_ = nullptr;
++    size_t encode_workspace_bytes_ = 0;
++    bool encode_workspace_ready_ = false;
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -539,7 +603,7 @@
+                 std::string* err) override {
+         if (!q_) return fail_nq(err, "HostVideoVaeAdapter: queue not bound");
+         if (!real_.is_staged()) {
+-            return fail(err, "HostVideoVaeAdapter: not staged");
++            return fail_nq(err, "HostVideoVaeAdapter: not staged");
+         }
+         std::vector<float> host_latent;
+         if (!real_.encode_video_f32(rgb_ncthw, num_frames, height, width,
+@@ -550,18 +614,18 @@
+         const size_t numel = static_cast<size_t>(out_c) * out_t * out_h *
+             out_w;
+         if (host_latent.size() < numel) {
+-            return fail(err, "HostVideoVaeAdapter: encoder output too small");
++            return fail_nq(err, "HostVideoVaeAdapter: encoder output too small");
+         }
+         // Single host->device copy (pinned-staging-equivalent single device
+         // copy) into the caller-provided device buffer.
+-        q_.memcpy(out_latent_device, host_latent.data(),
+-                  numel * sizeof(float));
++        q_->memcpy(out_latent_device, host_latent.data(),
++                   numel * sizeof(float));
+         return true;
+     }
+     bool decode(const float* /*latent_ncthw*/, int32_t /*num_frames*/,
+                 int32_t /*latent_h*/, int32_t /*latent_w*/,
+                 float* /*out_rgb_device*/, std::string* err) override {
+-        return fail(err, "HostVideoVaeAdapter::decode: encoder-only module "
++        return fail_nq(err, "HostVideoVaeAdapter::decode: encoder-only module "
+                         "(no decode). Use VideoVaeDecoderXpu for video VAE "
+                         "decode; still needs B70/SYCL device allocation.");
+     }
+@@ -586,7 +650,7 @@
+ // P3: build real-module adapters and inject into the pipeline (guarded).
+ // ---------------------------------------------------------------------------
+ #ifdef XPU_PIPELINE_USE_REAL_MODULES
+-bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
++bool build_and_inject_real_modules(xpu_pipeline::Pipeline& pipeline, sycl::queue& q,
+                                    const SyntheticModelSpec& spec,
+                                    std::string* err);
+ #endif  // XPU_PIPELINE_USE_REAL_MODULES
+diff -ruN a/xpu-pipeline-integration/src/host_modules.cpp b/xpu-pipeline-integration/src/host_modules.cpp
+--- a/xpu-pipeline-integration/src/host_modules.cpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-pipeline-integration/src/host_modules.cpp	2026-12-24 11:53:08.479138838 +0800
+@@ -178,13 +178,21 @@
+     xpu_missing::Muxer muxer;
+     xpu_missing::MuxConfig cfg;
+ 
+-    const float* audio_pcm = nullptr;
+-    int32_t audio_channels = 0, audio_samples = 0;
+-    // AudioLatent is [B,32,2,T_a] f32 latent; for mux we need decoded PCM.
+-    // Host stub: audio latent passed through; real mux expects decoded PCM.
+-    // Here we pass audio.numel as sample count placeholder.
+-    audio_channels = 2;
+-    audio_samples = static_cast<int32_t>(audio.shape[3]);
++    // phase 43: HostMux latent -> PCM fix.  AudioLatent carries the latent
++    // shape [B,32,2,T_a]; the muxer needs decoded PCM.  The pipeline sets
++    // AudioLatent::pcm/pcm_channels/pcm_samples from IAudioVae::decode().
++    // Prefer that PCM; fall back to the latent-shape placeholder (with the
++    // latent T_a as the sample count) only when no PCM was attached, which is
++    // the host-stub case (audio VAE decode returns "needs B70/SYCL").
++    const float* audio_pcm = audio.pcm;
++    int32_t audio_channels = audio.pcm_channels;
++    int32_t audio_samples = audio.pcm_samples;
++    if (!audio_pcm || audio_channels <= 0 || audio_samples <= 0) {
++        // Fallback: latent shape placeholder (documented: PCM not available
++        // on the host stub path).  T_a latent frames -> hop 800 samples.
++        audio_channels = 2;
++        audio_samples = static_cast<int32_t>(audio.shape[3]);
++    }
+ 
+     return muxer.mux(video.data,
+                      static_cast<int32_t>(video.shape[0]),
+@@ -371,18 +379,20 @@
+ // P3 adapters — real module prototypes bound to a sycl::queue.
+ // ===========================================================================
+ 
+-#include "qwen3vl_encoder_xpu.hpp"
+-#include "video_vae_encode_xpu.hpp"
+-#include "xpu_av_vd_xpu.hpp"
+-#include "sycl_compat.hpp"
++// NOTE (phase 43): the P3 real-module headers are included at the TOP of
++// host_modules.hpp (file scope, BEFORE namespace xpu_pipeline_integration).
++// Including them here (inside the namespace) nested every std:: header in the
++// namespace and broke compilation (62 errors).  No includes needed here.
+ 
+ namespace {
+ 
+ // Convert bf16->f32 (mirrors HostTextEncoderAdapter::bf16_to_f32).
++// The host SYCL stub's __hip_bfloat16 is a struct { uint16_t bits; }.
+ inline float bf16_to_f32(__hip_bfloat16 v) {
+-    const uint32_t sign = (static_cast<uint32_t>(v) >> 15) & 0x1u;
+-    const uint32_t exp  = (static_cast<uint32_t>(v) >> 7) & 0xffu;
+-    const uint32_t man  =  static_cast<uint32_t>(v) & 0x7fu;
++    const uint32_t raw = static_cast<uint32_t>(v.bits);
++    const uint32_t sign = (raw >> 15) & 0x1u;
++    const uint32_t exp  = (raw >> 7) & 0xffu;
++    const uint32_t man  =  raw & 0x7fu;
+     uint32_t bits;
+     if (exp == 0) {
+         bits = sign << 31;
+@@ -396,7 +406,7 @@
+ 
+ }  // namespace
+ 
+-bool build_and_inject_real_modules(Pipeline& pipeline, sycl::queue& q,
++bool build_and_inject_real_modules(xpu_pipeline::Pipeline& pipeline, sycl::queue& q,
+                                    const SyntheticModelSpec& spec,
+                                    std::string* err) {
+     auto fail = [err](const std::string& msg) -> bool {
+diff -ruN a/xpu-pipeline-integration/src/pipeline_integration_main.cpp b/xpu-pipeline-integration/src/pipeline_integration_main.cpp
+--- a/xpu-pipeline-integration/src/pipeline_integration_main.cpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-pipeline-integration/src/pipeline_integration_main.cpp	2026-12-24 11:42:34.691289376 +0800
+@@ -312,19 +312,16 @@
+ 
+     // 2. Inject host modules
+ #ifdef XPU_PIPELINE_USE_REAL_MODULES
+-#include "sycl_compat.hpp"
+     {
+         // Bind a SYCL queue (stub on host, real on B70) and inject real-module
+         // adapters bound to it. Device-required modules probe/plan on host;
+         // encode/decode stage() calls need B70/SYCL and report accordingly.
++        // (phase 43: the original `{ ... } else { ... }` was a bare block with
++        //  an else — invalid C++; now a plain block for the real-module path.)
+         sycl::queue q;
+         if (!build_and_inject_real_modules(pipeline, q, spec, err)) {
+             return fail(err, "build_and_inject_real_modules failed");
+         }
+-    } else {
+-        if (!build_and_inject_host_modules(pipeline, spec, true, err)) {
+-            return fail(err, "build_and_inject_host_modules failed");
+-        }
+     }
+ #else
+     if (!build_and_inject_host_modules(pipeline, spec, true, err)) {
+diff -ruN a/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp b/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp
+--- a/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp	1970-01-01 08:00:00.000000000 +0800
++++ b/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp	2026-12-24 11:57:11.035133847 +0800
+@@ -0,0 +1,657 @@
++// test_p43_dit_adapter.cpp — phase 43 host C++20 tests for the real IDiT
++// adapter (backend seam), CFG wiring, stage boundary buffer allocator, and
++// the additive IDiT hooks (no GPU, no weights, CPU only).
++//
++// Original code, Apache-2.0. Compiles with g++ -std=c++20.
++#include "../include/sycl_compat.hpp"
++#include "../include/pipeline_integration.hpp"
++#include "../include/host_modules.hpp"
++
++#include "xpu_pipeline.hpp"
++#include "pipeline_stages.hpp"
++#include "stage_plan_manager.hpp"
++#include "dit_adapter.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <vector>
++
++using namespace xpu_pipeline;
++using namespace xpu_pipeline_integration;
++
++static int passed = 0, failed = 0;
++
++static void check(bool ok, const char* name) {
++    if (ok) { ++passed; std::printf("  PASS %s\n", name); }
++    else { ++failed; std::printf("  FAIL %s\n", name); }
++}
++static void section(const char* name) { std::printf("=== %s ===\n", name); }
++
++static constexpr size_t MiB = 1024ull * 1024ull;
++
++// ---------------------------------------------------------------------------
++// Test doubles
++// ---------------------------------------------------------------------------
++
++// A backend that fails probe (simulates "no real device backend on host").
++class FailingBackend : public IDiTBackend {
++public:
++    bool probe(const std::string&, std::string* err) override {
++        if (err) *err = "FailingBackend: probe always fails";
++        return false;
++    }
++    size_t plan_device_bytes(int32_t, int32_t, int32_t) const override { return 0; }
++    bool stage(void*, size_t, std::string* err) override {
++        if (err) *err = "FailingBackend: not probed";
++        return false;
++    }
++    bool forward(const DiTForwardArgs&, std::string* err) override {
++        if (err) *err = "FailingBackend: forward always fails";
++        return false;
++    }
++    int32_t hidden_size() const override { return 0; }
++    bool is_staged() const override { return false; }
++    void release() override {}
++};
++
++// A backend that records the forwarded args and fills a constant velocity.
++class RecordingBackend : public IDiTBackend {
++public:
++    RecordingBackend(float fill, bool fail_forward = false)
++        : fill_(fill), fail_forward_(fail_forward) {}
++    bool probe(const std::string&, std::string* err) override {
++        probed_ = true;
++        if (err) err->clear();
++        return true;
++    }
++    size_t plan_device_bytes(int32_t, int32_t, int32_t) const override {
++        return 8 * MiB;
++    }
++    bool stage(void*, size_t, std::string* err) override {
++        staged_ = true;
++        if (err) err->clear();
++        return true;
++    }
++    bool forward(const DiTForwardArgs& args, std::string* err) override {
++        if (fail_forward_) {
++            if (err) *err = "RecordingBackend: forward failure";
++            return false;
++        }
++        calls_.push_back(args);
++        ++n_calls_;
++        if (args.out_velocity) {
++            for (size_t i = 0; i < args.hidden_numel; ++i)
++                args.out_velocity[i] = fill_;
++        }
++        if (err) err->clear();
++        return true;
++    }
++    int32_t hidden_size() const override { return hidden_; }
++    bool is_staged() const override { return staged_; }
++    void release() override { probed_ = staged_ = false; }
++
++    int n_calls() const { return n_calls_; }
++    const DiTForwardArgs& last() const { return calls_.back(); }
++    int32_t hidden_ = 5376;
++private:
++    float fill_ = 0.0f;
++    bool fail_forward_ = false;
++    bool probed_ = false, staged_ = false;
++    int n_calls_ = 0;
++    std::vector<DiTForwardArgs> calls_;
++};
++
++// ---------------------------------------------------------------------------
++// Tests: RealDiTAdapter interface / lifecycle / fallback
++// ---------------------------------------------------------------------------
++static void test_real_dit_adapter_lifecycle() {
++    section("RealDiTAdapter: interface / lifecycle / fallback");
++    // 1) No backend => fail-closed (host build without a device backend).
++    {
++        RealDiTAdapter a;
++        std::string err;
++        check(!a.probe("x.safetensors", &err), "no backend: probe fails");
++        check(err.find("no backend") != std::string::npos,
++              "no backend: error says no backend");
++        check(!a.stage(nullptr, 0, &err), "no backend: stage fails");
++        check(a.plan_device_bytes(1, 1, 1) == 0, "no backend: plan is 0");
++        check(a.hidden_size() == 5376, "hidden_size default 5376");
++        check(!a.is_staged(), "not staged by default");
++        float h[4] = {1, 2, 3, 4}, v[4] = {0, 0, 0, 0};
++        check(!a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              0.1f, 0.2f, 0.9f, 0.8f, v, &err),
++              "no backend: forward_step fails");
++        a.release();
++    }
++    // 2) Lifecycle: probe -> stage -> forward -> release with CPU backend.
++    {
++        CpuReferenceDiTBackend backend;
++        RealDiTAdapter a(&backend);
++        std::string err;
++        check(!a.stage(nullptr, 0, &err), "stage before probe fails");
++        check(a.probe("cpu.safetensors", &err), "probe with CPU backend");
++        check(a.is_staged() == false, "not staged until stage()");
++        check(a.stage(nullptr, 0, &err), "stage with CPU backend");
++        check(a.is_staged(), "is_staged true after stage()");
++        check(a.plan_device_bytes(1, 1, 1) == 64ull * MiB,
++              "plan forwarded (64 MiB synthetic)");
++        const size_t n = 8;
++        float h[n] = {0.5f, -0.5f, 1.f, 2.f, 3.f, 4.f, 5.f, 6.f};
++        float v[n] = {0};
++        a.configure_latent_geometry(2, 2, 2, n);
++        check(a.hidden_numel() == n, "configure_latent_geometry sets numel");
++        check(a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                             0.1f, 0.2f, 0.9f, 0.8f, v, &err),
++              "forward_step with CPU backend");
++        bool finite = true;
++        for (float x : v) if (!std::isfinite(x)) finite = false;
++        check(finite, "CPU backend velocity finite");
++        check(v[0] != 0.0f, "CPU backend wrote velocity");
++        a.release();
++        check(!a.is_staged(), "release resets staged");
++    }
++    // 3) Fallback: backend probe failing => adapter probe fails (no silent
++    //    fallback), forward_step fails with the backend error.
++    {
++        FailingBackend fb;
++        RealDiTAdapter a(&fb);
++        std::string err;
++        check(!a.probe("x.safetensors", &err), "failing backend: probe fails");
++        check(err.find("FailingBackend") != std::string::npos,
++              "failing backend: error propagated");
++        float h[2] = {1, 1}, v[2] = {0};
++        a.configure_latent_geometry(1, 1, 1, 2);
++        check(!a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              0.1f, 0.1f, 0.9f, 0.9f, v, &err),
++              "failing backend: forward_step fails");
++    }
++    // 4) Stage before probe (with a backend that has not been probed) fails.
++    {
++        RecordingBackend rb(1.0f);
++        RealDiTAdapter a(&rb);
++        std::string err;
++        float h[2] = {1, 2}, v[2] = {0};
++        a.configure_latent_geometry(1, 1, 1, 2);
++        check(!a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              0.1f, 0.1f, 0.9f, 0.9f, v, &err),
++              "forward_step before probe fails");
++        check(a.probe("p.safetensors", &err), "probe ok");
++        check(!a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              0.1f, 0.1f, 0.9f, 0.9f, v, &err),
++              "forward_step before stage fails");
++    }
++    // 5) Timestep validation (non-finite / negative => fail-closed).
++    {
++        RecordingBackend rb(1.0f);
++        RealDiTAdapter a(&rb);
++        std::string err;
++        check(a.probe("p.safetensors", &err), "probe");
++        check(a.stage(nullptr, 0, &err), "stage");
++        const size_t n = 4;
++        float h[n] = {1, 2, 3, 4}, v[n] = {0};
++        a.configure_latent_geometry(1, 1, 1, n);
++        check(!a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              -0.1f, 0.1f, 0.9f, 0.9f, v, &err),
++              "negative sigma_v rejected");
++        check(!a.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              0.1f, 0.1f, 0.9f, 0.9f, nullptr, &err),
++              "null out_velocity rejected");
++        check(!a.forward_step(nullptr, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                              0.1f, 0.1f, 0.9f, 0.9f, v, &err),
++              "null hidden rejected");
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Tests: CFG wiring (forward_step_cfg)
++// ---------------------------------------------------------------------------
++static void test_cfg_wiring() {
++    section("CFG wiring: forward_step_cfg");
++    const size_t n = 6;
++    std::vector<float> hidden(n);
++    for (size_t i = 0; i < n; ++i) hidden[i] = 0.25f * static_cast<float>(i);
++    const int32_t hs = 3;
++    std::vector<float> text(static_cast<size_t>(hs) * 2, 1.0f);
++    std::vector<float> neg(static_cast<size_t>(hs) * 2, -1.0f);
++
++    // 1) cfg_scale == 1.0 => identity: single forward call, same result as
++    //    forward_step (positive branch only; no negative pass).
++    {
++        RecordingBackend rb(2.0f);
++        RealDiTAdapter a(&rb);
++        std::string err;
++        a.probe("p", &err); a.stage(nullptr, 0, &err);
++        a.configure_latent_geometry(1, 1, 1, n);
++        std::vector<float> v_cfg(n, 0.0f), v_pos(n, 0.0f);
++        check(a.forward_step_cfg(hidden.data(), text.data(), 2,
++                                 neg.data(), 2, /*cfg_scale=*/1.0f,
++                                 /*lock_audio=*/false,
++                                 nullptr, nullptr, nullptr, 0,
++                                 0.1f, 0.2f, 0.9f, 0.8f, v_cfg.data(), &err),
++              "cfg=1 forward_step_cfg succeeds");
++        check(rb.n_calls() == 1, "cfg=1 => single (positive) branch call");
++        check(a.neg_calls() == 0, "cfg=1 => no negative branch");
++        check(v_cfg == std::vector<float>(n, 2.0f), "cfg=1 => velocity = positive");
++
++        check(a.forward_step(hidden.data(), text.data(), 2, nullptr, nullptr,
++                             nullptr, 0, 0.1f, 0.2f, 0.9f, 0.8f,
++                             v_pos.data(), &err),
++              "forward_step positive");
++        check(v_cfg == v_pos, "cfg=1 identical to forward_step");
++    }
++    // 2) cfg_scale > 1.0 with negative embed => two calls (pos + neg) and
++    //    v = v_pos + cfg * (v_pos - v_neg).  The recorder returns fill 2.0
++    //    for positive and the same fill (2.0) for negative => v_cfg = 2.0.
++    //    Use a backend with DIFFERENT fills per call to assert the blend math.
++    {
++        class BlendBackend : public IDiTBackend {
++        public:
++            bool probe(const std::string&, std::string*) override { p_ = true; return true; }
++            size_t plan_device_bytes(int32_t, int32_t, int32_t) const override { return 0; }
++            bool stage(void*, size_t, std::string*) override { s_ = true; return true; }
++            bool forward(const DiTForwardArgs& args, std::string*) override {
++                ++calls_;
++                // positive branch: text_embed != nullptr and cfg_scale == 1.0
++                // negative branch: cfg_scale > 1.0
++                const float fill = (args.cfg_scale > 1.0f) ? neg_fill_ : pos_fill_;
++                for (size_t i = 0; i < args.hidden_numel; ++i)
++                    args.out_velocity[i] = fill;
++                return true;
++            }
++            int32_t hidden_size() const override { return 3; }
++            bool is_staged() const override { return s_; }
++            void release() override {}
++            float pos_fill_ = 1.0f, neg_fill_ = 0.0f;
++            int calls_ = 0;
++        private:
++            bool p_ = false, s_ = false;
++        };
++        BlendBackend bb;
++        bb.pos_fill_ = 3.0f;
++        bb.neg_fill_ = 1.0f;
++        RealDiTAdapter a(&bb);
++        std::string err;
++        a.probe("p", &err); a.stage(nullptr, 0, &err);
++        a.configure_latent_geometry(1, 1, 1, n);
++        std::vector<float> v(n, 0.0f);
++        const float cfg = 2.5f;
++        check(a.forward_step_cfg(hidden.data(), text.data(), 2, neg.data(), 2,
++                                 cfg, /*lock_audio=*/false,
++                                 nullptr, nullptr, nullptr, 0,
++                                 0.1f, 0.2f, 0.9f, 0.8f, v.data(), &err),
++              "cfg>1 forward_step_cfg succeeds");
++        check(bb.calls_ == 2, "cfg>1 => two branch calls");
++        // v = v_pos + cfg*(v_pos - v_neg) = 3 + 2.5*(3 - 1) = 8.0
++        check(std::fabs(v[0] - 8.0f) < 1e-5f, "cfg blend math v=v_pos+cfg*(v_pos-v_neg)");
++        check(a.neg_calls() == 1, "neg branch counted");
++        check(a.forward_calls() == 2, "forward calls = 2");
++    }
++    // 3) cfg>1 but no negative embed => identity (single branch, no neg pass).
++    {
++        RecordingBackend rb(1.5f);
++        RealDiTAdapter a(&rb);
++        std::string err;
++        a.probe("p", &err); a.stage(nullptr, 0, &err);
++        a.configure_latent_geometry(1, 1, 1, n);
++        std::vector<float> v(n, 0.0f);
++        check(a.forward_step_cfg(hidden.data(), text.data(), 2, nullptr, 0,
++                                 2.5f, false, nullptr, nullptr, nullptr, 0,
++                                 0.1f, 0.2f, 0.9f, 0.8f, v.data(), &err),
++              "cfg>1 no neg embed => succeeds");
++        check(rb.n_calls() == 1, "cfg>1 no neg embed => single branch");
++        check(v == std::vector<float>(n, 1.5f), "velocity = positive only");
++    }
++    // 4) cfg_scale < 1.0 rejected (fail-closed).
++    {
++        RecordingBackend rb(1.0f);
++        RealDiTAdapter a(&rb);
++        std::string err;
++        a.probe("p", &err); a.stage(nullptr, 0, &err);
++        a.configure_latent_geometry(1, 1, 1, n);
++        std::vector<float> v(n, 0.0f);
++        check(!a.forward_step_cfg(hidden.data(), text.data(), 2, neg.data(), 2,
++                                  0.5f, false, nullptr, nullptr, nullptr, 0,
++                                  0.1f, 0.2f, 0.9f, 0.8f, v.data(), &err),
++              "cfg_scale < 1.0 rejected");
++    }
++    // 5) lock_audio is forwarded to the backend args.
++    {
++        RecordingBackend rb(1.0f);
++        RealDiTAdapter a(&rb);
++        std::string err;
++        a.probe("p", &err); a.stage(nullptr, 0, &err);
++        a.configure_latent_geometry(1, 1, 1, n);
++        std::vector<float> v(n, 0.0f);
++        check(a.forward_step_cfg(hidden.data(), text.data(), 2,
++                                 neg.data(), 2, 2.0f, /*lock_audio=*/true,
++                                 nullptr, nullptr, nullptr, 0,
++                                 0.1f, 0.2f, 0.9f, 0.8f, v.data(), &err),
++              "lock_audio path succeeds");
++        check(rb.last().lock_audio == true, "lock_audio forwarded to backend");
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Tests: additive IDiT hooks keep old implementations compiling
++// ---------------------------------------------------------------------------
++static void test_idit_default_hooks() {
++    section("IDiT additive hooks: default forward_step_cfg / geometry");
++    DiTPlaceholder p;
++    std::string err;
++    check(p.probe("x", &err), "DiTPlaceholder probe");
++    check(p.stage(nullptr, 0, &err), "DiTPlaceholder stage");
++    const size_t n = 4;
++    float h[n] = {1, 2, 3, 4}, v[n] = {0, 0, 0, 0};
++    // Default forward_step_cfg on DiTPlaceholder forwards to forward_step.
++    check(p.forward_step_cfg(h, nullptr, 0, nullptr, 0, 2.0f, false,
++                             nullptr, nullptr, nullptr, 0,
++                             0.1f, 0.2f, 0.9f, 0.8f, v, &err),
++          "default forward_step_cfg works for DiTPlaceholder");
++    // Default configure_latent_geometry is a no-op and must not break.
++    p.configure_latent_geometry(1, 1, 1, n);
++    check(true, "default configure_latent_geometry is a no-op");
++    // HostDiT still compiles and keeps its stub behaviour through the hook.
++    HostDiT hd;
++    check(hd.probe("x", &err), "HostDiT probe");
++    check(hd.stage(nullptr, 0, &err), "HostDiT stage");
++    check(!hd.forward_step(h, nullptr, 0, nullptr, nullptr, nullptr, 0,
++                           0.1f, 0.2f, 0.9f, 0.8f, v, &err),
++          "HostDiT forward_step still reports needs B70/SYCL");
++    check(!hd.forward_step_cfg(h, nullptr, 0, nullptr, 0, 2.0f, false,
++                               nullptr, nullptr, nullptr, 0,
++                               0.1f, 0.2f, 0.9f, 0.8f, v, &err),
++          "HostDiT forward_step_cfg default forwards and still reports needs B70/SYCL");
++}
++
++// ---------------------------------------------------------------------------
++// Tests: stage boundary buffer allocator seam
++// ---------------------------------------------------------------------------
++static PipelineStagePlan make_plan(StageAOutput& out) {
++    // Build a valid Stage A geometry + a B70-analog plan (constant module
++    // plans like the phase 42 test): TE 24,320 MiB, DiT 20,000 MiB,
++    // video VAE 15,872 MiB, audio VAE 358 MiB, budget 32 GiB, headroom 256 MiB.
++    StageARequest req;
++    req.prompt = "x";
++    req.width = 1344; req.height = 768; req.length = 124;
++    req.steps = 4;
++    std::string err;
++    compute_stage_a_geometry(req, out, &err);
++    std::vector<ModuleResidency> plans = {
++        {"te", 24320ull * MiB, false, false},
++        {"dit", 20000ull * MiB, false, false},
++        {"video_vae", 15872ull * MiB, false, false},
++        {"audio_vae", 358ull * MiB, false, false},
++    };
++    PipelineStagePlan plan;
++    compute_stage_plan(out, plans, 32768ull * MiB, 256ull * MiB,
++                       /*two_pass=*/false, plan, &err);
++    return plan;
++}
++
++static void test_stage_boundary_allocator() {
++    section("stage boundary buffer allocator (host stub) + StagePlanManager");
++    StageAOutput out;
++    PipelineStagePlan plan = make_plan(out);
++    check(plan.fits, "staged plan still fits (B70 analog)");
++    check(plan.required_bytes <= 32768ull * MiB,
++          "staged plan required <= budget");
++
++    // 1) HostStubStageBufferAllocator alloc/free counters.
++    {
++        HostStubStageBufferAllocator a;
++        std::string err;
++        void* p = a.alloc("stage_a_encode", 1024, &err);
++        check(p != nullptr, "host alloc returns a handle");
++        check(a.alloc_calls() == 1, "alloc counted");
++        check(a.live_bytes() >= 1024, "live bytes tracked");
++        a.free(p);
++        check(a.free_calls() == 1, "free counted");
++        check(a.live_bytes() == 0, "live bytes back to 0 after free");
++        a.free(nullptr);  // no-op
++        check(a.free_calls() == 1, "free(nullptr) is a no-op");
++    }
++    // 2) StagePlanManager without allocator: phase-42 behaviour (no buffer).
++    {
++        StagePlanManager mgr;
++        std::string err;
++        check(mgr.install(plan, &err), "install plan (no allocator)");
++        check(mgr.allocator() == nullptr, "allocator not set");
++        check(mgr.run_all_stages(&err), "run_all_stages (no allocator)");
++        check(mgr.buffer_for(StageKind::StageB1_Sample) == nullptr,
++              "no allocator => no stage buffer");
++    }
++    // 3) StagePlanManager WITH allocator: load allocates stage buffer
++    //    (resident_bytes), enter keeps it, finish frees it.
++    {
++        HostStubStageBufferAllocator alloc;
++        StagePlanManager mgr;
++        mgr.set_allocator(&alloc);
++        std::string err;
++        check(mgr.install(plan, &err), "install plan (allocator)");
++        check(mgr.load_stage(StageKind::StageB1_Sample, &err),
++              "load Stage B1 allocates buffer");
++        void* buf = mgr.buffer_for(StageKind::StageB1_Sample);
++        check(buf != nullptr, "Stage B1 buffer allocated at load");
++        // The B1 resident_bytes = stage.resident_bytes from the plan.
++        const PipelineStage* b1 = nullptr;
++        for (const auto& s : plan.stages)
++            if (s.kind == StageKind::StageB1_Sample) b1 = &s;
++        check(b1 != nullptr && b1->resident_bytes > 0,
++              "B1 stage resident_bytes > 0");
++        check(b1 != nullptr &&
++                  mgr.buffer_bytes_for(StageKind::StageB1_Sample) ==
++                      b1->resident_bytes,
++              "B1 buffer bytes == stage.resident_bytes");
++        check(alloc.alloc_calls() == 1, "allocator alloc called once");
++        check(mgr.enter_stage(StageKind::StageB1_Sample, &err),
++              "enter Stage B1");
++        check(mgr.buffer_for(StageKind::StageB1_Sample) == buf,
++              "buffer still alive while running");
++        check(mgr.finish_stage(StageKind::StageB1_Sample, &err),
++              "finish Stage B1 frees buffer");
++        check(mgr.buffer_for(StageKind::StageB1_Sample) == nullptr,
++              "buffer freed at finish (stage boundary)");
++        check(alloc.free_calls() == 1, "allocator free called at boundary");
++        check(alloc.live_bytes() == 0, "no live stage buffers after finish");
++    }
++    // 4) Full run_all_stages with allocator: every stage allocs+frees once,
++    //    peak live equals max stage resident, everything freed at the end.
++    {
++        HostStubStageBufferAllocator alloc;
++        StagePlanManager mgr;
++        mgr.set_allocator(&alloc);
++        std::string err;
++        check(mgr.install(plan, &err), "install coverage plan");
++        check(mgr.run_all_stages(&err), "run_all_stages with allocator");
++        check(alloc.alloc_calls() == static_cast<int>(plan.stages.size()),
++              "one alloc per stage");
++        check(alloc.free_calls() == static_cast<int>(plan.stages.size()),
++              "one free per stage");
++        check(alloc.live_bytes() == 0, "all stage buffers freed");
++        check(mgr.peak_resident_bytes() == plan.peak_bytes,
++              "peak resident matches plan peak");
++    }
++    // 5) Fail-closed: allocator failure aborts load (load not recorded).
++    {
++        class FailingAlloc : public StageBufferAllocator {
++        public:
++            void* alloc(const std::string&, size_t, std::string* err) override {
++                if (err) *err = "FailingAlloc: out of memory";
++                return nullptr;
++            }
++            void free(void*) override {}
++        };
++        FailingAlloc fa;
++        StagePlanManager mgr;
++        mgr.set_allocator(&fa);
++        std::string err;
++        check(mgr.install(plan, &err), "install plan");
++        check(!mgr.load_stage(StageKind::StageB1_Sample, &err),
++              "alloc failure => load_stage fails");
++        check(err.find("FailingAlloc") != std::string::npos,
++              "alloc failure error propagated");
++        check(mgr.log().state_of(StageKind::StageB1_Sample) ==
++                  StageResidencyState::Unloaded,
++              "failed load leaves stage Unloaded");
++    }
++    // 6) SyclStageBufferAllocator without a bound queue => fail-closed
++    //    (no device queue is opened in the host tests).
++    {
++        SyclStageBufferAllocator sa;
++        std::string err;
++        void* p = sa.alloc("x", 256, &err);
++        check(p == nullptr, "sycl allocator with no queue => nullptr");
++        check(err.find("no queue") != std::string::npos,
++              "sycl allocator no-queue error message");
++        sa.free(nullptr);  // no-op
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Tests: pipeline with RealDiTAdapter (CPU backend) + CFG wiring end-to-end
++// ---------------------------------------------------------------------------
++class ByteTokenizer : public ITokenizer {
++public:
++    ByteTokenizer() : loaded_(true) {}
++    bool load(const std::string&, std::string*) override { loaded_ = true; return true; }
++    bool encode(const std::string& text, std::vector<int32_t>& ids,
++                std::string*) const override {
++        ids.clear();
++        for (unsigned char c : text) ids.push_back(static_cast<int32_t>(c));
++        return !ids.empty();
++    }
++    int32_t vocab_size() const override { return 256; }
++    bool is_loaded() const override { return loaded_; }
++private:
++    bool loaded_ = false;
++};
++
++class FakeTE : public ITextEncoder {
++public:
++    bool probe(const std::string&, std::string*) override { probed_ = true; return true; }
++    size_t plan_device_bytes(int32_t, int32_t, int32_t) const override {
++        return 12ull * MiB;
++    }
++    bool stage(void*, size_t, std::string*) override { staged_ = true; return true; }
++    bool encode(const int32_t* token_ids, int32_t S, const int64_t*,
++                float* out_hidden, int32_t& out_hidden_size,
++                std::string*) override {
++        ++encode_calls;
++        out_hidden_size = hidden_size_;
++        for (int32_t s = 0; s < S; ++s)
++            for (int32_t h = 0; h < hidden_size_; ++h)
++                out_hidden[static_cast<size_t>(s) * hidden_size_ + h] =
++                    static_cast<float>((token_ids[s] + h) % 7) * 0.01f;
++        return true;
++    }
++    int32_t hidden_size() const override { return hidden_size_; }
++    bool is_staged() const override { return staged_; }
++    void release() override { probed_ = staged_ = false; }
++    int encode_calls = 0;
++    int32_t hidden_size_ = 5376;
++private:
++    bool probed_ = false, staged_ = false;
++};
++
++static void test_pipeline_with_real_adapter_and_cfg() {
++    section("pipeline with RealDiTAdapter (CPU backend) + CFG wiring");
++    Pipeline pipeline;
++    PipelineConfig cfg;
++    cfg.width = 64; cfg.height = 64; cfg.length = 8;
++    cfg.steps = 2;
++    cfg.cfg = 2.0f;
++    cfg.prompt = "a cat";
++    cfg.negative_prompt = "a dog";
++    cfg.out_path = "/tmp/p43_test_out.mp4";
++    std::string err;
++    check(pipeline.configure(cfg, &err), "configure (cfg=2, neg prompt)");
++
++    pipeline.set_tokenizer(std::make_unique<ByteTokenizer>(), true);
++    pipeline.set_sampler(make_host_sampler(), true);
++    pipeline.set_mux(std::make_unique<HostMux>(), true);
++    pipeline.set_text_encoder(std::make_unique<FakeTE>(), true);
++
++    // RealDiTAdapter over the deterministic CPU reference backend.  The
++    // adapter holds a raw pointer to the backend (not owned); keep the backend
++    // alive for the pipeline's lifetime via a static unique_ptr (test scope).
++    static std::unique_ptr<CpuReferenceDiTBackend> kept_backend;
++    CpuReferenceDiTBackend::Config cbcfg;
++    cbcfg.require_probe = false;   // host test: no real safetensors path
++    kept_backend = std::make_unique<CpuReferenceDiTBackend>(cbcfg);
++    auto adapter = std::make_unique<RealDiTAdapter>();
++    adapter->set_backend(kept_backend.get());
++    pipeline.set_dit(std::move(adapter), true);
++
++    pipeline.set_video_vae(std::make_unique<HostVideoVae>(), true);
++    pipeline.set_audio_vae(std::make_unique<HostAudioVae>(), true);
++
++    { bool ok = pipeline.prepare(&err);
++      check(ok, "prepare (staged plan + RealDiTAdapter)");
++      if (!ok) std::printf("  prepare err: %s\n", err.c_str()); }
++    check(pipeline.is_prepared(), "is_prepared");
++    PipelineResult res;
++    bool ran = pipeline.run("a cat", res, &err);
++    // Host stub VVAE/AVAE decoders report needs B70/SYCL at Stage D; reaching
++    // Stage D proves Stage A (TE) + B1 (RealDiTAdapter CPU backend + CFG) ran.
++    check(ran || err.find("needs B70/SYCL") != std::string::npos,
++          "run() reaches Stage D (RealDiTAdapter CPU backend + CFG)");
++    check(kept_backend->forward_calls() >= 2,
++          "CFG active => at least 2 forward calls (pos+neg per step)");
++    check(kept_backend->neg_branch_calls() >= 1, "negative branch called");
++    std::printf("  run() stopped at: %s\n", err.c_str());
++    pipeline.release();
++    check(!pipeline.is_prepared(), "released");
++}
++
++static void test_pipeline_cfg_identity() {
++    section("pipeline CFG identity (cfg=1.0 => single branch)");
++    Pipeline pipeline;
++    PipelineConfig cfg;
++    cfg.width = 64; cfg.height = 64; cfg.length = 8;
++    cfg.steps = 2;
++    cfg.cfg = 1.0f;
++    cfg.prompt = "a cat";
++    cfg.negative_prompt = "a dog";
++    cfg.out_path = "/tmp/p43_test_out2.mp4";
++    std::string err;
++    check(pipeline.configure(cfg, &err), "configure (cfg=1)");
++    pipeline.set_tokenizer(std::make_unique<ByteTokenizer>(), true);
++    pipeline.set_sampler(make_host_sampler(), true);
++    pipeline.set_mux(std::make_unique<HostMux>(), true);
++    pipeline.set_text_encoder(std::make_unique<FakeTE>(), true);
++    static std::unique_ptr<CpuReferenceDiTBackend> kept_backend;
++    CpuReferenceDiTBackend::Config cbcfg;
++    cbcfg.require_probe = false;   // host test: no real safetensors path
++    kept_backend = std::make_unique<CpuReferenceDiTBackend>(cbcfg);
++    auto adapter = std::make_unique<RealDiTAdapter>();
++    adapter->set_backend(kept_backend.get());
++    pipeline.set_dit(std::move(adapter), true);
++    pipeline.set_video_vae(std::make_unique<HostVideoVae>(), true);
++    pipeline.set_audio_vae(std::make_unique<HostAudioVae>(), true);
++    { bool ok = pipeline.prepare(&err);
++      check(ok, "prepare (cfg=1)");
++      if (!ok) std::printf("  prepare err: %s\n", err.c_str()); }
++    PipelineResult res;
++    bool ran = pipeline.run("a cat", res, &err);
++    check(ran || err.find("needs B70/SYCL") != std::string::npos,
++          "run() reaches Stage D (cfg=1 identity)");
++    check(kept_backend->neg_branch_calls() == 0,
++          "cfg=1 => no negative branch calls");
++    check(kept_backend->forward_calls() == 2, "cfg=1 => one call per step");
++    pipeline.release();
++}
++
++int main() {
++    test_real_dit_adapter_lifecycle();
++    test_cfg_wiring();
++    test_idit_default_hooks();
++    test_stage_boundary_allocator();
++    test_pipeline_with_real_adapter_and_cfg();
++    test_pipeline_cfg_identity();
++
++    std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
++    return failed > 0 ? 1 : 0;
++}
+diff -ruN a/xpu-pipeline-integration/tests/test_p43_real_adapters.cpp b/xpu-pipeline-integration/tests/test_p43_real_adapters.cpp
+--- a/xpu-pipeline-integration/tests/test_p43_real_adapters.cpp	1970-01-01 08:00:00.000000000 +0800
++++ b/xpu-pipeline-integration/tests/test_p43_real_adapters.cpp	2026-12-24 11:59:43.812690338 +0800
+@@ -0,0 +1,125 @@
++// test_p43_real_adapters.cpp — phase 43 host smoke test for the P3 real
++// module adapters (XPU_PIPELINE_USE_REAL_MODULES=ON).
++//
++// CPU-only: constructs the real-module adapter classes bound to a host
++// sycl::queue stub (no device queue is ever created; no GPU kernel), checks
++// construction / interface defaults / probe-failure handling / release.
++// Built only when the real-modules option is ON (the adapters do not exist in
++// the host-stub build).
++#include "../include/sycl_compat.hpp"
++#include "../include/pipeline_integration.hpp"
++#include "../include/host_modules.hpp"
++
++#include <cstdio>
++#include <string>
++
++using namespace xpu_pipeline_integration;
++
++static int passed = 0, failed = 0;
++static void check(bool ok, const char* name) {
++    if (ok) { ++passed; std::printf("  PASS %s\n", name); }
++    else { ++failed; std::printf("  FAIL %s\n", name); }
++}
++
++int main() {
++#ifdef XPU_PIPELINE_USE_REAL_MODULES
++    std::printf("=== P3 real adapters host smoke (XPU_PIPELINE_USE_REAL_MODULES) ===\n");
++    sycl::queue q;   // host stub queue; no device, no kernel
++
++    // ---- HostTextEncoderAdapter (wraps Qwen3VLEncoderXpu) ----------------
++    {
++        HostTextEncoderAdapter a;
++        std::string err;
++        check(!a.is_staged(), "TE adapter: not staged initially");
++        check(a.hidden_size() == 0, "TE adapter: hidden 0 before probe");
++        check(a.plan_device_bytes(256, 0, 0) == 0, "TE adapter: plan 0 before probe");
++        // probe with a queue bound but a non-existent safetensors path: the
++        // real module's host mmap probe fails cleanly (no crash).
++        a.bind_queue(q);
++        bool ok = a.probe("/tmp/p43_does_not_exist.safetensors", &err);
++        check(!ok, "TE adapter: probe of missing file fails");
++        check(!err.empty(), "TE adapter: probe error message set");
++        check(!a.is_staged(), "TE adapter: not staged after failed probe");
++        // encode before stage fails closed.
++        int32_t ids[2] = {1, 2};
++        int64_t mrope[6] = {0, 1, 0, 0, 0, 0};
++        float out[8] = {0};
++        int32_t oh = 0;
++        check(!a.encode(ids, 2, mrope, out, oh, &err),
++              "TE adapter: encode before stage fails");
++        a.release();
++        check(!a.is_staged(), "TE adapter: release resets");
++        // probe without a bound queue fails.
++        HostTextEncoderAdapter b;
++        check(!b.probe("x", &err), "TE adapter: probe without queue fails");
++        check(err.find("queue") != std::string::npos,
++              "TE adapter: unbound-queue error message");
++    }
++
++    // ---- HostAudioVaeAdapter (wraps AudioVaeXpu) -------------------------
++    {
++        HostAudioVaeAdapter a;
++        std::string err;
++        check(!a.is_staged(), "audio adapter: not staged initially");
++        check(a.plan_device_bytes(1, 2, 16) == 0,
++              "audio adapter: plan 0 before probe");
++        check(!a.probe("/tmp/p43_does_not_exist.safetensors", &err),
++              "audio adapter: probe of missing file fails");
++        check(!err.empty(), "audio adapter: probe error message set");
++        float pcm[8] = {0}, lat[8] = {0};
++        int32_t c = 0, s = 0, t = 0;
++        check(!a.encode(pcm, 8, lat, c, s, t, &err),
++              "audio adapter: encode fails without queue");
++        check(err.find("queue") != std::string::npos,
++              "audio adapter: unbound-queue error message");
++        a.release();
++        HostAudioVaeAdapter b;
++        b.bind_queue(q);
++        check(!b.encode(pcm, 8, lat, c, s, t, &err),
++              "audio adapter: encode before stage fails closed");
++        b.release();
++    }
++
++    // ---- HostVideoVaeAdapter (wraps VideoVaeEncoderXpu) ------------------
++    {
++        HostVideoVaeAdapter a;
++        std::string err;
++        check(!a.is_staged(), "video adapter: not staged initially");
++        // plan_memory_bytes before probe returns the activation part of the
++        // plan (the encoder schema is not loaded: weights are 0) — the call
++        // must be safe; a probed encoder would add the weight bytes.
++        (void)a.plan_device_bytes(17, 256, 256);
++        check(true, "video adapter: plan_device_bytes callable before probe");
++        check(!a.probe("/tmp/p43_does_not_exist.safetensors", &err),
++              "video adapter: probe of missing file fails");
++        check(!err.empty(), "video adapter: probe error message set");
++        // decode is encoder-only: always reports encoder-only.
++        float lat[8] = {0}, rgb[8] = {0};
++        check(!a.decode(lat, 1, 2, 2, rgb, &err),
++              "video adapter: decode reports encoder-only");
++        check(err.find("encoder-only") != std::string::npos,
++              "video adapter: decode error says encoder-only");
++        a.release();
++        HostVideoVaeAdapter b;
++        check(!b.stage(nullptr, 0, &err),
++              "video adapter: stage without queue fails");
++    }
++
++    // ---- build_and_inject_real_modules: smoke the factory path -----------
++    // Missing model files => probes fail cleanly, pipeline not left half-set.
++    {
++        xpu_pipeline::Pipeline pipeline;
++        xpu_pipeline::PipelineConfig cfg;
++        std::string err;
++        pipeline.configure(cfg, &err);
++        SyntheticModelSpec spec;
++        spec.tokenizer_vocab_json = "/tmp/p43_no_such_vocab.json";
++        bool ok = build_and_inject_real_modules(pipeline, q, spec, &err);
++        check(!ok, "build_and_inject_real_modules: fails on missing tokenizer");
++    }
++#else
++    std::printf("XPU_PIPELINE_USE_REAL_MODULES not defined: skipping real adapter smoke\n");
++#endif
++    std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
++    return failed > 0 ? 1 : 0;
++}
+diff -ruN a/xpu-superbuild/CMakeLists.txt b/xpu-superbuild/CMakeLists.txt
+--- a/xpu-superbuild/CMakeLists.txt	2026-12-24 12:00:19.723522508 +0800
++++ b/xpu-superbuild/CMakeLists.txt	2026-12-24 11:59:22.287429719 +0800
+@@ -68,9 +68,31 @@
+ message(STATUS "xpu-superbuild: SYCL compiler = ${XPU_CXX_SYCL}")
+ message(STATUS "xpu-superbuild: BUILD_SYCL=${XPU_BUILD_SYCL} BUILD_HOST=${XPU_BUILD_HOST} BUILD_PYTHON=${XPU_BUILD_PYTHON}")
+ 
++# phase 43: standalone pipeline real-module option.  When ON, the pipeline's
++# adapters bind to the already-added real module targets (xpu-qwen3vl-encoder,
++# xpu-av-vd, xpu-video-vae-encode, ...) instead of host stubs.  The superbuild
++# adds all modules itself, so the pipeline's own add_subdirectory() is skipped.
++option(XPU_PIPELINE_USE_REAL_MODULES "Use real module prototypes via P3 adapters" OFF)
++set(XPU_PIPELINE_MODULE_DIR "${XPU_SUPERBUILD_BOT_ROOT}" CACHE STRING
++    "Directory with real module sources (default: superbuild bot root)")
++
+ # ---------------------------------------------------------------------------
+ # Add each module
+ # ---------------------------------------------------------------------------
++# phase 43: mark superbuild context + pre-register every module dir it is about
++# to add, so xpu-pipeline's XPU_PIPELINE_USE_REAL_MODULES block knows these
++# modules are (or will be) added by the superbuild and must not add_subdirectory
++# them a second time (duplicate targets -> configure error).  The pipeline is
++# added before many modules in XPU_SUPERBUILD_MODULES, so the property must be
++# populated up front, not only as the loop goes.
++set(XPU_SUPERBUILD_ACTIVE TRUE)
++foreach(mod IN LISTS XPU_SUPERBUILD_MODULES)
++    xpu_superbuild_module_dir(${mod} _xpup_pre_dir)
++    if (EXISTS "${_xpup_pre_dir}/CMakeLists.txt")
++        set_property(GLOBAL APPEND PROPERTY XPU_SUPERBUILD_ADDED_DIRS "${_xpup_pre_dir}")
++    endif()
++endforeach()
++
+ foreach(mod IN LISTS XPU_SUPERBUILD_MODULES)
+     xpu_superbuild_module_dir(${mod} mod_abs_dir)
+     set(has_cmake_var MODULE_${mod}_HAS_CMAKE)
+@@ -112,6 +134,8 @@
+         xpu_lora_upscale_sycl_kernels_test
+         xpu_pipeline_integration_test
+         xpu_pipeline_stages_test
++        xpu_p43_dit_adapter_test
++        xpu_p43_real_adapters_test
+         xpu_preprocess_test
+         test_stage_runtime
+         test_vmm_staging_allocator

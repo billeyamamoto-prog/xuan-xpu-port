@@ -1,0 +1,26 @@
+--- a/xpu-pipeline-integration/include/pipeline_integration.hpp	2026-12-24 16:46:15.264671770 +0800
++++ b/xpu-pipeline-integration/include/pipeline_integration.hpp	2026-12-24 18:32:02.921992056 +0800
+@@ -105,10 +105,23 @@
+     // zero init, the pipeline default; the smoke sets a small deterministic
+     // pattern so the velocity/state is not trivially zero).
+     bool seed_initial_latent = false;
++    // phase 48: deterministic seed for the seeded initial latent (0 = phase-47
++    // fixed pattern; nonzero = seeded splitmix64 pattern).
++    uint64_t seed = 0;
+     // phase 47: TE workspace seq cap (Qwen3VLEncoderXpu set_max_seq_len) —
+     // 0 = checkpoint default (6144 -> 27.70 GiB plan).  A minimal standalone
+     // sample sets a small value (e.g. 32 -> 24.51 GiB plan).
+     int32_t te_max_seq_len = 0;
++    // phase 48 (item 136): refs-style cond blocks (validated p6_layout refs:
++    // ref_img / ref_video / ref_audio + keyframe cond / cond_audio blocks).
++    // When non-empty the pipeline builds the packed layout
++    // [text | keyframe cond blocks | ref blocks | audio | video] with the
++    // validated refs cursor rules (replaces the phase-47 CondVideo+RefAudio
++    // pair).  Same block struct as PipelineConfig::RefSpan.
++    std::vector<xpu_pipeline::PipelineConfig::RefSpan> ref_blocks;
++    // phase 48: CLI-facing switches for the standalone real path: per-run
++    // output dump paths are already in dump_* above; seed_initial_latent is
++    // above; the CLI sets them from flags (--dump-*, --seed-initial-latent).
+ };
+ 
+ // Build a PipelineConfig from a SyntheticModelSpec.

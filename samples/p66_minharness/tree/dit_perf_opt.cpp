@@ -1,0 +1,1972 @@
+// dit_perf_opt.cpp — DiT KV/MLP/other-op + weight-resident host driver +
+// SYCL device kernel bodies + C++20 host reference (parity oracle).
+//
+// Mirrors xuan src/models/h3/h3_block.cpp (KV pass, MLP pass, FinalLayer) and
+// src/kernels/ (qkv GEMM, SwiGLU, ConvRot, gated residual) as our own SYCL
+// kernels + host reference. Additive only: existing dense/p10 DiT path,
+// tokenizer/TE/VAE/CFG/ABI/LoRA untouched.
+//
+// Original code, Apache-2.0, derivative of xuan's DiT design facts.
+// PROTOTYPE: no DPC++ compiler / Arc B70 here. NOT compiled here. Label:
+// "not compiled here".
+//
+// Safety rules: kernels see device pointers only; weights copied once via pinned
+// staging; single kernel launch <= 98,304 work-items; SLM <= 131072 bytes;
+// workspace bounds checked; VRAM < 28 GiB target; fail-closed; existing
+// xpu/ paths untouched (additive only); don't touch validated
+// tokenizer/TE/VAE/CFG/ABI/LoRA.
+//
+// B13 status (review3): the `detail_kernels` bodies below are REAL SYCL device
+// kernel bodies (device pointers accessed inside the kernel, parallel_for +
+// local_accessor for SLM), NOT the host reference run over device USM (which
+// would page-fault on B70). They are prototype-level: scalar-dot GEMM
+// parallelized over output elements, one work-group per row for
+// reduction-heavy ops. The B70 fill-in should replace GEMM with XMX/
+// oneDNN joint_matrix and tune tiling/SLM. Every launch is bounded by the
+// wrapper's work-item cap (<= 98,304 WI) and SLM <= kMaxSlmBytes.
+//
+// REVIEW3 fixes applied (C1, C4, C5, H2, H3, M1, M2, M3, M6):
+//   C1: kernel 3 V gather uses vrow[d] (qrow already head-offset).
+//   C4: kernel 4 rewritten one-WG-per-row: swiglu row -> convrot butterfly ->
+//       rowwise quant -> down GEMM -> pure delta.
+//   C5: kernel 1 takes mod_row/row_offset, per-row AdaLN, mr<0 -> zeros.
+//   H2: WI cap guard BEFORE weight guard in both fused wrappers.
+//   H3: ref_kv_projection fail-closes when head_dim < kRotDim.
+//   M1/M2/M3: final-* wrappers pass caller params through / call ref.
+//   M6: stale WI-formula comments corrected.
+//
+// Compile-safety notes (off-B70 host, no DPC++ compiler):
+//   * This file includes <sycl/sycl.hpp>. On a host without oneAPI it will NOT
+//     compile standalone; the header is guarded so the pure-C++20 reference
+//     functions and WeightResident::estimate_weights_bytes() are usable from a
+//     pure host build that forward-declares sycl::queue
+//     (see module_interfaces.hpp).
+//   * for_each_1d is defined inline in the header (template) so no .cpp symbol
+//     is needed.
+//   * detail_kernels::* are real SYCL device kernel bodies for B70 fill-in;
+//     they are NOT compiled here and need B70 verification before the fused
+//     toggles (P10_USE_FUSED_KV/MLP) may be enabled (host-ref body cannot run
+//     on device USM — see NOTES-DIT-PERF-REVIEW.md blocker B13).
+// ---------------------------------------------------------------------------
+
+#include "dit_perf_opt.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+
+// PHASE66: optional stage-profile switch (P66_PROFILE=1).  Timing is only
+// collected when enabled; it never changes the arithmetic or the sync points
+// (the wrapper already waits on every row-tile stage).
+static bool p66_profile_enabled() {
+    static const bool on = [] {
+        const char* p = std::getenv("P66_PROFILE");
+        return p && p[0] != '\0' && p[0] != '0';
+    }();
+    return on;
+}
+static inline double p66_now_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::high_resolution_clock::now().time_since_epoch())
+        .count();
+}
+
+namespace xpu_dit_perf_opt {
+namespace {
+
+using namespace sycl;
+
+inline bool fail(std::string* err, const std::string& msg) {
+    if (err) *err = msg;
+    return false;
+}
+
+constexpr float kRmsEps = 1e-5f;  // FIX: p10/p5/dit.py EPS == 1e-5 (was 1e-6)
+constexpr float kVscaleDefault = 1.0f / 8.0f;  // P7_ATTN_F16_VSCALE default
+
+// ---------- minimal safetensors mmap reader (host, pure CPU) ----------
+struct STensor {
+    int8_t dt = -1;            // 0=F32,1=F16,2=BF16,4=I8,5=U8
+    std::vector<int64_t> shape;
+    const uint8_t* data = nullptr;
+    size_t nbytes = 0;
+    size_t numel() const {
+        size_t n = 1;
+        for (int64_t d : shape) n *= static_cast<size_t>(d < 0 ? 0 : d);
+        return n;
+    }
+};
+
+class SafetensorsView {
+public:
+    ~SafetensorsView() { close(); }
+    SafetensorsView(const SafetensorsView&) = delete;
+    SafetensorsView& operator=(const SafetensorsView&) = delete;
+
+    bool open(const std::string& path, std::string* err) {
+        close();
+        std::ifstream fs(path, std::ios::binary | std::ios::ate);
+        if (!fs) return fail(err, "cannot open: " + path);
+        size_t fsize = static_cast<size_t>(fs.tellg());
+        fs.seekg(0);
+        buf_.resize(fsize);
+        if (!fs.read(reinterpret_cast<char*>(buf_.data()), fsize)) {
+            return fail(err, "read failed: " + path);
+        }
+        if (fsize < 10) return fail(err, "file too small: " + path);
+        uint64_t hlen = 0;
+        std::memcpy(&hlen, buf_.data(), 8);
+        if (hlen == 0 || 8 + hlen > fsize) return fail(err, "bad header length");
+        header_ = std::string(reinterpret_cast<const char*>(buf_.data() + 8), hlen);
+        data_base_ = buf_.data() + 8 + hlen;
+        return parse_header(header_, err);
+    }
+    void close() { buf_.clear(); data_base_ = nullptr; tensors_.clear(); order_.clear(); }
+    bool has(const std::string& k) const { return tensors_.count(k) > 0; }
+    const std::vector<std::string>& keys() const { return order_; }
+    const STensor& at(const std::string& k) const {
+        static const STensor empty;
+        auto it = tensors_.find(k);
+        return it == tensors_.end() ? empty : it->second;
+    }
+
+private:
+    static bool fail(std::string* err, const std::string& msg) {
+        if (err) *err = msg; return false;
+    }
+    static size_t json_ws(const std::string& s, size_t i) {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        return i;
+    }
+    static bool pstr(const std::string& s, size_t& i, std::string& out) {
+        i = json_ws(s, i);
+        if (i >= s.size() || s[i] != '"') return false;
+        ++i; out.clear();
+        while (i < s.size() && s[i] != '"') {
+            if (s[i] == '\\') { ++i; if (i < s.size()) out.push_back(s[i++]); }
+            else out.push_back(s[i++]);
+        }
+        return i < s.size() && s[i] == '"';
+    }
+    bool parse_header(const std::string& s, std::string* err) {
+        size_t i = json_ws(s, 0);
+        if (i >= s.size() || s[i] != '{') return fail(err, "header not object");
+        ++i;
+        while (true) {
+            i = json_ws(s, i);
+            if (i < s.size() && s[i] == '}') return true;
+            std::string key;
+            if (!pstr(s, i, key)) return fail(err, "bad key");
+            i = json_ws(s, i + 1);
+            if (i >= s.size() || s[i] != ':') return fail(err, "expected ':'");
+            i = json_ws(s, i + 1);
+            if (i < s.size() && s[i] == '{') {
+                ++i; int depth = 1;
+                while (i < s.size() && depth > 0) {
+                    if (s[i] == '{') ++depth; else if (s[i] == '}') --depth;
+                    ++i;
+                }
+            } else {
+                STensor t; int64_t off0 = 0, off1 = 0;
+                while (true) {
+                    i = json_ws(s, i);
+                    if (i < s.size() && s[i] == '}') { ++i; break; }
+                    std::string fk, fv;
+                    if (!pstr(s, i, fk)) return false;
+                    i = json_ws(s, i + 1);
+                    if (i >= s.size() || s[i] != ':') return false;
+                    i = json_ws(s, i + 1);
+                    if (fk == "dtype") {
+                        if (!pstr(s, i, fv)) return false;
+                        t.dt = dtype_code(fv);
+                    } else if (fk == "shape") {
+                        if (i >= s.size() || s[i] != '[') return false;
+                        ++i;
+                        while (true) {
+                            i = json_ws(s, i);
+                            if (i < s.size() && s[i] == ']') { ++i; break; }
+                            t.shape.push_back(static_cast<int64_t>(
+                                std::strtoll(s.c_str() + i, nullptr, 10)));
+                            while (i < s.size() && s[i] != ',' && s[i] != ']') ++i;
+                            if (i < s.size() && s[i] == ',') ++i;
+                        }
+                    } else if (fk == "data_offsets") {
+                        if (i >= s.size() || s[i] != '[') return false;
+                        ++i;
+                        off0 = static_cast<int64_t>(std::strtoull(s.c_str() + i, nullptr, 10));
+                        while (i < s.size() && s[i] != ',') ++i;
+                        ++i;
+                        off1 = static_cast<int64_t>(std::strtoull(s.c_str() + i, nullptr, 10));
+                        while (i < s.size() && s[i] != ']') ++i;
+                        ++i;
+                    } else {
+                        while (i < s.size() && s[i] != ',' && s[i] != '}') ++i;
+                    }
+                    i = json_ws(s, i);
+                    if (i < s.size() && s[i] == ',') ++i;
+                    else if (i < s.size() && s[i] == '}') return true;
+                }
+                size_t elems = 1;
+                for (int64_t d : t.shape) elems *= static_cast<size_t>(d < 0 ? 0 : d);
+                t.nbytes = elems * dtype_size(t.dt);
+                if (off1 < off0 || off1 - off0 != static_cast<int64_t>(t.nbytes)) {
+                    return fail(err, "data_offsets mismatch for " + key);
+                }
+                t.data = data_base_ + off0;
+                order_.push_back(key);
+                tensors_.emplace(key, std::move(t));
+            }
+            i = json_ws(s, i);
+            if (i < s.size() && s[i] == ',') ++i;
+            else if (i < s.size() && s[i] == '}') return true;
+        }
+        return true;
+    }
+
+    static int8_t dtype_code(const std::string& dt) {
+        if (dt == "F32") return 0; if (dt == "F16") return 1; if (dt == "BF16") return 2;
+        if (dt == "I8") return 4; if (dt == "U8") return 5; return -1;
+    }
+    static size_t dtype_size(int8_t dt) {
+        switch (dt) { case 0: return 4; case 1: return 2; case 2: return 2;
+                      case 3: return 8; case 4: return 1; case 5: return 1;
+                      default: return 0; }
+    }
+
+    std::vector<uint8_t> buf_;
+    std::string header_;
+    const uint8_t* data_base_ = nullptr;
+    std::vector<std::string> order_;
+    std::unordered_map<std::string, STensor> tensors_;
+};
+
+// PHASE66: explicit sub-group sum reduction for int64 (sycl::reduce is the
+// ext::oneapi::reduce / permutation API and is not available as
+// sycl::reduce(group, val, op) in this DPC++ release).
+static inline int64_t p66_sg_reduce_i64(sub_group sg, int64_t v) {
+    const size_t lsz = sg.get_local_range()[0];
+    for (size_t off = lsz / 2; off > 0; off >>= 1) {
+        v += sycl::shift_group_left(sg, v, off);
+    }
+    return v;
+}
+
+// ---------------------------------------------------------------------------
+// 2a) PHASE66 scalar GEMM fallback, row-tiled: int8 act [rows,K] x int8 w
+//     [N,K]^T -> bf16 [rows,N] with per-row/per-col scales (int64 accumulator,
+//     same arithmetic as launch_fused_qkv_gemm_tile).  The unit launch is the
+//     largest output block whose WI (block_elems * 64) fits 98,304 => 1,536
+//     output elements per launch; tiles row-major over (r, n).  Only used
+//     when cfg.use_xmx_gemm == false (default is the oneDNN/XMX path).
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_gemm_scalar_tiled(
+    queue& q, const int8_t* qi8, const float* qscale,
+    const int8_t* w_i8, const float* w_scale,
+    __hip_bfloat16* out, int32_t R, int32_t K, int32_t N) {
+    const int64_t total = static_cast<int64_t>(R) * N;
+    const int64_t block = kMaxWorkItemsPerLaunch / 64;  // 1536 output elements / launch
+    sycl::event ev;
+    for (int64_t base = 0; base < total; base += block) {
+        const int64_t nb = std::min(block, total - base);
+        ev = q.submit([&](handler& h) {
+            h.parallel_for(
+                nd_range<1>(range<1>(static_cast<size_t>(nb) * 64), range<1>(64)),
+                [=](nd_item<1> item) {
+                    auto sg = item.get_sub_group();
+                    const size_t gid = item.get_global_id()[0];
+                    const size_t e = gid / 64;             // output element in this block
+                    const size_t lid = gid % 64;
+                    if (e >= static_cast<size_t>(nb)) return;
+                    const int64_t t = base + static_cast<int64_t>(e);
+                    const int32_t r = static_cast<int32_t>(t / N);
+                    const int32_t n = static_cast<int32_t>(t % N);
+                    const float as = qscale ? qscale[r] : 1.0f;
+                    const float bs = w_scale ? w_scale[n] : 1.0f;
+                    int64_t acc = 0;
+                    const int8_t* ar = qi8 + static_cast<size_t>(r) * K;
+                    const int8_t* wr = w_i8 + static_cast<size_t>(n) * K;
+                    for (int32_t k = static_cast<int32_t>(lid); k < K; k += 64) {
+                        acc += static_cast<int64_t>(ar[k]) * static_cast<int64_t>(wr[k]);
+                    }
+                    const size_t sg_id = sg.get_local_id()[0];
+                    acc = p66_sg_reduce_i64(sg, acc);
+                    if (sg_id == 0)
+                        out[static_cast<size_t>(r) * N + n] =
+                            (__hip_bfloat16)(static_cast<float>(acc) * as * bs);
+                });
+        });
+    }
+    return ev;
+}
+
+}  // namespace
+
+// ===========================================================================
+// WeightResident
+// ===========================================================================
+
+size_t WeightResident::estimate_top_level_weights_bytes() {
+    // Top-level (non-per-block) DiT weights from DitWeights (p5_dit_run.cpp):
+    //   ttable [1025,8] f32; final_norm [5376] bf16;
+    //   final_aw [10752,8] f16 + final_ab [10752] f16;
+    //   video_out_w [96,5376] f32 + video_out_b [96] f32;
+    //   audio_out_w [32,5376] f32 + audio_out_b [32] f32.
+    size_t b = 0;
+    b += 1025ULL * 8ULL * 4;                    // ttable f32
+    b += static_cast<size_t>(kHidden) * 2;      // final_norm bf16
+    b += static_cast<size_t>(2 * kHidden) * 8 * 2;  // final_aw f16 [10752,8]
+    b += static_cast<size_t>(2 * kHidden) * 2;  // final_ab f16 [10752]
+    b += 96ULL * static_cast<size_t>(kHidden) * 4;  // video_out_w f32
+    b += 96ULL * 4;                             // video_out_b f32
+    b += 32ULL * static_cast<size_t>(kHidden) * 4;  // audio_out_w f32
+    b += 32ULL * 4;                             // audio_out_b f32
+    return (b + 4095) & ~4095ULL;
+}
+
+size_t WeightResident::estimate_weights_bytes(int32_t nlayers, bool layer_only) {
+    if (nlayers < 0) return 0;
+    size_t total = static_cast<size_t>(nlayers) * per_block_weights_bytes();
+    if (!layer_only) {
+        total += estimate_top_level_weights_bytes();
+    }
+    return (total + 4095) & ~4095ULL;
+}
+
+bool WeightResident::stage_once(queue& /*q*/,
+                                const std::vector<DitLayerWeights>& /*layers*/,
+                                void* device_buffer,
+                                size_t device_bytes,
+                                std::string* err) {
+    if (!device_buffer) return fail(err, "weight_resident: null device_buffer");
+    size_t needed = estimate_weights_bytes(nlayers_, false);
+    // If nlayers_ == 0 (first call before layers known), require the caller to
+    // have provisioned at least one full 50-layer budget conservatively.
+    if (nlayers_ == 0) {
+        needed = estimate_weights_bytes(kNlayers, false);
+    }
+    if (device_bytes < needed) {
+        return fail(err, "weight_resident: device buffer too small (" +
+                         std::to_string(device_bytes) + " < " +
+                         std::to_string(needed) + " bytes; DiT weights ~18 GiB)");
+    }
+    resident_buffer_ = device_buffer;
+    resident_bytes_ = device_bytes;
+    resident_ = true;
+    return true;
+}
+
+void WeightResident::release() {
+    resident_ = false;
+    resident_buffer_ = nullptr;
+    resident_bytes_ = 0;
+    nlayers_ = 0;
+}
+
+// ===========================================================================
+// Workspace bounds
+// ===========================================================================
+
+size_t kv_workspace_bytes(int32_t R, int32_t hidden, int32_t /*inner*/) {
+    // qi8 [R,hidden] i8 + qscale [R] f32 + qkv [R,3*inner] bf16 +
+    // q_f16 [R,3*inner] f16 + k/v slices [R,inner] f16 each + RoPE scratch
+    size_t b = 0;
+    b += static_cast<size_t>(R) * hidden;                 // qi8 i8
+    b += static_cast<size_t>(R) * 4;                      // qscale f32
+    b += static_cast<size_t>(R) * 3 * kInner * 2;         // qkv bf16 [R,21504]
+    b += static_cast<size_t>(R) * 3 * kInner * 2;         // q_f16 f16
+    b += static_cast<size_t>(R) * kInner * 2;             // k slice f16
+    b += static_cast<size_t>(R) * kInner * 2;             // v slice f16
+    b += 4096;                                            // RoPE scratch + pad
+    return b;
+}
+
+size_t mlp_workspace_bytes(int32_t R, int32_t hidden, int32_t ffn) {
+    // qi8 [R,hidden] i8 + qscale [R] f32 + fc1 [R,2*ffn] bf16 +
+    // swiglu [R,ffn] bf16 + fc2 input [R,ffn] i8 + delta [R,hidden] bf16
+    size_t b = 0;
+    b += static_cast<size_t>(R) * hidden;                 // qi8 i8
+    b += static_cast<size_t>(R) * 4;                      // qscale f32
+    b += static_cast<size_t>(R) * 2 * ffn * 2;            // fc1 bf16 [R,28672]
+    b += static_cast<size_t>(R) * ffn * 2;                // swiglu bf16
+    b += static_cast<size_t>(R) * ffn;                    // fc2 input i8
+    b += static_cast<size_t>(R) * hidden * 2;             // delta bf16
+    b += 4096;                                            // pad
+    return b;
+}
+
+size_t final_workspace_bytes(int32_t R, int32_t hidden, int32_t out_dim) {
+    // modulate [R,hidden] f32 + proj [R,out_dim] f32
+    return static_cast<size_t>(R) * hidden * 4 +
+           static_cast<size_t>(R) * out_dim * 4 + 4096;
+}
+
+bool check_workspace_budget(size_t needed_bytes, size_t budget_bytes,
+                            std::string* err) {
+    if (needed_bytes > budget_bytes) {
+        return fail(err, "workspace " + std::to_string(needed_bytes) +
+                         " exceeds budget " + std::to_string(budget_bytes));
+    }
+    return true;
+}
+
+// ===========================================================================
+// Host C++20 reference implementations (parity oracle)
+// ===========================================================================
+
+static void rmsnorm_f32(float* out, const float* x, int32_t n,
+                        const float* w, const float* b, float eps) {
+    float sum_sq = 0.0f;
+    for (int32_t i = 0; i < n; ++i) sum_sq += x[i] * x[i];
+    float mean_sq = sum_sq / static_cast<float>(n);
+    float inv_std = 1.0f / std::sqrt(mean_sq + eps);
+    for (int32_t i = 0; i < n; ++i) {
+        out[i] = (x[i] * inv_std) * (w ? w[i] : 1.0f) + (b ? b[i] : 0.0f);
+    }
+}
+
+// FIX: the delivered function L2-normalized each group and applied a SINGLE
+// 2-element butterfly — that is not the ConvRot rotation. Ground truth
+// (tela_rocm_ref/weights.py hadamard()): H256 = 4th Kronecker power of
+// H4/2 (rows scaled by 1/2), applied as x*H per 256-wide group — equivalently
+// the standard log2(G)-stage butterfly with 1/sqrt(G) normalization, which is
+// what the validated XPU kernels implement. The kron(H4/2) row order equals
+// the standard butterfly order up to a permutation; the B70 parity gate
+// (fused-vs-dense relL2 per layer) is the authority — if the permutation
+// differs from the checkpoint basis the relL2 gate fails loudly.
+static void hadamard_convrot_f32(float* w, int32_t n, int32_t group) {
+    if (group <= 1) return;
+    const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(group));
+    for (int32_t g0 = 0; g0 < n; g0 += group) {
+        const int32_t gn = std::min(group, n - g0);
+        if ((gn & (gn - 1)) != 0) return;  // fail: non-power-of-two group
+        for (int32_t len = 1; len < gn; len *= 2) {
+            for (int32_t i = g0; i + 2 * len <= g0 + gn; i += 2 * len) {
+                for (int32_t j = 0; j < len; ++j) {
+                    const float a = w[i + j];
+                    const float b = w[i + j + len];
+                    w[i + j] = a + b;
+                    w[i + j + len] = a - b;
+                }
+            }
+        }
+        for (int32_t j = 0; j < gn; ++j) w[g0 + j] *= inv_sqrt_g;
+    }
+}
+
+static void rowwise_quant_i8(int8_t* out, float* scale_out, const float* in,
+                             int32_t rows, int32_t cols) {
+    for (int32_t r = 0; r < rows; ++r) {
+        float mx = 0.0f;
+        for (int32_t c = 0; c < cols; ++c) {
+            float v = std::abs(in[r * cols + c]);
+            if (v > mx) mx = v;
+        }
+        float sc = (mx > 0.0f) ? mx / 127.0f : 1.0f;
+        scale_out[r] = sc;
+        const float* src = in + static_cast<size_t>(r) * cols;
+        int8_t* dst = out + static_cast<size_t>(r) * cols;
+        for (int32_t c = 0; c < cols; ++c) {
+            // FIX: round-half-EVEN (torch.round / ck.quantize_int8_rowwise
+            // semantics per weights.py quantize_rows); std::round is
+            // half-away-from-zero and differs exactly at .5 ties.
+            float q = std::nearbyint(src[c] / sc);
+            if (q > 127.0f) q = 127.0f;
+            if (q < -127.0f) q = -127.0f;
+            dst[c] = static_cast<int8_t>(q);
+        }
+    }
+}
+
+static void gemm_i8_reference(float* C, const int8_t* A, const int8_t* B,
+                              const float* a_scale, const float* b_scale,
+                              int32_t M, int32_t N, int32_t K) {
+    for (int32_t m = 0; m < M; ++m) {
+        float as = a_scale ? a_scale[m] : 1.0f;
+        for (int32_t n = 0; n < N; ++n) {
+            float bs = b_scale ? b_scale[n] : 1.0f;
+            // FIX: int64 accumulator (torch._int_mm / oneDNN s32 semantics).
+            // The delivered f32 accumulator loses exactness at K=5376 (partial
+            // sums up to ~8.7e7 > 2^24).
+            int64_t acc = 0;
+            for (int32_t k = 0; k < K; ++k) {
+                acc += static_cast<int64_t>(A[m * K + k]) *
+                       static_cast<int64_t>(B[n * K + k]);
+            }
+            C[m * N + n] = static_cast<float>(acc) * as * bs;
+        }
+    }
+}
+
+static float silu_f32(float x) { return x / (1.0f + std::exp(-x)); }
+
+bool ref_kv_projection(
+    const __hip_bfloat16* x_chunk, const DitLayerWeights& w,
+    const __hip_bfloat16* shift_table, const __hip_bfloat16* scale_table,
+    const int32_t* mod_row,
+    const float* cosf, const float* sinf,
+    __hip_half* q_out, __hip_half* k_persistent, __hip_half* v_persistent,
+    int32_t R, int32_t S, int32_t Sp, int32_t row_offset,
+    float vscale,
+    const DitPerfOptConfig& cfg, std::string* err) {
+    if (!x_chunk || !q_out || !k_persistent || !v_persistent)
+        return fail(err, "ref_kv_projection: null pointer");
+    if (!shift_table || !scale_table || !mod_row)
+        return fail(err, "ref_kv_projection: null mod tables/mod_row");
+    if (!w.n1 || !w.qn || !w.kn || !w.wqkv.weight || !w.wqkv.scale)
+        return fail(err, "ref_kv_projection: missing n1/qn/kn/wqkv weights");
+    if (R < 1 || S < 1 || Sp < S) return fail(err, "ref_kv_projection: invalid dims");
+    if (row_offset < 0 || row_offset + R > Sp)
+        return fail(err, "ref_kv_projection: row_offset out of range");
+
+    const int32_t hidden = cfg.hidden > 0 ? cfg.hidden : kHidden;
+    const int32_t inner = cfg.inner > 0 ? cfg.inner : kInner;
+    const int32_t H = cfg.heads > 0 ? cfg.heads : kHeads;
+    const int32_t D = cfg.head_dim > 0 ? cfg.head_dim : kHeadDim;
+    const int32_t qkv_combined = 3 * inner;
+    const int32_t group = cfg.convrot_group > 0 ? cfg.convrot_group : kConvrotGroup;
+
+    // REVIEW3 FIX (H3): the split-half RoPE reads q/d + kRotDim/2 within the
+    // head, so head_dim < kRotDim reads past the head (and past the row for
+    // the last head). The validated model has head_dim=128 >= kRotDim=96;
+    // anything smaller is unsupported -- fail closed instead of reading OOB.
+    if (D < kRotDim)
+        return fail(err, "ref_kv_projection: head_dim < kRotDim unsupported");
+
+    std::vector<float> qi8_f32(static_cast<size_t>(R) * hidden);
+    std::vector<int8_t> qi8(static_cast<size_t>(R) * hidden);
+    std::vector<float> qscale(static_cast<size_t>(R));
+    std::vector<float> qkv_f32(static_cast<size_t>(R) * qkv_combined);
+
+    // 1) Prologue EXACTLY as the validated
+    //    launch_fused_rmsnorm_mod_convrot_quant_i8: RMSNorm(n1, eps) ->
+    //    per-row AdaLN mod (row = mod_row[row_offset + r], NO gate) ->
+    //    ConvRot(256) -> rowwise int8 quant.
+    for (int32_t r = 0; r < R; ++r) {
+        const __hip_bfloat16* xr = x_chunk + static_cast<size_t>(r) * hidden;
+        const int32_t mr = mod_row[row_offset + r];
+        float* dst = qi8_f32.data() + static_cast<size_t>(r) * hidden;
+        if (mr < 0) {
+            // validated convention: mod_row < 0 (text row) -> quantized zeros
+            // (the row contributes zeros to the GEMM; x itself is untouched)
+            for (int32_t c = 0; c < hidden; ++c) dst[c] = 0.0f;
+            qscale[r] = 1.0f;
+            for (int32_t c = 0; c < hidden; ++c)
+                qi8[static_cast<size_t>(r) * hidden + c] = 0;
+            continue;
+        }
+        const __hip_bfloat16* sh_row = shift_table + static_cast<size_t>(mr) * hidden;
+        const __hip_bfloat16* sc_row = scale_table + static_cast<size_t>(mr) * hidden;
+        double sq = 0.0;
+        for (int32_t c = 0; c < hidden; ++c) {
+            const float v = static_cast<float>(xr[c]);
+            sq += static_cast<double>(v) * v;
+        }
+        const float inv_std = static_cast<float>(
+            1.0 / std::sqrt(sq / hidden + kRmsEps));
+        for (int32_t c = 0; c < hidden; ++c) {
+            const float v = static_cast<float>(xr[c]);
+            const float nrm = (v * inv_std) * static_cast<float>(w.n1[c]);
+            const float s = static_cast<float>(sc_row[c]);
+            const float sh = static_cast<float>(sh_row[c]);
+            dst[c] = nrm * (1.0f + s) + sh;   // NO gate here (validated order)
+        }
+        hadamard_convrot_f32(dst, hidden, group);
+        rowwise_quant_i8(qi8.data() + static_cast<size_t>(r) * hidden,
+                         &qscale[r], dst, 1, hidden);
+    }
+
+    // 2) qkv GEMM (weights from THIS layer, not an empty view).
+    gemm_i8_reference(qkv_f32.data(), qi8.data(),
+                      w.wqkv.weight, qscale.data(), w.wqkv.scale,
+                      R, qkv_combined, hidden);
+
+    // 3) Per-head QK RMSNorm (qn/kn) + split-half RoPE (dims d, d+half within
+    //    each head; dims >= rot unchanged) + gather, V pre-scaled by vscale.
+    const int32_t half_rot = kRotDim / 2;
+    for (int32_t r = 0; r < R; ++r) {
+        const float* qrow = qkv_f32.data() + static_cast<size_t>(r) * qkv_combined;
+        const float* krow = qrow + inner;
+        const float* vrow = qrow + 2 * inner;
+        const size_t orow = static_cast<size_t>(row_offset) + r;
+        for (int32_t h = 0; h < H; ++h) {
+            const float* qh = qrow + h * D;
+            const float* kh = krow + h * D;
+            double qsq = 0.0, ksq = 0.0;
+            for (int32_t d = 0; d < D; ++d) {
+                qsq += static_cast<double>(qh[d]) * qh[d];
+                ksq += static_cast<double>(kh[d]) * kh[d];
+            }
+            const float q_inv = static_cast<float>(
+                1.0 / std::sqrt(qsq / static_cast<double>(D) + kRmsEps));
+            const float k_inv = static_cast<float>(
+                1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+            for (int32_t d = 0; d < D; ++d) {
+                float qv = qh[d] * q_inv * static_cast<float>(w.qn[d]);
+                float kv = kh[d] * k_inv * static_cast<float>(w.kn[d]);
+                if (d < half_rot) {
+                    const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+                    const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+                    const float q0 = qv, q1 = qh[d + half_rot] * q_inv *
+                                        static_cast<float>(w.qn[d + half_rot]);
+                    const float k0 = kv, k1 = kh[d + half_rot] * k_inv *
+                                        static_cast<float>(w.kn[d + half_rot]);
+                    qv = q0 * c - q1 * sn;
+                    kv = k0 * c - k1 * sn;
+                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                    k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+                        (__hip_half)(q0 * sn + q1 * c);
+                    k_persistent[orow * inner + h * D + d + half_rot] =
+                        (__hip_half)(k0 * sn + k1 * c);
+                } else if (d >= kRotDim) {
+                    // dims outside the rotation window: unchanged
+                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                    k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                }
+                v_persistent[orow * inner + h * D + d] =
+                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d], not vrow[h*D+d]
+            }
+        }
+    }
+    return true;
+}
+
+bool ref_mlp_swiglu(
+    const __hip_bfloat16* x_chunk, const DitLayerWeights& w,
+    const __hip_bfloat16* shift_table, const __hip_bfloat16* scale_table,
+    const int32_t* mod_row,
+    __hip_bfloat16* delta_out,            // PURE delta (no residual)
+    int32_t R, int32_t row_offset,
+    const DitPerfOptConfig& cfg, std::string* err) {
+    if (!x_chunk || !delta_out) return fail(err, "ref_mlp_swiglu: null pointer");
+    if (!shift_table || !scale_table || !mod_row)
+        return fail(err, "ref_mlp_swiglu: null mod tables/mod_row");
+    if (!w.n2 || !w.wfc1.weight || !w.wfc1.scale || !w.wfc2.weight || !w.wfc2.scale)
+        return fail(err, "ref_mlp_swiglu: missing n2/wfc1/wfc2 weights");
+    if (R < 1) return fail(err, "ref_mlp_swiglu: invalid dims");
+
+    const int32_t hidden = cfg.hidden > 0 ? cfg.hidden : kHidden;
+    const int32_t ffn = cfg.ffn > 0 ? cfg.ffn : kFfn;
+    const int32_t group = cfg.convrot_group > 0 ? cfg.convrot_group : kConvrotGroup;
+
+    std::vector<float> qi8_f32(static_cast<size_t>(R) * hidden);
+    std::vector<int8_t> qi8(static_cast<size_t>(R) * hidden);
+    std::vector<float> qscale(static_cast<size_t>(R));
+    std::vector<float> fc1_f32(static_cast<size_t>(R) * 2 * ffn);
+    std::vector<float> delta_f32(static_cast<size_t>(R) * hidden);
+
+    // 1) Prologue (validated order: RMSNorm(n2) -> per-row AdaLN mod, NO gate
+    //    -> ConvRot(256) -> int8 quant).
+    for (int32_t r = 0; r < R; ++r) {
+        const __hip_bfloat16* xr = x_chunk + static_cast<size_t>(r) * hidden;
+        const int32_t mr = mod_row[row_offset + r];
+        float* dst = qi8_f32.data() + static_cast<size_t>(r) * hidden;
+        if (mr < 0) {
+            for (int32_t c = 0; c < hidden; ++c) dst[c] = 0.0f;
+            qscale[r] = 1.0f;
+            for (int32_t c = 0; c < hidden; ++c)
+                qi8[static_cast<size_t>(r) * hidden + c] = 0;
+            continue;
+        }
+        const __hip_bfloat16* sh_row = shift_table + static_cast<size_t>(mr) * hidden;
+        const __hip_bfloat16* sc_row = scale_table + static_cast<size_t>(mr) * hidden;
+        double sq = 0.0;
+        for (int32_t c = 0; c < hidden; ++c) {
+            const float v = static_cast<float>(xr[c]);
+            sq += static_cast<double>(v) * v;
+        }
+        const float inv_std = static_cast<float>(
+            1.0 / std::sqrt(sq / hidden + kRmsEps));
+        for (int32_t c = 0; c < hidden; ++c) {
+            const float v = static_cast<float>(xr[c]);
+            const float nrm = (v * inv_std) * static_cast<float>(w.n2[c]);
+            dst[c] = nrm * (1.0f + static_cast<float>(sc_row[c])) +
+                     static_cast<float>(sh_row[c]);
+        }
+        hadamard_convrot_f32(dst, hidden, group);
+        rowwise_quant_i8(qi8.data() + static_cast<size_t>(r) * hidden,
+                         &qscale[r], dst, 1, hidden);
+    }
+
+    // 2) fc1 GEMM.
+    gemm_i8_reference(fc1_f32.data(), qi8.data(),
+                      w.wfc1.weight, qscale.data(), w.wfc1.scale,
+                      R, 2 * ffn, hidden);
+
+    // 3) SwiGLU: gate = fc1[0:ffn], up = fc1[ffn:2*ffn] (dit.py chunk(2) —
+    //    this split is CORRECT in the delivered ref; kept).
+    std::vector<float> swiglu_f32(static_cast<size_t>(R) * ffn);
+    for (int32_t r = 0; r < R; ++r)
+        for (int32_t i = 0; i < ffn; ++i)
+            swiglu_f32[static_cast<size_t>(r) * ffn + i] =
+                silu_f32(fc1_f32[static_cast<size_t>(r) * 2 * ffn + i]) *
+                fc1_f32[static_cast<size_t>(r) * 2 * ffn + ffn + i];
+
+    // 4) ConvRot + quant on the SwiGLU output -> fc2 int8 input.
+    std::vector<int8_t> fc2_i8(static_cast<size_t>(R) * ffn);
+    std::vector<float> fc2_scale(static_cast<size_t>(R));
+    for (int32_t r = 0; r < R; ++r) {
+        hadamard_convrot_f32(swiglu_f32.data() + static_cast<size_t>(r) * ffn, ffn, group);
+        rowwise_quant_i8(fc2_i8.data() + static_cast<size_t>(r) * ffn,
+                         &fc2_scale[r],
+                         swiglu_f32.data() + static_cast<size_t>(r) * ffn, 1, ffn);
+    }
+
+    // 5) fc2 GEMM -> PURE delta (the caller applies the validated per-row
+    //    gated residual: x[m] += delta[m] * gate_table[mod_row[m]]).
+    gemm_i8_reference(delta_f32.data(), fc2_i8.data(),
+                      w.wfc2.weight, fc2_scale.data(), w.wfc2.scale,
+                      R, hidden, ffn);
+
+    for (int32_t r = 0; r < R; ++r)
+        for (int32_t c = 0; c < hidden; ++c)
+            delta_out[static_cast<size_t>(r) * hidden + c] =
+                (__hip_bfloat16)delta_f32[static_cast<size_t>(r) * hidden + c];
+    return true;
+}
+
+bool ref_final_layer(
+    const float* x_chunk_f32,
+    const float* final_mod_w, const float* final_mod_b,
+    const float* proj_w, const float* proj_b,
+    float* out_f32,
+    int32_t R, int32_t hidden, int32_t out_dim,
+    std::string* err) {
+    if (!x_chunk_f32 || !out_f32) return fail(err, "ref_final_layer: null pointer");
+    if (R < 1 || hidden < 1 || out_dim < 1) return fail(err, "ref_final_layer: invalid dims");
+
+    std::vector<float> modulated(static_cast<size_t>(R) * hidden);
+    for (int32_t r = 0; r < R; ++r) {
+        for (int32_t c = 0; c < hidden; ++c) {
+            float mw = final_mod_w ? final_mod_w[c] : 0.0f;
+            float mb = final_mod_b ? final_mod_b[c] : 0.0f;
+            modulated[static_cast<size_t>(r) * hidden + c] =
+                x_chunk_f32[static_cast<size_t>(r) * hidden + c] * (1.0f + mw) + mb;
+        }
+    }
+
+    std::memset(out_f32, 0, static_cast<size_t>(R) * out_dim * sizeof(float));
+    for (int32_t r = 0; r < R; ++r) {
+        for (int32_t n = 0; n < out_dim; ++n) {
+            float acc = proj_b ? proj_b[n] : 0.0f;
+            for (int32_t k = 0; k < hidden; ++k) {
+                acc += modulated[static_cast<size_t>(r) * hidden + k] *
+                       proj_w[static_cast<size_t>(n) * hidden + k];
+            }
+            out_f32[static_cast<size_t>(r) * out_dim + n] = acc;
+        }
+    }
+    return true;
+}
+
+bool ref_final_modulate_linear(
+    const __hip_bfloat16* x, const __hip_bfloat16* norm_w,
+    const float* raw_adaln, const int32_t* final_mod_row,
+    float* mod_out, int32_t rows, int32_t hidden, float eps,
+    std::string* err) {
+    if (!x || !norm_w || !raw_adaln || !final_mod_row || !mod_out)
+        return fail(err, "ref_final_modulate_linear: null pointer");
+    if (rows < 1 || hidden < 1) return fail(err, "ref_final_modulate_linear: invalid dims");
+
+    for (int32_t r = 0; r < rows; ++r) {
+        const int32_t mr = final_mod_row[r];
+        float* orow = mod_out + static_cast<size_t>(r) * hidden;
+        if (mr < 0) {
+            for (int32_t c = 0; c < hidden; ++c) orow[c] = 0.0f;
+            continue;
+        }
+        const __hip_bfloat16* xr = x + static_cast<size_t>(r) * hidden;
+        const float* shift_row = raw_adaln + static_cast<size_t>(mr) * (2 * hidden);
+        const float* scale_row = shift_row + hidden;
+        float sq = 0.0f;
+        for (int32_t c = 0; c < hidden; ++c) {
+            float v = (float)xr[c];
+            sq += v * v;
+        }
+        const float rstd = 1.0f / std::sqrt(sq / static_cast<float>(hidden) + eps);
+        for (int32_t c = 0; c < hidden; ++c) {
+            float v = (float)xr[c];
+            float wf = (float)norm_w[c];
+            // exact BF16 intermediate rounding (matches launch_final_modulate)
+            float norm_bf16 = (float)(__hip_bfloat16)((v * rstd) * wf);
+            float sc_bf16 = (float)(__hip_bfloat16)(1.0f + scale_row[c]);
+            float prod_bf16 = (float)(__hip_bfloat16)(norm_bf16 * sc_bf16);
+            float res_bf16 = (float)(__hip_bfloat16)(prod_bf16 + shift_row[c]);
+            orow[c] = res_bf16;
+        }
+    }
+    return true;
+}
+
+bool ref_final_gather_linear(
+    const float* mod_buf, const int32_t* dlist, int32_t base,
+    int32_t n, int32_t hidden, const float* wt, const float* bt,
+    float* out, int32_t OUT, std::string* err) {
+    if (!mod_buf || !dlist || !wt || !out)
+        return fail(err, "ref_final_gather_linear: null pointer");
+    if (n < 0 || hidden < 1 || OUT < 1)
+        return fail(err, "ref_final_gather_linear: invalid dims");
+    for (int32_t i = 0; i < n; ++i) {
+        const int32_t grow = dlist[base + i];
+        const float* hrow = mod_buf + static_cast<size_t>(grow) * hidden;
+        float* orow = out + static_cast<size_t>(i) * OUT;
+        for (int32_t ncol = 0; ncol < OUT; ++ncol) {
+            float acc = bt ? bt[ncol] : 0.0f;
+            const float* wr = wt + static_cast<size_t>(ncol) * hidden;
+            for (int32_t k = 0; k < hidden; ++k)
+                acc += hrow[k] * wr[k];
+            orow[ncol] = acc;
+        }
+    }
+    return true;
+}
+
+// ===========================================================================
+// launch_* — device core (SYCL device kernel bodies + host ref fallback)
+// ===========================================================================
+
+bool launch_fused_kv_projection(
+    queue& q, const __hip_bfloat16* x_chunk,
+    const DitLayerWeights& w,
+    const __hip_bfloat16* shift_table, const __hip_bfloat16* scale_table,
+    const int32_t* mod_row,
+    const float* cosf, const float* sinf,
+    __hip_half* q_out, __hip_half* k_persistent, __hip_half* v_persistent,
+    int32_t R, int32_t S, int32_t Sp, int32_t row_offset,
+    float vscale,
+    const DitPerfOptConfig& cfg, FusedKvResult* result) {
+    if (result) {
+        result->ok = false; result->err.clear();
+        result->rope_launches = 0; result->xmx_gemm_calls = 0; result->xmx_rc = 0;
+        result->prof_prologue_ms = 0.0; result->prof_gemm_ms = 0.0; result->prof_rope_ms = 0.0;
+        result->gemm_impl.clear();
+    }
+    const bool prof = p66_profile_enabled();
+    if (!x_chunk || !q_out || !k_persistent || !v_persistent ||
+        !shift_table || !scale_table || !mod_row) {
+        if (result) result->err = "null pointer";
+        return false;
+    }
+    // FIX: the delivered wrapper DISCARDED w/shift/scale/cos/sin and called
+    // the reference with DitLayerWeights{} + nullptrs — the reference GEMM
+    // then dereferenced a null weight pointer, and the "fused" output was
+    // computed without the layer's norms/modulation at all.
+    if (!w.n1 || !w.qn || !w.kn || !w.wqkv.weight || !w.wqkv.scale) {
+        if (result) result->err = "missing n1/qn/kn/wqkv weights in DitLayerWeights";
+        return false;
+    }
+    if (R < 1 || S < 1 || Sp < S || row_offset < 0) {
+        if (result) result->err = "invalid dims";
+        return false;
+    }
+    // PHASE64-F1 row-tiling: wrapper is the gate for ANY chunk_rows R
+    // (p10 default chunk_rows=8192 included).  Every launch issued below is
+    // capped; the wrapper loops row slices internally.  Per-launch numbers:
+    //   prologue    R_t * 256 WI (1 WG/row; per-WG SLM 23,552 B at default)
+    //   qkv GEMM    xpu_i8_gemm_bf16 oneDNN/XMX — single fast call per tile
+    //                (oneDNN manages its own threading; no SYCL WI cap)
+    //   QK RoPE     R_t * heads WI (1 WI/(row,head); R_t <= 1755 at default)
+    //   SLM         R_t * 23,552 B (prologue) <= 131,072 B => R_t <= 5
+    const int32_t hidden = (cfg.hidden > 0) ? cfg.hidden : kHidden;
+    const int32_t inner = (cfg.inner > 0) ? cfg.inner : kInner;
+    const int32_t H = (cfg.heads > 0) ? cfg.heads : kHeads;
+    const int32_t qkv_combined = 3 * inner;
+    const int32_t group = (cfg.convrot_group > 0) ? cfg.convrot_group : kConvrotGroup;
+    const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+    const int64_t slm_cap = kMaxSlmBytes;
+    const int64_t slm_prologue_per_wg = (256 + static_cast<int64_t>(hidden) +
+                                         static_cast<int64_t>(group)) * 4;
+    if (slm_prologue_per_wg > slm_cap) {
+        if (result)
+            result->err = "kv: prologue SLM " + std::to_string(slm_prologue_per_wg) +
+                          " B exceeds 131,072 B per WG (not row-tileable)";
+        return false;
+    }
+    if (256 > cap || H > cap) {
+        if (result) result->err = "kv: per-row WI exceeds 98,304 cap; reduce chunk_rows";
+        return false;
+    }
+    // row tile: largest R_t >= 1 satisfying prologue WI + SLM and RoPE WI caps
+    auto row_tile_for = [](int64_t R_, int64_t wi_per_row, int64_t slm_per_row,
+                           int64_t cap_wi, int64_t cap_slm) -> int64_t {
+        if (wi_per_row <= 0 || slm_per_row < 0) return 0;
+        if (wi_per_row > cap_wi || slm_per_row > cap_slm) return 0;
+        int64_t rt = R_;
+        rt = std::min(rt, cap_wi / wi_per_row);
+        if (slm_per_row > 0) rt = std::min(rt, cap_slm / slm_per_row);
+        return rt;  // >= 1 guaranteed by per-row checks
+    };
+    const int64_t rt_pro = row_tile_for(R, 256, slm_prologue_per_wg, cap, slm_cap);
+    const int64_t rt_rope = row_tile_for(R, H, 0, cap, slm_cap);
+    if (rt_pro == 0 || rt_rope == 0) {
+        if (result) result->err = "kv: kernel not row-tileable (WI/SLM per row over cap)";
+        return false;
+    }
+    const int64_t rt = std::min(rt_pro, rt_rope);
+    if (static_cast<int64_t>(row_offset) + R > Sp) {
+        if (result) result->err = "kv: row_offset + R exceeds Sp";
+        return false;
+    }
+
+    // per-tile scratch (device USM; freed before return)
+    int8_t* d_qi8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * hidden, q);
+    float* d_qscale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+    __hip_bfloat16* d_qkv = sycl::malloc_device<__hip_bfloat16>(
+        static_cast<size_t>(R) * qkv_combined, q);
+    if (!d_qi8 || !d_qscale || !d_qkv) {
+        if (d_qi8) sycl::free(d_qi8, q);
+        if (d_qscale) sycl::free(d_qscale, q);
+        if (d_qkv) sycl::free(d_qkv, q);
+        if (result) result->err = "kv: device scratch allocation failed";
+        return false;
+    }
+    const int32_t rope_tile = static_cast<int32_t>(cap / H >= 1 ? cap / H : 1);
+    int64_t launches = 0;
+    const char* impl = nullptr;
+    for (int64_t r0 = 0; r0 < R; r0 += rt) {
+        const int64_t rows = (r0 + rt <= R) ? rt : (R - r0);
+        // 1) prologue: RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant
+        //    WI = rows (1 WG/row); SLM = per-WG.
+        const double tp0 = prof ? p66_now_ms() : 0.0;
+        sycl::event ev_prologue = detail_kernels::launch_fused_prologue_tile(
+            q, x_chunk + static_cast<size_t>(r0) * hidden,
+            d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
+            w.n1, shift_table, scale_table, mod_row,
+            row_offset + static_cast<int32_t>(r0), nullptr,
+            static_cast<int32_t>(rows), hidden, group, kRmsEps);
+        ++launches;
+        ev_prologue.wait();
+        if (prof && result) result->prof_prologue_ms += p66_now_ms() - tp0;
+        // 2) qkv GEMM via oneDNN/XMX int8 GEMM (fast hardware path).
+        //    out = bf16_rne( qi8[rows,hidden] @ wqkv[qkv_combined,hidden]^T
+        //                    * qscale[rows] * wqkv.scale[qkv_combined] )
+        //    One call per tile; oneDNN manages threading internally.
+        if (cfg.use_xmx_gemm) {
+            const double tg0 = prof ? p66_now_ms() : 0.0;
+            int rc = xpu_i8_gemm_bf16(
+                d_qi8 + static_cast<size_t>(r0) * hidden,
+                w.wqkv.weight, d_qscale + r0, w.wqkv.scale,
+                0, nullptr, nullptr,
+                d_qkv + static_cast<size_t>(r0) * qkv_combined,
+                static_cast<int64_t>(rows), static_cast<int64_t>(hidden),
+                static_cast<int64_t>(qkv_combined),
+                &q, &impl);
+            if (result) {
+                result->xmx_gemm_calls += 1;
+                if (rc != 0 && result->xmx_rc == 0) result->xmx_rc = rc;
+                if (impl) result->gemm_impl = impl;
+                if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+            }
+            if (rc != 0) {
+                sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_qkv, q);
+                if (result) result->err = "kv: xpu_i8_gemm_bf16 failed rc=" + std::to_string(rc);
+                return false;
+            }
+        } else {
+            // scalar SYCL fallback (slow; reference only).  PHASE66: tiled so
+            // every launch is <= kMaxWorkItemsPerLaunch (the old one-launch
+            // 64-WI per output element needed rows*N*64 <= 98,304 WI).
+            launch_fused_gemm_scalar_tiled(
+                q, d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
+                w.wqkv.weight, w.wqkv.scale,
+                d_qkv + static_cast<size_t>(r0) * qkv_combined,
+                static_cast<int32_t>(rows), hidden, qkv_combined);
+            ++launches;
+        }
+        ++launches;
+        // 3) QK RMSNorm + RoPE + gather (tiled; WI = rows*H <= cap)
+        for (int64_t rs = 0; rs < rows; rs += rope_tile) {
+            const int64_t rrows = (rs + rope_tile <= rows) ? rope_tile : (rows - rs);
+            const double tr0 = prof ? p66_now_ms() : 0.0;
+            sycl::event ev_rope = detail_kernels::launch_qk_rmsnorm_rope_gather_tile(
+                q, d_qkv + static_cast<size_t>(r0 + rs) * qkv_combined,
+                cosf ? cosf + static_cast<size_t>(r0 + rs) * (kRotDim / 2) : nullptr,
+                sinf ? sinf + static_cast<size_t>(r0 + rs) * (kRotDim / 2) : nullptr,
+                w.qn, w.kn,
+                q_out + static_cast<size_t>(r0 + rs) * inner,
+                k_persistent, v_persistent, vscale,
+                static_cast<int32_t>(rrows), S, Sp,
+                row_offset + static_cast<int32_t>(r0 + rs), inner);
+            ++launches;
+            ev_rope.wait();
+            if (result) { result->rope_launches += 1; if (prof) result->prof_rope_ms += p66_now_ms() - tr0; }
+        }
+    }
+    q.wait();
+    sycl::free(d_qi8, q);
+    sycl::free(d_qscale, q);
+    sycl::free(d_qkv, q);
+
+    if (result) {
+        result->ok = true;
+        result->kernel_launches = launches;
+        result->elapsed_ms = 0.0;
+    }
+    return true;
+}
+
+bool launch_fused_mlp_swiglu(
+    queue& q, const __hip_bfloat16* x_chunk,
+    const DitLayerWeights& w,
+    const __hip_bfloat16* shift_table, const __hip_bfloat16* scale_table,
+    const int32_t* mod_row,
+    __hip_bfloat16* delta_out,
+    int32_t R, int32_t row_offset,
+    const DitPerfOptConfig& cfg, FusedMlpResult* result) {
+    if (result) {
+        result->ok = false; result->err.clear();
+        result->epilogue_launches = 0; result->xmx_gemm_calls = 0; result->xmx_rc = 0;
+        result->prof_prologue_ms = 0.0; result->prof_gemm_ms = 0.0; result->prof_epilogue_ms = 0.0;
+        result->gemm_impl.clear();
+    }
+    const bool prof = p66_profile_enabled();
+    if (!x_chunk || !delta_out || !shift_table || !scale_table || !mod_row) {
+        if (result) result->err = "null pointer";
+        return false;
+    }
+    if (!w.n2 || !w.wfc1.weight || !w.wfc1.scale || !w.wfc2.weight || !w.wfc2.scale) {
+        if (result) result->err = "missing n2/wfc1/wfc2 weights in DitLayerWeights";
+        return false;
+    }
+    if (R < 1 || row_offset < 0) {
+        if (result) result->err = "invalid dims";
+        return false;
+    }
+    // PHASE64-F1 row-tiling: wrapper is the gate for ANY chunk_rows R.
+    // Per-launch numbers:
+    //   prologue    R_t * 256 WI (1 WG/row; per-WG SLM 23,552 B at default)
+    //   fc1 GEMM    xpu_i8_gemm_bf16 oneDNN/XMX — single fast call per tile
+    //   mlp epilogue R_t * 256 WI (SwiGLU+ConvRot+quant, 1 WG/row over ffn)
+    //   fc2 GEMM    xpu_i8_gemm_bf16 oneDNN/XMX — single fast call per tile
+    //   SLM         max(prologue 23,552, epilogue 72,704) * R_t <= 131,072 => R_t <= 1
+    //                at default dims (epilogue SLM 72,704 B per WG dominates)
+    const int32_t hidden = (cfg.hidden > 0) ? cfg.hidden : kHidden;
+    const int32_t ffn = (cfg.ffn > 0) ? cfg.ffn : kFfn;
+    const int32_t fc1_combined = 2 * ffn;
+    const int32_t group = (cfg.convrot_group > 0) ? cfg.convrot_group : kConvrotGroup;
+    const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+    const int64_t slm_cap = kMaxSlmBytes;
+    const int64_t slm_prologue_per_wg = (256 + static_cast<int64_t>(hidden) +
+                                         static_cast<int64_t>(group)) * 4;
+    // epilogue per-WG SLM: swbuf[ffn] + swq8[ffn] + groupbuf[g] f32/i8
+    const int64_t slm_epilogue_per_wg = (static_cast<int64_t>(ffn) * 2 +
+                                         static_cast<int64_t>(group)) * 4;
+
+    if (slm_prologue_per_wg > slm_cap || slm_epilogue_per_wg > slm_cap) {
+        if (result)
+            result->err = "mlp: per-WG SLM " +
+                          std::to_string(std::max(slm_prologue_per_wg, slm_epilogue_per_wg)) +
+                          " B exceeds 131,072 B (not row-tileable)";
+        return false;
+    }
+    // PHASE63-M1b (restored from the validated p65 wrapper): the MLP kernel
+    // reads w_gate/w_up as ffn rows of `hidden` (w_up = wfc1 + ffn*hidden,
+    // w_up_scale = wfc1.scale + ffn) and w_down as `hidden` rows of `ffn`.
+    // Fail-closed if the caller's DitLayerWeights does not match that layout
+    // (the harness sets n=2*ffn for wfc1 and k=ffn for wfc2):
+    //   w.wfc1.N == 2*ffn  (fc1 combined gate+up)   w.wfc1.K == hidden
+    //   w.wfc2.N == hidden (down rows)              w.wfc2.K == ffn
+    if (w.wfc1.N != 2 * ffn || w.wfc1.K != hidden || w.wfc1.N <= 0 || w.wfc1.K <= 0 ||
+        w.wfc2.N != hidden || w.wfc2.K != ffn || w.wfc2.N <= 0 || w.wfc2.K <= 0) {
+        if (result) result->err = "mlp: fc1/fc2 weight layout mismatch with kernel-4 mapping";
+        return false;
+    }
+    if (256 > cap) {
+        if (result) result->err = "mlp: per-row WI exceeds 98,304 cap; reduce chunk_rows";
+        return false;
+    }
+    auto row_tile_for = [](int64_t R_, int64_t wi_per_row, int64_t slm_per_row,
+                           int64_t cap_wi, int64_t cap_slm) -> int64_t {
+        if (wi_per_row <= 0 || slm_per_row < 0) return 0;
+        if (wi_per_row > cap_wi || slm_per_row > cap_slm) return 0;
+        int64_t rt = R_;
+        rt = std::min(rt, cap_wi / wi_per_row);
+        if (slm_per_row > 0) rt = std::min(rt, cap_slm / slm_per_row);
+        return rt;
+    };
+    const int64_t rt_pro = row_tile_for(R, 256, slm_prologue_per_wg, cap, slm_cap);
+    const int64_t rt_epi = row_tile_for(R, 256, slm_epilogue_per_wg, cap, slm_cap);
+    if (rt_pro == 0 || rt_epi == 0) {
+        if (result) result->err = "mlp: kernel not row-tileable (WI/SLM per row over cap)";
+        return false;
+    }
+    const int64_t rt = std::min(rt_pro, rt_epi);
+    // MLP does not write k/v persistent; no Sp bound needed.
+
+    // per-tile scratch (device USM; freed before return)
+    int8_t* d_qi8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * hidden, q);
+    float* d_qscale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+    __hip_bfloat16* d_fc1 = sycl::malloc_device<__hip_bfloat16>(
+        static_cast<size_t>(R) * fc1_combined, q);
+    int8_t* d_sq8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * ffn, q);
+    float* d_sq_scale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+    if (!d_qi8 || !d_qscale || !d_fc1 || !d_sq8 || !d_sq_scale) {
+        if (d_qi8) sycl::free(d_qi8, q);
+        if (d_qscale) sycl::free(d_qscale, q);
+        if (d_fc1) sycl::free(d_fc1, q);
+        if (d_sq8) sycl::free(d_sq8, q);
+        if (d_sq_scale) sycl::free(d_sq_scale, q);
+        if (result) result->err = "mlp: device scratch allocation failed";
+        return false;
+    }
+    int64_t launches = 0;
+    const char* impl = nullptr;
+    for (int64_t r0 = 0; r0 < R; r0 += rt) {
+        const int64_t rows = (r0 + rt <= R) ? rt : (R - r0);
+        // 1) prologue: RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant
+        const double tp0 = prof ? p66_now_ms() : 0.0;
+        sycl::event ev_prologue = detail_kernels::launch_fused_prologue_tile(
+            q, x_chunk + static_cast<size_t>(r0) * hidden,
+            d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
+            w.n2, shift_table, scale_table, mod_row,
+            row_offset + static_cast<int32_t>(r0), nullptr,
+            static_cast<int32_t>(rows), hidden, group, kRmsEps);
+        ++launches;
+        ev_prologue.wait();
+        if (prof && result) result->prof_prologue_ms += p66_now_ms() - tp0;
+        // 2) fc1 gate/up GEMM via oneDNN/XMX int8 GEMM:
+        //    fc1[rows,2*ffn] = bf16_rne( qi8[rows,hidden] @ wfc1[2*ffn,hidden]^T
+        //                                * qscale[rows] * wfc1.scale[2*ffn] )
+        if (cfg.use_xmx_gemm) {
+            const double tg0 = prof ? p66_now_ms() : 0.0;
+            int rc = xpu_i8_gemm_bf16(
+                d_qi8 + static_cast<size_t>(r0) * hidden,
+                w.wfc1.weight, d_qscale + r0, w.wfc1.scale,
+                0, nullptr, nullptr,
+                d_fc1 + static_cast<size_t>(r0) * fc1_combined,
+                static_cast<int64_t>(rows), static_cast<int64_t>(hidden),
+                static_cast<int64_t>(fc1_combined),
+                &q, &impl);
+            if (result) {
+                result->xmx_gemm_calls += 1;
+                if (rc != 0 && result->xmx_rc == 0) result->xmx_rc = rc;
+                if (impl) result->gemm_impl = impl;
+                if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+            }
+            if (rc != 0) {
+                sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1, q);
+                sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
+                if (result) result->err = "mlp: xpu_i8_gemm_bf16 fc1 failed rc=" + std::to_string(rc);
+                return false;
+            }
+        } else {
+            launch_fused_gemm_scalar_tiled(
+                q, d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
+                w.wfc1.weight, w.wfc1.scale,
+                d_fc1 + static_cast<size_t>(r0) * fc1_combined,
+                static_cast<int32_t>(rows), hidden, fc1_combined);
+            ++launches;
+        }
+        ++launches;
+        // 3) MLP epilogue: SwiGLU + ConvRot + rowwise int8 quant -> sq8[rows,ffn]
+        //    WI = rows (1 WG/row); SLM = per-WG.
+        const double te0 = prof ? p66_now_ms() : 0.0;
+        sycl::event ev_epi = detail_kernels::launch_fused_mlp_epilogue_tile(
+            q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
+            d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
+            static_cast<int32_t>(rows), hidden, ffn, group);
+        ++launches;
+        ev_epi.wait();
+        if (result) { result->epilogue_launches += 1; if (prof) result->prof_epilogue_ms += p66_now_ms() - te0; }
+        // 4) fc2 down GEMM via oneDNN/XMX int8 GEMM:
+        //    delta[rows,hidden] = bf16_rne( sq8[rows,ffn] @ wfc2[hidden,ffn]^T
+        //                                   * sq_scale[rows] * wfc2.scale[hidden] )
+        if (cfg.use_xmx_gemm) {
+            const double tg0 = prof ? p66_now_ms() : 0.0;
+            int rc = xpu_i8_gemm_bf16(
+                d_sq8 + static_cast<size_t>(r0) * ffn,
+                w.wfc2.weight, d_sq_scale + r0, w.wfc2.scale,
+                0, nullptr, nullptr,
+                delta_out + static_cast<size_t>(r0) * hidden,
+                static_cast<int64_t>(rows), static_cast<int64_t>(ffn),
+                static_cast<int64_t>(hidden),
+                &q, &impl);
+            if (result) {
+                result->xmx_gemm_calls += 1;
+                if (rc != 0 && result->xmx_rc == 0) result->xmx_rc = rc;
+                if (impl) result->gemm_impl = impl;
+                if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+            }
+            if (rc != 0) {
+                sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1, q);
+                sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
+                if (result) result->err = "mlp: xpu_i8_gemm_bf16 fc2 failed rc=" + std::to_string(rc);
+                return false;
+            }
+        } else {
+            launch_fused_gemm_scalar_tiled(
+                q, d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
+                w.wfc2.weight, w.wfc2.scale,
+                delta_out + static_cast<size_t>(r0) * hidden,
+                static_cast<int32_t>(rows), ffn, hidden);
+            ++launches;
+        }
+        ++launches;
+    }
+    q.wait();
+    sycl::free(d_qi8, q);
+    sycl::free(d_qscale, q);
+    sycl::free(d_fc1, q);
+    sycl::free(d_sq8, q);
+    sycl::free(d_sq_scale, q);
+
+    if (result) {
+        result->ok = true;
+        result->kernel_launches = launches;
+        result->elapsed_ms = 0.0;
+    }
+    return true;
+}
+
+bool launch_fused_final_layer(
+    queue& q, const float* x_chunk_f32,
+    const float* final_mod_w, const float* final_mod_b,
+    const float* proj_w, const float* proj_b,
+    float* out_f32,
+    int32_t R, int32_t hidden, int32_t out_dim,
+    const DitPerfOptConfig& /*cfg*/, FusedFinalResult* result) {
+    if (!x_chunk_f32 || !out_f32) {
+        if (result) { result->ok = false; result->err = "null pointer"; }
+        return false;
+    }
+    if (R < 1 || hidden < 1 || out_dim < 1) {
+        if (result) { result->ok = false; result->err = "invalid dims"; }
+        return false;
+    }
+    // REVIEW3 / Phase 58: launch detail_kernels::launch_fused_final_tile
+    // (modulate + linear in one kernel). WI = R * out_dim.
+    int64_t wi = static_cast<int64_t>(R) * out_dim;
+    if (wi > kMaxWorkItemsPerLaunch) {
+        if (result) { result->ok = false; result->err = "final: WI=" + std::to_string(wi) + " exceeds 98,304 cap; reduce chunk_rows"; return false; }
+    }
+    detail_kernels::launch_fused_final_tile(
+        q, x_chunk_f32,
+        final_mod_w, final_mod_b, proj_w, proj_b,
+        out_f32, R, hidden, out_dim).wait();
+
+    if (result) {
+        result->ok = true;
+        result->kernel_launches = 1;
+        result->elapsed_ms = 0.0;
+    }
+    return true;
+}
+
+bool launch_fused_final_modulate_linear(
+    queue& q, const __hip_bfloat16* x,
+    const __hip_bfloat16* norm_w, const float* raw_adaln,
+    const int32_t* final_mod_row,
+    float* mod_out,
+    int32_t rows, int32_t hidden, float /*eps*/,
+    const DitPerfOptConfig& /*cfg*/, FusedFinalModulateResult* result) {
+    if (!x || !norm_w || !raw_adaln || !final_mod_row || !mod_out) {
+        if (result) { result->ok = false; result->err = "null pointer"; }
+        return false;
+    }
+    if (rows < 1 || hidden < 1) {
+        if (result) { result->ok = false; result->err = "invalid dims"; }
+        return false;
+    }
+    // REVIEW3 / Phase 58: launch detail_kernels::launch_fused_final_modulate_linear
+    // (parallel RMSNorm+AdaLN per row). WI = rows * 256.
+    int64_t wi = static_cast<int64_t>(rows) * 256;
+    if (wi > kMaxWorkItemsPerLaunch) {
+        if (result) { result->ok = false; result->err = "final_modulate: WI=" + std::to_string(wi) + " exceeds 98,304 cap; reduce rows"; return false; }
+    }
+    detail_kernels::launch_fused_final_modulate_linear(
+        q, x, norm_w, raw_adaln, final_mod_row,
+        mod_out, rows, hidden, kRmsEps).wait();
+
+    if (result) {
+        result->ok = true;
+        result->kernel_launches = 1;
+        result->elapsed_ms = 0.0;
+    }
+    return true;
+}
+
+bool launch_fused_final_gather_linear(
+    queue& q, const float* mod_buf, const int32_t* dlist,
+    int32_t base, int32_t n, int32_t hidden, const float* wt,
+    const float* bt, float* out, int32_t /*n*/, int32_t OUT,
+    const DitPerfOptConfig& /*cfg*/, FusedFinalResult* result) {
+    if (!out) {
+        if (result) { result->ok = false; result->err = "null pointer"; }
+        return false;
+    }
+    // REVIEW3 / Phase 58: launch detail_kernels::launch_fused_final_gather_linear
+    // (gather + linear). WI = n * OUT.
+    if (!mod_buf || !dlist || !wt || n < 0 || OUT < 1) {
+        if (result) { result->ok = false; result->err = "null pointer / invalid dims"; }
+        return false;
+    }
+    int64_t wi = static_cast<int64_t>(n) * OUT;
+    if (wi > kMaxWorkItemsPerLaunch) {
+        if (result) { result->ok = false; result->err = "final_gather: WI=" + std::to_string(wi) + " exceeds 98,304 cap; reduce n"; return false; }
+    }
+    detail_kernels::launch_fused_final_gather_linear(
+        q, mod_buf, dlist, base, n, hidden, wt, bt, out, OUT).wait();
+
+    if (result) {
+        result->ok = true;
+        result->kernel_launches = 1;
+        result->elapsed_ms = 0.0;
+    }
+    return true;
+}
+
+// ===========================================================================
+// SYCL device kernel bodies (fill-in / refine on B70). Not compiled here.
+//
+// These are REAL SYCL device kernel bodies (device pointers accessed inside
+// the kernel, parallel_for + local_accessor for SLM), NOT the host reference
+// run over device USM (which would page-fault on B70). They are
+// prototype-level: parallel work-group + SLM reduction for the hidden/ffn
+// dot-product dimension, one work-group per output row (or per output element
+// for small GEMM tiles). The B70 fill-in should replace GEMM with XMX/
+// oneDNN joint_matrix and tune tiling/SLM. Every launch is bounded by the
+// wrapper's work-item cap (<= 98,304 WI) and SLM <= kMaxSlmBytes.
+//
+// Label: "not compiled here".
+// ===========================================================================
+
+
+namespace detail_kernels {
+
+
+
+// ---------------------------------------------------------------------------
+// Work-group sum reduction in SLM. Returns the sum in lane 0 of every WG;
+// other lanes get 0. Caller broadcasts if needed.
+// slm must point to at least local_range elements of scratch.
+// ---------------------------------------------------------------------------
+template <typename T>
+static inline T wg_sum_reduce(nd_item<1> item, T* s, T val) {
+    auto g = item.get_group();
+    const size_t lid = g.get_local_id()[0];
+    const size_t lsz = g.get_local_range()[0];
+    s[lid] = val;
+    sycl::group_barrier(g, sycl::memory_scope::work_group);
+    for (size_t stride = lsz / 2; stride > 0; stride >>= 1) {
+        if (lid < stride) s[lid] += s[lid + stride];
+        sycl::group_barrier(g, sycl::memory_scope::work_group);
+    }
+    return (lid == 0) ? s[0] : static_cast<T>(0);
+}
+
+// ---------------------------------------------------------------------------
+// 1) Fused prologue tile: RMSNorm(norm_w) + per-row AdaLN(shift_table/
+//    scale_table, NO gate - gate belongs to the attention output residual) +
+//    ConvRot(group) -> rowwise int8 quant.
+//
+//    Parallelization: one work-group per row, WG_SIZE=256 work-items
+//    parallelizing over K. RMSNorm sum-of-squares uses WG SLM reduce.
+//    ConvRot butterfly runs in SLM per group (lane 0 does log2 stages).
+//    Quant is per-WI over its K chunk after row_max is final.
+//
+//    Row data lives in SLM rowbuf[K] so convrot+quant see final values.
+//
+//    WI = R * 256 (wrapper enforces <= 98,304 => R <= 384 per launch).
+//    SLM per WG: reduce[256] + rowbuf[K] + groupbuf[g] f32.
+//      K=5376,g=256 => (256+5376+256)*4 = 23,552 bytes per WG <= 131,072.
+//    Total SLM request = R * per_WG (bounded by WI cap => R <= 384 rows).
+//
+//    REVIEW3 FIX (C5): per-row AdaLN via mod_row[row_offset + r]; mod_row < 0
+//    -> quantized zeros. shift_table/scale_table are [M,K] per unique-t.
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_prologue_tile(
+    queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
+    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift_table,
+    const __hip_bfloat16* scale_table, const int32_t* mod_row,
+    int32_t row_offset, const __hip_bfloat16* /*gate*/,
+    int32_t R, int32_t K, int32_t group_size, float eps) {
+    using T = __hip_bfloat16;
+    const int32_t g = (group_size > 0) ? group_size : K;
+    const size_t wg_size = 256;
+    // SLM layout per WG: reduce[wg_size] + rowbuf[K] + groupbuf[g] (all f32)
+    const size_t slm_per_wg = wg_size + static_cast<size_t>(K) + static_cast<size_t>(g);
+    return q.submit([&](handler& h) {
+        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(R) * slm_per_wg), h);
+        h.parallel_for(
+            nd_range<1>(range<1>(static_cast<size_t>(R) * wg_size), range<1>(wg_size)),
+            [=](nd_item<1> item) {
+                auto wg = item.get_group();
+                const size_t lid = wg.get_local_id()[0];
+                const size_t wid = wg.get_group_id()[0];  // row index [0,R)
+                if (wid >= static_cast<size_t>(R)) return;
+                const T* xr = x + static_cast<size_t>(wid) * K;
+                float* base = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * slm_per_wg;
+                float* reduce = base;                       // [wg_size]
+                float* rowbuf = reduce + wg_size;            // [K]
+                float* gbuf = rowbuf + static_cast<size_t>(K);  // [g]
+
+                // ---- pass 1: RMSNorm sum-of-squares, parallel over K ----
+                double sq_partial = 0.0;
+                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
+                    float v = static_cast<float>(xr[c]);
+                    sq_partial += static_cast<double>(v) * v;
+                }
+                float sq_total = wg_sum_reduce(item, reduce, static_cast<float>(sq_partial));
+                float inv_std = 0.0f;
+                if (lid == 0) {
+                    inv_std = static_cast<float>(1.0 / std::sqrt(static_cast<double>(sq_total) / K + eps));
+                    reduce[0] = inv_std;  // broadcast via SLM
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                inv_std = reduce[0];
+
+                // ---- pass 2: normalize + per-row AdaLN mod -> rowbuf SLM ----
+                const int32_t mr = mod_row[row_offset + static_cast<int32_t>(wid)];
+                const bool use_zero_row = (mr < 0);
+                const size_t tab = use_zero_row ? 0 : static_cast<size_t>(mr) * static_cast<size_t>(K);
+                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
+                    float v = static_cast<float>(xr[c]);
+                    float rb;
+                    if (use_zero_row) {
+                        rb = 0.0f;
+                    } else {
+                        float nrm = (v * inv_std) * static_cast<float>(norm_w[c]);
+                        float s = static_cast<float>(scale_table[tab + c]);
+                        float sh = static_cast<float>(shift_table[tab + c]);
+                        rb = nrm * (1.0f + s) + sh;
+                    }
+                    rowbuf[c] = rb;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+
+                // ---- pass 3: ConvRot per group on rowbuf (in SLM) ----
+                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
+                for (int32_t g0 = 0; g0 < K; g0 += g) {
+                    int32_t gn = std::min(g, K - g0);
+                    // each WI loads its chunk into gbuf
+                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
+                        gbuf[j] = rowbuf[g0 + j];
+                    }
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                    // butterfly (lane 0 does log2 stages; g<=256 is small)
+                    if (lid == 0) {
+                        for (int32_t len = 1; len < gn; len *= 2) {
+                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                for (int32_t j = 0; j < len; ++j) {
+                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+                                    gbuf[i + j] = a + b;
+                                    gbuf[i + j + len] = a - b;
+                                }
+                            }
+                        }
+                        for (int32_t j = 0; j < gn; ++j) rowbuf[g0 + j] = gbuf[j] * inv_sqrt_g;
+                    }
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                }
+
+                // ---- pass 4: rowwise max |rowbuf| (lane 0 serial scan, K=5376) ----
+                if (lid == 0) {
+                    float mmax = 0.0f;
+                    for (int32_t c = 0; c < K; ++c) {
+                        float m = std::fabs(rowbuf[c]);
+                        if (m > mmax) mmax = m;
+                    }
+                    reduce[0] = mmax;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                float row_max = reduce[0];
+
+                // ---- pass 5: rowwise int8 quant (round-half-EVEN) -> qi8 ----
+                float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+                qscale[static_cast<size_t>(wid)] = sc;
+                int8_t* qr = qi8 + static_cast<size_t>(wid) * K;
+                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
+                    float qv = std::nearbyint(rowbuf[c] / sc);
+                    if (qv > 127.0f) qv = 127.0f;
+                    if (qv < -127.0f) qv = -127.0f;
+                    qr[c] = static_cast<int8_t>(qv);
+                }
+            });
+    });
+}
+
+
+// ---------------------------------------------------------------------------
+// 2) Fused qkv GEMM tile: int8 act [R,hidden] x int8 w [qkv_combined,hidden]
+//    -> bf16 out [R, qkv_combined], int64 accumulator, per-row/col scale.
+//
+//    Parallelization: one work-group per output element [r,n], WG of 64
+//    work-items parallel-reduces over hidden via sub_group. Each WI handles
+//    ceil(hidden/64) elements of the dot product, then sub_group reduce.
+//
+//    WI = R * qkv_combined (caller caps R so WI <= 98,304).
+//    For default dims (qkv_combined=21504), R <= 4 fits the cap.
+//    SLM: none (sub_group reduce uses registers/hardware).
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_qkv_gemm_tile(
+    queue& q, const int8_t* qi8, const float* qscale,
+    const int8_t* w_i8, const float* w_scale,
+    __hip_bfloat16* qkv_out, int32_t R, int32_t hidden, int32_t qkv_combined) {
+    const int64_t total = static_cast<int64_t>(R) * qkv_combined;
+    const size_t wg_size = 64;
+    const size_t rounded = (static_cast<size_t>(total) + wg_size - 1) / wg_size * wg_size;
+    return q.submit([&](handler& h) {
+        h.parallel_for(
+            nd_range<1>(range<1>(rounded), range<1>(wg_size)),
+            [=](nd_item<1> item) {
+                auto sg = item.get_sub_group();
+                const size_t gid = item.get_global_id()[0];
+                const size_t sg_id = sg.get_local_id()[0];
+                const size_t sg_sz = sg.get_local_range()[0];
+                if (gid >= static_cast<size_t>(total)) return;
+                const int32_t r = (int32_t)(gid / qkv_combined);
+                const int32_t n = (int32_t)(gid % qkv_combined);
+                float as = qscale ? qscale[r] : 1.0f;
+                float bs = w_scale ? w_scale[n] : 1.0f;
+                int64_t acc = 0;
+                const int8_t* ar = qi8 + static_cast<size_t>(r) * hidden;
+                const int8_t* wr = w_i8 + static_cast<size_t>(n) * hidden;
+                // sub_group strided reduction over hidden
+                for (int32_t k = static_cast<int32_t>(sg_id); k < hidden; k += static_cast<int32_t>(sg_sz)) {
+                    acc += static_cast<int64_t>(ar[k]) * static_cast<int64_t>(wr[k]);
+                }
+                acc = p66_sg_reduce_i64(sg, acc);
+                if (sg_id == 0) {
+                    qkv_out[static_cast<size_t>(r) * qkv_combined + n] =
+                        (__hip_bfloat16)(static_cast<float>(acc) * as * bs);
+                }
+            });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 3) QK RMSNorm + RoPE + gather tile: per-head QK RMSNorm (qn/kn) + split-half
+//    RoPE (dims d, d+half within each head; dims >= rot unchanged) + gather Q/K
+//    to f16, V pre-scaled by vscale. One work-item per (row, head).
+//    WI = R * heads (R=1 -> 56 WIs).  SLM: none.
+//
+//    REVIEW3 FIX (C1): qrow is ALREADY head-offset (+ h*D), so vrow must be
+//    indexed [d] — the delivered [h*D+d] double-counted the head offset.
+//    P60-F3: the rotation window is kRotDim=96, not D=128.  dims in
+//    [kRotDim/2, kRotDim) are the second half of the rotation pair and are
+//    written by the d<half_rot branch; dims >= kRotDim are unchanged; dims in
+//    (half_rot, kRotDim) must NOT be written by the "unchanged" branch (the
+//    host ref's `else if (d >= kRotDim)` writes only d>=96, so the
+//    [48, 96) dims are covered by the pairing of d<half_rot).
+// ---------------------------------------------------------------------------
+sycl::event launch_qk_rmsnorm_rope_gather_tile(
+    queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+    const __hip_bfloat16* qn, const __hip_bfloat16* kn,
+    __hip_half* q_out, __hip_half* k_out, __hip_half* v_out, float vscale,
+    int32_t R, int32_t S, int32_t Sp, int32_t row_offset, int32_t inner) {
+    using T = __hip_bfloat16;
+    const int32_t H = kHeads;
+    const int32_t D = kHeadDim;
+    const int32_t qkv_combined = 3 * inner;
+    const int32_t half_rot = kRotDim / 2;
+    const int64_t total = static_cast<int64_t>(R) * H;
+    return q.submit([&](handler& h) {
+        h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+            const int64_t t = id[0];
+            const int32_t r = static_cast<int32_t>(t / H);
+            const int32_t h = static_cast<int32_t>(t % H);
+            const T* qrow = qkv + static_cast<size_t>(r) * qkv_combined +
+                            static_cast<size_t>(h) * D;
+            const T* krow = qrow + inner;
+            const T* vrow = qrow + 2 * inner;
+            const size_t orow = static_cast<size_t>(row_offset) + r;
+            double qsq = 0.0, ksq = 0.0;
+            for (int32_t d = 0; d < D; ++d) {
+                qsq += static_cast<double>(qrow[d]) * qrow[d];
+                ksq += static_cast<double>(krow[d]) * krow[d];
+            }
+            const float q_inv = static_cast<float>(
+                1.0 / std::sqrt(qsq / static_cast<double>(D) + kRmsEps));
+            const float k_inv = static_cast<float>(
+                1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+            for (int32_t d = 0; d < D; ++d) {
+                const float qv = qrow[d] * q_inv * static_cast<float>(qn[d]);
+                const float kv = krow[d] * k_inv * static_cast<float>(kn[d]);
+                if (d < half_rot) {
+                    const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+                    const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+                    const float q0 = qv, q1 = qrow[d + half_rot] * q_inv *
+                                        static_cast<float>(qn[d + half_rot]);
+                    const float k0 = kv, k1 = krow[d + half_rot] * k_inv *
+                                        static_cast<float>(kn[d + half_rot]);
+                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(q0 * c - q1 * sn);
+                    k_out[orow * inner + h * D + d] = (__hip_half)(k0 * c - k1 * sn);
+                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+                        (__hip_half)(q0 * sn + q1 * c);
+                    k_out[orow * inner + h * D + d + half_rot] =
+                        (__hip_half)(k0 * sn + k1 * c);
+                } else if (d >= kRotDim) {
+                    // dims outside the rotation window: unchanged
+                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                    k_out[orow * inner + h * D + d] = (__hip_half)kv;
+                }
+                v_out[orow * inner + h * D + d] =
+                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d]
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 4) Fused MLP SwiGLU tile: gate/up GEMM + SwiGLU + ConvRot + quant ->
+//    down_proj GEMM -> PURE delta (caller applies gated residual).
+//
+//    Parallelization: one work-group per row, WG_SIZE=256 work-items
+//    parallelizing over ffn (gate/up) and hidden (down).
+//    Gate/up: each WI handles ceil(ffn/256) output elements, each reducing
+//             over hidden serially (~21 MACs/element at hidden=5376).
+//    ConvRot: parallel load into SLM, lane-0 butterfly, scatter back.
+//    Quant: each WI quantizes its ffn chunk.
+//    Down: each WI handles ceil(hidden/256) output elements, each reducing
+//          over ffn serially (~56 MACs/element at ffn=14336).
+//
+//    WI = R * 256 (wrapper enforces <= 98,304 => R <= 384 per launch).
+//    SLM per WG: swbuf[ffn] f32 + swq8[ffn] int8 + groupbuf[g] f32
+//      ffn=14336,g=256 => (14336+14336+256)*4 = 115,712 bytes <= 131,072. OK.
+//
+//    REVIEW3 FIX (C4): SwiGLU row materialized, rotated + quantized with the
+//    validated rowwise scheme (scale=max/127, round-half-even, clamp +/-127),
+//    then down GEMM from the int8 row -> pure delta.
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_mlp_swiglu_tile(
+    queue& q, const int8_t* act_i8, const float* act_scale,
+    const int8_t* w_gate, const float* w_gate_scale,
+    const int8_t* w_up,   const float* w_up_scale,
+    const int8_t* w_down, const float* w_down_scale,
+    const __hip_bfloat16* /*x_residual*/, __hip_bfloat16* out,
+    int32_t R, int32_t hidden, int32_t ffn, int32_t group_size) {
+    const int32_t g = (group_size > 0) ? group_size : ffn;
+    const size_t wg_size = 256;
+    // SLM per WG: swbuf[ffn] f32 + swq8[ffn] int8 + groupbuf[g] f32
+    const size_t slm_per_wg = static_cast<size_t>(ffn) * 2 + static_cast<size_t>(g);
+    return q.submit([&](handler& h) {
+        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(R) * slm_per_wg), h);
+        h.parallel_for(
+            nd_range<1>(range<1>(static_cast<size_t>(R) * wg_size), range<1>(wg_size)),
+            [=](nd_item<1> item) {
+                auto wg = item.get_group();
+                const size_t lid = wg.get_local_id()[0];
+                const size_t wid = wg.get_group_id()[0];  // row index [0,R)
+                if (wid >= static_cast<size_t>(R)) return;
+                const int8_t* ar = act_i8 + static_cast<size_t>(wid) * hidden;
+                const float as = act_scale ? act_scale[wid] : 1.0f;
+                float* base = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * slm_per_wg;
+                float* sw = base;                              // [ffn] f32
+                int8_t* sq = reinterpret_cast<int8_t*>(sw + static_cast<size_t>(ffn));  // [ffn] i8
+                float* gbuf = reinterpret_cast<float*>(sq + static_cast<size_t>(ffn));  // [g] f32
+
+                // ---- 1) gate/up GEMM + SwiGLU -> sw[ffn] ----
+                // Each WI handles ceil(ffn/wg_size) output elements.
+                const int32_t ffn_per_wi = (ffn + static_cast<int32_t>(wg_size) - 1) / static_cast<int32_t>(wg_size);
+                const int32_t ffn_start = static_cast<int32_t>(lid) * ffn_per_wi;
+                const int32_t ffn_end = std::min(ffn_start + ffn_per_wi, ffn);
+                for (int32_t k = ffn_start; k < ffn_end; ++k) {
+                    const int8_t* wg_ = w_gate + static_cast<size_t>(k) * hidden;
+                    const int8_t* wu = w_up   + static_cast<size_t>(k) * hidden;
+                    int64_t gacc = 0, uacc = 0;
+                    for (int32_t j = 0; j < hidden; ++j) {
+                        gacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wg_[j]);
+                        uacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wu[j]);
+                    }
+                    float gv = static_cast<float>(gacc) * as *
+                               (w_gate_scale ? w_gate_scale[k] : 1.0f);
+                    float uv = static_cast<float>(uacc) * as *
+                               (w_up_scale ? w_up_scale[k] : 1.0f);
+                    sw[k] = (gv / (1.0f + std::exp(-gv))) * uv;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+
+                // ---- 2) ConvRot per group on sw (in SLM) ----
+                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
+                for (int32_t g0 = 0; g0 < ffn; g0 += g) {
+                    int32_t gn = std::min(g, ffn - g0);
+                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
+                        gbuf[j] = sw[g0 + j];
+                    }
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                    if (lid == 0) {
+                        for (int32_t len = 1; len < gn; len *= 2) {
+                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                for (int32_t j = 0; j < len; ++j) {
+                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+                                    gbuf[i + j] = a + b;
+                                    gbuf[i + j + len] = a - b;
+                                }
+                            }
+                        }
+                        for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+                    }
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                }
+
+                // ---- 3) rowwise max |sw| (lane 0 serial scan) ----
+                if (lid == 0) {
+                    float mmax = 0.0f;
+                    for (int32_t k = 0; k < ffn; ++k) {
+                        float m = std::fabs(sw[k]);
+                        if (m > mmax) mmax = m;
+                    }
+                    base[0] = mmax;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                float row_max = base[0];
+
+                // ---- 4) rowwise int8 quant -> sq[ffn] ----
+                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+                for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                    float qv = std::nearbyint(sw[k] / sc);
+                    if (qv > 127.0f) qv = 127.0f;
+                    if (qv < -127.0f) qv = -127.0f;
+                    sq[k] = static_cast<int8_t>(qv);
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+
+                // ---- 5) down GEMM from sq[ffn] -> out[hidden] (PURE delta) ----
+                // Each WI handles ceil(hidden/wg_size) output elements.
+                const int32_t hidden_per_wi = (hidden + static_cast<int32_t>(wg_size) - 1) / static_cast<int32_t>(wg_size);
+                const int32_t h_start = static_cast<int32_t>(lid) * hidden_per_wi;
+                const int32_t h_end = std::min(h_start + hidden_per_wi, hidden);
+                __hip_bfloat16* orow = out + static_cast<size_t>(wid) * hidden;
+                for (int32_t c = h_start; c < h_end; ++c) {
+                    const int8_t* wr = w_down + static_cast<size_t>(c) * ffn;
+                    int64_t acc = 0;
+                    for (int32_t k = 0; k < ffn; ++k)
+                        acc += static_cast<int64_t>(sq[k]) * static_cast<int64_t>(wr[k]);
+                    orow[c] = (__hip_bfloat16)(static_cast<float>(acc) * sc *
+                                               (w_down_scale ? w_down_scale[c] : 1.0f));
+                }
+            });
+    });
+}
+
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 4b) Fused MLP epilogue tile: SwiGLU + ConvRot + rowwise int8 quant.
+//    Input:  fc1_out [rows, 2*ffn] bf16  (gate=[0,ffn), up=[ffn,2*ffn))
+//    Output: sq8   [rows, ffn]   int8   (quantized SwiGLU+ConvRot)
+//            sq_scale [rows]     f32    (rowwise quant scale)
+//    Called after fc1 GEMM (oneDNN/XMX) and before fc2 GEMM.
+//    Parallelization: 1 WG per row, WG_SIZE=256 parallelizing over ffn.
+//    WI = rows * 256 (enforced <= 98,304 => rows <= 384 per launch).
+//    SLM per WG: swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
+//      ffn=14336,g=256 => (14336+14336+256)*4 = 115,712 bytes <= 131,072. OK.
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_mlp_epilogue_tile(
+    queue& q, const __hip_bfloat16* fc1_out,
+    int8_t* sq8_out, float* sq_scale_out,
+    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
+    using T = __hip_bfloat16;
+    const int32_t g = (group_size > 0) ? group_size : ffn;
+    const size_t wg_size = 256;
+    // SLM per WG: swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
+    const size_t slm_per_wg = static_cast<size_t>(ffn) * 2 + static_cast<size_t>(g);
+    return q.submit([&](handler& h) {
+        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * slm_per_wg), h);
+        h.parallel_for(
+            nd_range<1>(range<1>(static_cast<size_t>(rows) * wg_size), range<1>(wg_size)),
+            [=](nd_item<1> item) {
+                auto wg = item.get_group();
+                const size_t lid = wg.get_local_id()[0];
+                const size_t wid = wg.get_group_id()[0];  // row index [0,rows)
+                if (wid >= static_cast<size_t>(rows)) return;
+                const T* fc1r = fc1_out + static_cast<size_t>(wid) * static_cast<size_t>(2 * ffn);
+                float* base = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * slm_per_wg;
+                float* sw = base;                              // [ffn] f32 (SwiGLU result)
+                float* sq = sw + static_cast<size_t>(ffn);      // [ffn] f32 (after ConvRot)
+                float* gbuf = sq + static_cast<size_t>(ffn);   // [g] f32 (ConvRot scratch)
+                int8_t* sq8r = sq8_out + static_cast<size_t>(wid) * static_cast<size_t>(ffn);
+
+                // ---- 1) SwiGLU: silu(gate[k]) * up[k] -> sw[k] ----
+                // gate = fc1r[0:ffn], up = fc1r[ffn:2*ffn]
+                const int32_t ffn_per_wi = (ffn + static_cast<int32_t>(wg_size) - 1) / static_cast<int32_t>(wg_size);
+                const int32_t ffn_start = static_cast<int32_t>(lid) * ffn_per_wi;
+                const int32_t ffn_end = std::min(ffn_start + ffn_per_wi, ffn);
+                for (int32_t k = ffn_start; k < ffn_end; ++k) {
+                    float gv = static_cast<float>(fc1r[k]);
+                    float uv = static_cast<float>(fc1r[static_cast<size_t>(ffn) + k]);
+                    sw[k] = (gv / (1.0f + std::exp(-gv))) * uv;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                // ---- 2) ConvRot per group on sw -> sq (in SLM) ----
+                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
+                for (int32_t g0 = 0; g0 < ffn; g0 += g) {
+                    int32_t gn = std::min(g, ffn - g0);
+                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
+                        gbuf[j] = sw[g0 + j];
+                    }
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                    if (lid == 0) {
+                        for (int32_t len = 1; len < gn; len *= 2) {
+                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+                                for (int32_t j = 0; j < len; ++j) {
+                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+                                    gbuf[i + j] = a + b;
+                                    gbuf[i + j + len] = a - b;
+                                }
+                            }
+                        }
+                        for (int32_t j = 0; j < gn; ++j) sq[g0 + j] = gbuf[j] * inv_sqrt_g;
+                    }
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                }
+                // ---- 3) rowwise max |sq| (lane 0 serial scan) ----
+                if (lid == 0) {
+                    float mmax = 0.0f;
+                    for (int32_t k = 0; k < ffn; ++k) {
+                        float m = std::fabs(sq[k]);
+                        if (m > mmax) mmax = m;
+                    }
+                    base[0] = mmax;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                float row_max = base[0];
+                // ---- 4) rowwise int8 quant -> sq8_out ----
+                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
+                sq_scale_out[static_cast<size_t>(wid)] = sc;
+                for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                    float qv = std::nearbyint(sq[k] / sc);
+                    if (qv > 127.0f) qv = 127.0f;
+                    if (qv < -127.0f) qv = -127.0f;
+                    sq8r[k] = static_cast<int8_t>(qv);
+                }
+            });
+    });
+}
+
+
+// 5) Fused final tile: modulate(fp32) + linear proj [R,hidden]x[out_dim,hidden]
+//    -> f32 out [R,out_dim]. One work-item per output element.
+//
+//    Parallelization: each WI computes one output element [r,n], reducing
+//    over hidden serially. WI = R * out_dim (caller caps so WI <= 98,304).
+//    For hidden=5376, each WI does 5376 MACs. With R*out_dim WIs in parallel,
+//    this is fast for small chunks.
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_final_tile(
+    queue& q, const float* x_f32, const float* mod_w, const float* mod_b,
+    const float* proj_w, const float* proj_b, float* out_f32,
+    int32_t R, int32_t hidden, int32_t out_dim) {
+    const int64_t total = static_cast<int64_t>(R) * out_dim;
+    return q.submit([&](handler& h) {
+        h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+            const int64_t t = id[0];
+            const int32_t r = (int32_t)(t / out_dim);
+            const int32_t n = (int32_t)(t % out_dim);
+            float acc = proj_b ? proj_b[n] : 0.0f;
+            for (int32_t k = 0; k < hidden; ++k) {
+                float mv = x_f32[static_cast<size_t>(r) * hidden + k];
+                float mw = mod_w ? mod_w[k] : 0.0f;
+                float mb = mod_b ? mod_b[k] : 0.0f;
+                mv = mv * (1.0f + mw) + mb;
+                acc += mv * proj_w[static_cast<size_t>(n) * hidden + k];
+            }
+            out_f32[static_cast<size_t>(r) * out_dim + n] = acc;
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 6) Fused final modulate+linear: bf16 x [rows,hidden] -> f32 mod_out [rows,
+//    hidden] via exact bf16 RMSNorm+AdaLN modulate (matches
+//    launch_final_modulate / ref_final_modulate_linear).
+//
+//    Parallelization: one work-group per row, WG_SIZE=256. RMSNorm
+//    sum-of-squares parallel-reduced over hidden via WG SLM. Each WI then
+//    computes its element using the shared rstd. Eliminates the redundant
+//    per-WI rstd recompute of the scalar version.
+//
+//    WI = rows * 256 (wrapper enforces <= 98,304 => rows <= 384).
+//    SLM per WG: reduce[256] f32 = 1 KB.
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_final_modulate_linear(
+    queue& q, const __hip_bfloat16* x, const __hip_bfloat16* norm_w,
+    const float* raw_adaln, const int32_t* final_mod_row,
+    float* mod_out, int32_t rows, int32_t hidden, float eps) {
+    const size_t wg_size = 256;
+    return q.submit([&](handler& h) {
+        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * wg_size), h);
+        h.parallel_for(
+            nd_range<1>(range<1>(static_cast<size_t>(rows) * wg_size), range<1>(wg_size)),
+            [=](nd_item<1> item) {
+                auto wg = item.get_group();
+                const size_t lid = wg.get_local_id()[0];
+                const size_t wid = wg.get_group_id()[0];  // row index
+                if (wid >= static_cast<size_t>(rows)) return;
+                const __hip_bfloat16* xr = x + static_cast<size_t>(wid) * hidden;
+                float* reduce = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * wg_size;
+                const int32_t mr = final_mod_row[static_cast<int32_t>(wid)];
+                float* orow = mod_out + static_cast<size_t>(wid) * hidden;
+                if (mr < 0) {
+                    if (lid < static_cast<size_t>(hidden)) orow[lid] = 0.0f;
+                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                    return;
+                }
+                // ---- parallel sum-of-squares over hidden ----
+                double sq_partial = 0.0;
+                for (int32_t d = static_cast<int32_t>(lid); d < hidden; d += static_cast<int32_t>(wg_size)) {
+                    float v = static_cast<float>(xr[d]);
+                    sq_partial += static_cast<double>(v) * v;
+                }
+                float sq_total = wg_sum_reduce(item, reduce, static_cast<float>(sq_partial));
+                float rstd = 0.0f;
+                if (lid == 0) {
+                    rstd = 1.0f / std::sqrt(static_cast<double>(sq_total) / hidden + eps);
+                    reduce[0] = rstd;
+                }
+                sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                rstd = reduce[0];
+                const float* shift_row = raw_adaln + static_cast<size_t>(mr) * (2 * static_cast<size_t>(hidden));
+                const float* scale_row = shift_row + hidden;
+                // ---- each WI computes its element ----
+                for (int32_t c = static_cast<int32_t>(lid); c < hidden; c += static_cast<int32_t>(wg_size)) {
+                    float v = static_cast<float>(xr[c]);
+                    float wf = static_cast<float>(norm_w[c]);
+                    float norm_bf16 = (float)(__hip_bfloat16)((v * rstd) * wf);
+                    float sc_bf16 = (float)(__hip_bfloat16)(1.0f + scale_row[c]);
+                    float prod_bf16 = (float)(__hip_bfloat16)(norm_bf16 * sc_bf16);
+                    float res_bf16 = (float)(__hip_bfloat16)(prod_bf16 + shift_row[c]);
+                    orow[c] = res_bf16;
+                }
+            });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 7) Fused final gather+linear: gather mod_buf rows via dlist -> fp32 linear
+//    [n, hidden] x [OUT, hidden] -> [n, OUT]. One work-item per output element.
+// ---------------------------------------------------------------------------
+sycl::event launch_fused_final_gather_linear(
+    queue& q, const float* mod_buf, const int32_t* dlist,
+    int32_t base, int32_t n, int32_t hidden, const float* wt,
+    const float* bt, float* out, int32_t OUT) {
+    const int64_t total = static_cast<int64_t>(n) * OUT;
+    return q.submit([&](handler& h) {
+        h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+            const int64_t t = id[0];
+            const int32_t i = (int32_t)(t / OUT);
+            const int32_t ncol = (int32_t)(t % OUT);
+            const int32_t grow = dlist[base + i];
+            const float* hrow = mod_buf + static_cast<size_t>(grow) * hidden;
+            float acc = bt ? bt[ncol] : 0.0f;
+            const float* wr = wt + static_cast<size_t>(ncol) * hidden;
+            for (int32_t k = 0; k < hidden; ++k) {
+                acc += hrow[k] * wr[k];
+            }
+            out[static_cast<size_t>(i) * OUT + ncol] = acc;
+        });
+    });
+}
+
+}  // namespace detail_kernels
+
+}  // namespace xpu_dit_perf_opt
+

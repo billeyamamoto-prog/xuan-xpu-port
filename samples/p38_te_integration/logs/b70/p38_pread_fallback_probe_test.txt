@@ -1,0 +1,7 @@
+[mmap] rss before probe: 3560 kB (hwm 3432 kB)
+[mmap] probe ok=1 err=[<unset>] time=0.002 s mmap_used=0
+[mmap] rss after probe:  4324 kB (hwm 4324 kB)
+[mmap] layers=50 hidden=5120 q=8192 kv=1024 inter=25600 heads=64 kvh=8 hd=128 vocab=151936 gs=256 mode=unnormalized_hidden_after_layer_50
+[spot] model.layers.0.self_attn.q_proj.weight n=41943040 fnv=7bcd595cc763e00d want=7bcd595cc763e00d MATCH time=0.017 s
+[spot] model.layers.25.self_attn.o_proj.weight_scale n=20480 fnv=22a1621a48cc728b want=22a1621a48cc728b MATCH time=0.001 s
+[mmap] rss after:        4532 kB (hwm 45080 kB)

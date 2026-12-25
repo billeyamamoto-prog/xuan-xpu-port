@@ -1,0 +1,29 @@
+{
+  "note": "Phase-12 Spark/Sol XPU prototype (xuan fixed-64-block Sol semantics, NOT official Spark-H3 Reblock/Reweight). All numbers B70 (Arc Pro B70), oneAPI 2026.2.1, owner venv read-only. One in-order sycl::queue per process; kernels only get device USM pointers (host I/O via sycl::malloc_host staging). See XPU_PORT_PHASE12.md.",
+  "correctness_vs_torch_xuan_ref": {
+    "synthetic_S256_H8": {"topk_1.0_cap0_all_exact": {"SYCL_vs_xuan_ref_relL2": 0.0021684}, "topk_1.0_cap1": 0.0021576, "topk_0.5_cap1": 0.0021413, "topk_0.2_cap1": 0.0021297, "topk_0.1_cap1": 0.0021297},
+    "synthetic_S1024_H8": {"topk_1.0_cap0_all_exact": 0.0022282, "topk_1.0_cap1": 0.0022208, "topk_0.5_cap1": 0.0021622, "topk_0.2_cap1": 0.0020719, "topk_0.1_cap1": 0.0020475},
+    "semantics": {"partial_block_S884_topk0.2": 0.0015758, "partial_block_S884_topk0.5": 0.0020046, "partial_block_S884_topk0.1": 0.001316, "topk0_S256": 0.0019872, "sink01_S256": 0.0023024, "notail_S256": 0.0023404, "topk1_cap_S256": 0.0023045, "S_q64_S_kv884_finite": true},
+    "real_layer0_qkv_S884_H56_f16_in_dense_xpu_vs_torch_fp32_relL2": 8.8e-07,
+    "real_layer0_qkv_S884_vs_torch_fp32_dense": {"topk_1.0_cap0_all_exact": 0.00030534, "topk_1.0_cap1": 0.014143, "topk_0.5_cap1": 0.072436, "topk_0.2_cap1": 0.20334, "topk_0.1_cap1": 0.29365},
+    "real_layer0_qkv_S884_vs_xuan_ref": {"topk_1.0_cap0": 0.00030534, "topk_1.0_cap1": 0.0003052, "topk_0.5_cap1": 0.00032474, "topk_0.2_cap1": 0.00034855, "topk_0.1_cap1": 0.00037092},
+    "phase10_spark_ref_py_S884_for_contrast": {"topk_1.0": 3.15e-07, "topk_0.5": 0.0891, "topk_0.2": 0.2168, "topk_0.1": 0.2489}
+  },
+  "p10_integration_1layer_dense_vs_spark_video_relL2": {"S884": {"topk0.5": 0.02594, "topk0.2": 0.15637, "topk0.1": 0.20159}, "S4838": {"topk0.2": 0.068257}, "S37740": {"topk0.5": 0.09758, "topk0.2": 0.11351, "topk0.1": 0.12451}, "S149184": {"topk0.2": 0.1221}},
+  "p10_integration_1layer_audio_relL2": {"S884": {"topk0.2": 0.006216}, "S4838": {"topk0.2": 0.005897}, "S37740": {"topk0.2": 0.022898}, "S149184": {"topk0.2": 0.085571}},
+  "p10_timing_final_build_ms": {
+    "S884_chunk1024": {"dense_1layer": {"blocks": 157.3, "attn": 1.226, "kv": 97.1, "mlp": 49.6, "ws_mib": 183.3}, "dense_3layers": {"blocks": 170.2, "attn": 3.54}, "spark_1layer": {"blocks": 894.6, "attn": 332.4, "spark_jit_firstcall_kv": 396.8, "kv": 104.7, "mlp": 50.5, "ws_mib": 209.4}, "spark_10layers": {"blocks": 1034.0, "attn": 430.5, "kv": 120.2, "mlp": 65.3}},
+    "S4838_chunk8192": {"dense_1layer": {"blocks": 252.9, "attn": 9.109}, "dense_2layers": {"blocks": 284.4, "attn": 18.3}, "spark_1layer": {"blocks": 1115.3, "attn": 471.6}, "spark_2layers": {"blocks": 1307.5, "attn": 633.2}},
+    "S37740_chunk8192": {"dense_1layer": {"blocks": 737.6, "attn": 331.4}, "dense_2layers": {"blocks": 1232.7, "attn": 658.1}, "spark_1layer": {"blocks": 6712.5, "attn": 5908.2, "spark_kv_jit": 393.1}, "spark_2layers": {"blocks": 15410.0, "attn": 14417.0}, "ws_mib": {"dense": 2807.0, "spark": 3994.5}, "monitor_peak_mib_sampled": {"dense": 5202, "spark": 6763}},
+    "S149184_chunk2048": {"dense_1layer": {"blocks": 6063.4, "attn": 5103.4, "ws_mib": 6009.1}, "spark_1layer": {"blocks": 82696.6, "attn": 81326.8, "ws_mib": 7546.5}, "monitor_peak_mib_sampled": {"dense": 8776, "spark": 10313}}
+  },
+  "steady_state_per_layer_derivation": {
+    "S884": {"dense_ms_per_layer": 6.5, "spark_ms_per_layer": 15.5, "spark_attn_ms_per_layer": 10.9, "dense_attn_ms_per_layer": 1.16, "ratio_spark_over_dense_attn": 9.4},
+    "S4838": {"dense_ms_per_layer": 31.5, "spark_ms_per_layer": 192.2, "spark_attn_ms_per_layer": 161.6, "dense_attn_ms_per_layer": 9.1, "ratio": 17.8},
+    "S37740": {"dense_ms_per_layer": 495.0, "spark_ms_per_layer": 8698.0, "spark_attn_ms_per_layer": 8509.0, "dense_attn_ms_per_layer": 327.0, "ratio": 26.0},
+    "S149184": {"dense_ms_per_layer_phase10": 5880.0, "dense_attn_ms_per_layer_phase10": 5130.0, "spark_attn_extrapolated_quadratic_ms_per_layer": 136000}
+  },
+  "sidecar_per_call_probe_ms": {"q1024_kv1024_H56": 0.6046, "q2048_kv37740_H56_dense_p10_chunk": 15.6077, "q64_kv320_Hq1_Hkv1": 0.0206, "q64_kv1024_Hq1": 0.047, "q64_kv19200_Hq1": 0.69, "q2048_kv320_Hq56": 0.171, "q256_kv1024_Hq1": 0.0455},
+  "codegen_finding": "Including attn_spark_xpu.cpp in the same translation unit as the p6/p5 dense ESIMD code slowed the dense KV pass ~4.7x (kv 97 -> 461 ms at S=884 chunk 1024, dense path P10_ATTN unset); building the Spark module as a separate TU (attn_spark_xpu_api.h) restores it (kv 117 ms). See XPU_PORT_PHASE12.md section 5.",
+  "limits": ["xuan fixed-64-block Sol variant only (no official Spark-H3 Reblock/Reweight, no anchor summary / log-mass bias)", "the self-written XMX 16x16x16 block-sparse main kernel is ~0.4-0.8 TOPS class -> slower than the dense omni lgrf_sdp fp16 sidecar at all tested S (9x @884, 18x @4838, 26x @37740 steady-state)", "sidecar per-(h,qb) compacted-KV alternative was estimated (20.6 us/call at q64 kv320) -> 33k calls at S=37740 => ~0.68 s/layer vs dense 0.33 s/layer: no gain either", "sinks: implemented via SPARK_SINK0/SPARK_SINK1 (xuan sink_kv0/1); not tested in p10", "no end-to-end sampling run with Spark (only 1-10 layer forwards + microbench)"]
+}

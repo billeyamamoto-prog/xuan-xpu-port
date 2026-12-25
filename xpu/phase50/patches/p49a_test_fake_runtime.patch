@@ -1,0 +1,81 @@
+--- a/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp
++++ b/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <fstream>
+@@ -697,6 +698,24 @@
+     if (g_fake.fail_at == 1) { g_fake.err = "fake reset failed"; return -1; }
+     return 0;
+ }
++// f32 -> bf16 RNE bits: the real p6 ABI moves bf16 BIT buffers for
++// p6_upload's x and p6_embed_batch's kind-2 input / every output, so the
++// fake runtime mimics exactly that (phase 49: the fake previously used float
++// buffers and thereby validated the adapter's wrong f32 assumption).
++static uint16_t fake_bf16_bits(float x) {
++    uint32_t u;
++    std::memcpy(&u, &x, 4);
++    if ((u & 0x7f800000u) == 0x7f800000u) return static_cast<uint16_t>(u >> 16);
++    const uint32_t lsb = (u >> 16) & 1u;
++    u += 0x7fffu + lsb;
++    return static_cast<uint16_t>(u >> 16);
++}
++static float fake_bf16_to_f32(uint16_t h) {
++    uint32_t u = static_cast<uint32_t>(h) << 16;
++    float f;
++    std::memcpy(&f, &u, 4);
++    return f;
++}
+ static int fake_upload(void*, const void* x_bf16, const int32_t* seg, int nseg,
+                        int M, const float* tvals, const float* cosf,
+                        const float* sinf) {
+@@ -704,8 +723,11 @@
+     g_fake.last_nseg = nseg;
+     g_fake.last_triples.assign(seg, seg + static_cast<size_t>(nseg) * 3);
+     g_fake.last_tvals.assign(tvals, tvals + static_cast<size_t>(M));
+-    const float* xf = static_cast<const float*>(x_bf16);
+-    g_fake.last_x.assign(xf, xf + static_cast<size_t>(g_fake.last_S) * 5376);
++    // p6_upload h2d's S*5376*2 bytes: x is a raw bf16 bit array [S, 5376].
++    const uint16_t* xb = static_cast<const uint16_t*>(x_bf16);
++    g_fake.last_x.clear();
++    for (size_t i = 0; i < static_cast<size_t>(g_fake.last_S) * 5376; ++i)
++        g_fake.last_x.push_back(fake_bf16_to_f32(xb[i]));
+     g_fake.upload_rope_nonnull = (cosf != nullptr && sinf != nullptr);
+     if (cosf && sinf) {
+         g_fake.last_cos.assign(cosf, cosf + static_cast<size_t>(g_fake.last_S) * 48);
+@@ -720,15 +742,25 @@
+                             void* out, double*) {
+     g_fake.embeds++; g_fake.last_kind = kind; g_fake.last_nrows = n;
+     if (g_fake.n_embed_kinds < 8) g_fake.embed_kinds[g_fake.n_embed_kinds++] = kind;
+-    const float* in = static_cast<const float*>(rows);
+-    g_fake.last_embed_rows.assign(in, in + static_cast<size_t>(n) *
+-        static_cast<size_t>(kind == 2 ? 5120 : (kind == 0 ? 96 : 32)));
+-    float* o = static_cast<float*>(out);
++    // kind 0/1 read f32 rows (n*96 / n*32); kind 2 reads raw bf16 bits
++    // (n*5120*2 bytes) — decode both to f32 for the record.
++    g_fake.last_embed_rows.clear();
++    const size_t in_cols = static_cast<size_t>(kind == 2 ? 5120 : (kind == 0 ? 96 : 32));
++    if (kind == 2) {
++        const uint16_t* in = static_cast<const uint16_t*>(rows);
++        for (size_t i = 0; i < static_cast<size_t>(n) * in_cols; ++i)
++            g_fake.last_embed_rows.push_back(fake_bf16_to_f32(in[i]));
++    } else {
++        const float* in = static_cast<const float*>(rows);
++        g_fake.last_embed_rows.assign(in, in + static_cast<size_t>(n) * in_cols);
++    }
++    // out is a raw bf16 bit array [n, 5376] (p6 d2h's n*5376*2 bytes).
++    uint16_t* o = static_cast<uint16_t*>(out);
+     for (int r = 0; r < n; ++r)
+         for (int c = 0; c < 5376; ++c)
+-            o[static_cast<size_t>(r) * 5376 + c] =
++            o[static_cast<size_t>(r) * 5376 + c] = fake_bf16_bits(
+                 static_cast<float>(kind) + 0.001f * static_cast<float>(r) +
+-                0.000001f * static_cast<float>(c);
++                0.000001f * static_cast<float>(c));
+     if (g_fake.fail_at == 3) { g_fake.err = "fake embed failed"; return -1; }
+     return 0;
+ }

@@ -1,0 +1,6 @@
+=== p54 cell env 2026-12-25T05:15:27+08:00 ===
+work=/tmp/xuan-xpu-p54/work build=/tmp/xuan-xpu-p54/build venv=/home/imbelliz/h3-intel/.venv-xpu/bin/python
+vscale=0.000244140625 chunk=8192 nlayers=50 seed=4242 sampler=res_multistep steps=8
+P11_ATTN_BACKEND=new P11_ATTN_KV=<unset> P11_ATTN_SELFTEST=<unset>
+dit-lib md5: 9f7524fe5de0b80aee95b934390b3b3a  /tmp/xuan-xpu-p54/build/libp10dit.so
+torch 2.15.0+xpu xpu True Intel(R) Arc(TM) Pro B70 Graphics

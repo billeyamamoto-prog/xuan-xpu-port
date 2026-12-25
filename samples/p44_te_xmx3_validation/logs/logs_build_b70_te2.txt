@@ -1,0 +1,16 @@
+[  0%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/sycl_kernels.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/xmx_fastpath.cpp.o
+/tmp/xuan-xpu-p44/snap/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:63:14: warning: unused function 'read_elem_f32' [-Wunused-function]
+   63 | inline float read_elem_f32(const uint8_t* base, int dt, size_t idx) {
+      |              ^~~~~~~~~~~~~
+1 warning generated.
+[ 33%] Linking CXX static library libxpu_qwen3vl_encoder_host.a
+[100%] Built target xpu_qwen3vl_encoder_host
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/sycl_kernels.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/xmx_fastpath.cpp.o
+[ 66%] Linking CXX static library libxpu_qwen3vl_encoder_sycl.a
+[100%] Built target xpu_qwen3vl_encoder_sycl
+[ 75%] Built target xpu_xmx_kernels_host
+[100%] Built target xpu_xmx_kernels_test

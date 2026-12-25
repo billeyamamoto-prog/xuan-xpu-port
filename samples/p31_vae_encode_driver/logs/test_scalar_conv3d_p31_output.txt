@@ -1,0 +1,1 @@
+scalar_causal_conv3d C=128 T=17 H=32 W=32 out[17,32,32] ms=55.4

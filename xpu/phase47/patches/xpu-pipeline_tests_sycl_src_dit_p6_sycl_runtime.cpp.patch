@@ -1,0 +1,155 @@
+--- a/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp	2026-12-24 14:12:08.436148621 +0800
++++ b/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp	2026-12-24 16:11:08.790344224 +0800
+@@ -54,6 +54,10 @@
+ int p6_text_rope(int h, int n_text, const float* cosf, const float* sinf);
+ int p6_forward(int h, const int32_t* vid_rows, int nv, const int32_t* aud_rows,
+                int na, void* out_video_f32, void* out_audio_f32, double* ms);
++// phase 47 (additive): release the p6 device weight tensors (the validated
++// p6_close only frees top-level scratch; the staged pipeline frees the DiT
++// weights at the DiT stage boundary).
++void p6_release_weights(int h);
+ #ifdef P6DIT_USE_P13B_FP
+ int p13b_open(const char* ckpt, int nlayers, int with_top);
+ void p13b_close(int h);
+@@ -70,10 +74,104 @@
+     bool fp = false;
+     float inv_freq[16] = {0};
+     bool have_inv_freq = false;
++    size_t weights_bytes = 0;   // phase 47: safetensors payload bytes (plan)
+ };
+ 
+ RtState g_state;
+ 
++// phase 47 (item 134): plan measurement helper.  Read the safetensors header
++// only (no mmap of the 21 GB file) and sum the tensor payload bytes that the
++// p6 loader actually allocates on the device: the 50 block weights + top
++// layer + cond weights + adaln_t_table.  We use a conservative HEADER SUM of
++// all tensor payloads (the checkpoint is a DiT-only pruned int8 file: its
++// tensors are the ones p6 loads plus the always-resident rope.inv_freq and
++// small metadata; the delta vs the exact p6 loader list is < 1 MiB).  The
++// measured peak (20,943 MiB at S=11) is compared with this number in the
++// report.
++static size_t read_weights_bytes(const char* path) {
++    if (!path) return 0;
++    FILE* f = std::fopen(path, "rb");
++    if (!f) return 0;
++    unsigned char hb[8];
++    if (std::fread(hb, 1, 8, f) != 8) { std::fclose(f); return 0; }
++    uint64_t hlen = 0;
++    for (int i = 7; i >= 0; --i) hlen = (hlen << 8) | hb[i];
++    if (hlen < 2 || hlen > (64ull << 20)) { std::fclose(f); return 0; }
++    std::string hdr(static_cast<size_t>(hlen), '\0');
++    if (std::fread(hdr.data(), 1, hdr.size(), f) != hdr.size()) { std::fclose(f); return 0; }
++    std::fclose(f);
++    // Sum every "data_offsets":[a,b] payload in the header.  The header is a
++    // JSON object mapping tensor name -> {"dtype":..,"shape":[..],"data_offsets":[a,b]}.
++    size_t total = 0;
++    const std::string key = "\"data_offsets\"";
++    size_t pos = 0;
++    while ((pos = hdr.find(key, pos)) != std::string::npos) {
++        size_t ob = hdr.find('[', pos);
++        if (ob == std::string::npos) break;
++        const char* p = hdr.c_str() + ob + 1;
++        char* e = nullptr;
++        const long long a = std::strtoll(p, &e, 10);
++        if (e == p) { pos = ob + 1; continue; }
++        p = e;
++        while (*p == ',' || *p == ' ') ++p;
++        const long long b = std::strtoll(p, &e, 10);
++        if (e == p || b < a) { pos = ob + 1; continue; }
++        total += static_cast<size_t>(b - a);
++        pos = e - hdr.c_str();
++    }
++    return total;
++}
++
++// phase 47: p13b fp scratch (p13b_open allocates wscratch [28672,5376] bf16 +
++// hmat [256,256] f32) + the p6 activation workspace sizing formula:
++//   x [S,5376] bf16, qkv [S,21504] bf16, attn [S,7168] bf16, fc1 [S,14336] bf16,
++//   delta [S,5376] bf16, qi8 [S,21504] int8, qscale [S] f32, mod_row/final_mod_row
++//   [S] i32, mod6 6*3*5376 bf16, raw_adaln 3*5376 f32, te [M*3,5376] f32,
++//   cosf/sinf [S,48] f32, tvals [M] f32
++// plus the embed scratch (text n*5120 bf16 + n*5376 bf16 -> ~0.1 GiB max for
++// n=3; cond rows small).  This mirrors p6 alloc_ws() + p13b scratch.
++static constexpr size_t kP13bWscratchBytes = 28672ull * 5376ull * 2ull;
++static constexpr size_t kP13bHmatBytes = 256ull * 256ull * 4ull;
++static size_t p6_workspace_bytes(int32_t S, int32_t M) {
++    if (S <= 0) S = 1;
++    if (M <= 0) M = 2;
++    const size_t s = static_cast<size_t>(S);
++    const size_t m = static_cast<size_t>(M);
++    size_t b = 0;
++    // p5_dit_run.cpp alloc_ws(): HIDDEN=5376, INNER=7168, FFN=14336,
++    // ADALN_N=96768 (= 6*3*HIDDEN), qkv 3*INNER=21504.
++    b += s * 5376ull * 2ull;      // x bf16
++    b += s * 21504ull * 2ull;     // qkv bf16 (3*INNER)
++    b += s * 7168ull * 2ull;      // attn bf16 (INNER)
++    b += s * 28672ull * 2ull;     // fc1 bf16 (2*FFN)
++    b += s * 5376ull * 2ull;      // delta bf16
++    b += s * 21504ull * 1ull;     // qi8 int8
++    b += s * 4ull;                // qscale f32
++    b += s * 4ull;                // mod_row i32
++    b += s * 4ull;                // final_mod_row i32
++    b += 6ull * m * 3ull * 5376ull * 2ull;  // mod6 bf16 [6][M*3][HIDDEN]
++    b += m * 3ull * 96768ull * 4ull;        // raw_adaln f32 [M][3][ADALN_N]
++    b += m * 8ull * 4ull;                   // te f32 [M][8]
++    b += s * 48ull * 4ull * 2ull; // cosf/sinf f32 [S,48]
++    b += m * 4ull;                // tvals f32
++    return b;
++}
++
++static size_t rt_plan_device_bytes(void*, const char* ckpt, int32_t S,
++                                   int32_t M) {
++    size_t total = 0;
++    // weights bytes: from the header scan of the checkpoint (cached after
++    // open; a fresh scan when called at probe time before open).
++    if (ckpt && g_state.weights_bytes == 0) g_state.weights_bytes = read_weights_bytes(ckpt);
++    if (g_state.weights_bytes > 0) total = g_state.weights_bytes;
++    total += kP13bWscratchBytes + kP13bHmatBytes;
++    total += p6_workspace_bytes(S, M);
++    // small fixed cond/label margin (cond embed scratch M=4 rows, label tables)
++    total += 8ull * 1024ull * 1024ull;
++    return total;
++}
++
++
+ // Minimal safetensors header scan for rope.inv_freq (f32 [16]): the file is
+ // 8-byte little-endian header length + JSON header (names, dtype, shape,
+ // data_offsets).  We only need this one tensor; read it with pread and do not
+@@ -143,6 +241,7 @@
+     g_state.fp = false;
+ #endif
+     g_state.have_inv_freq = read_rope_inv_freq(ckpt, g_state.inv_freq);
++    g_state.weights_bytes = read_weights_bytes(ckpt);
+     if (user_io) *user_io = &g_state;
+     return 0;
+ }
+@@ -156,8 +255,19 @@
+     RtState* s = static_cast<RtState*>(user);
+     if (!s || s->h < 0) return 0;
+ #ifdef P6DIT_USE_P13B_FP
+-    if (s->fp) { p13b_close(s->h); s->h = -1; return 0; }
++    if (s->fp) {
++        // phase 47: p13b scratch -> p6 weights -> p6 top-level scratch: the
++        // staged pipeline needs the ~19.5 GiB DiT weights released at the DiT
++        // stage boundary (p6_release_weights is the additive release added
++        // for phase 47; p6_close remains the validated top-level free).
++        p13b_close(s->h);
++        p6_release_weights(s->h);
++        p6_close(s->h);
++        s->h = -1;
++        return 0;
++    }
+ #endif
++    p6_release_weights(s->h);
+     p6_close(s->h);
+     s->h = -1;
+     return 0;
+@@ -216,6 +326,7 @@
+         r.forward = rt_forward;
+         r.forward_fp = nullptr;   // rt_forward dispatches to p13b when built
+         r.rope_inv_freq = rt_rope_inv_freq;
++        r.plan_device_bytes = rt_plan_device_bytes;
+         r.last_error = rt_last_error;
+         r.user = &g_state;
+         return r;

@@ -1,0 +1,12 @@
+=== p72 minimal-harness run 2026-12-25T18:16:56+08:00 ===
+bin=/tmp/xuan-xpu-p72/bin/xpu_p72_minharness_native md5=96a88349ddb3b64b93bf6c9b72e78df7  /tmp/xuan-xpu-p72/bin/xpu_p72_minharness_native
+src md5=3a9c688eb0bc7312e72926c0bcaa9085  /tmp/xuan-xpu-p72/src/xpu_p57_fused_small_test.cpp
+module md5=fe32db169cfb27d5542a76a73d1e52f1  /tmp/xuan-xpu-p72/src/dit_perf_opt.cpp
+hpp md5=3677dad657e1721e0115bb63016473aa  /tmp/xuan-xpu-p72/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=1 P66_PROFILE_VERBOSE=1 P66_PROFILE_MAIN=1 P68_OPT_FAST=1 P68_OPT_TILE=1 P71_OPT_PAR=1 P68_OPT_WARMUP=1 P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072 P66_SCALAR_GEMM=<unset> P67_F32_FC1_OUT=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --repeat 2 --dump-rows
+ph72: P71 lane0-parallel + warm-up (same env as p71) + warm-vs-cold harness --repeat 2 (1st call = cold, extra calls = warm; timing only, parity from 1st call); (prev ph71: p68c fast epilogue (P68_OPT_FAST=1) + p70 bot-2 PHASE70 lane0 WG-parallel (P71_OPT_PAR=1: ConvRot butterfly WG-parallel, rowmax WG tree reduce, RoPE WG/(row,head)+lane parallel, 32-WI WG / 256 B SLM/WG) + GEMM warm-up (P68_OPT_WARMUP=1, before timed tile loop); (prev: ph70: p68c fast epilogue (P68_OPT_FAST default 1 here; bot-2 sw_temp global f32 + groupbuf ~1KB SLM; implies compact prologue) + p69 runtime SLM cap query + P69_KV_SLM_CAP=65536 (KV rt=32) / P69_MLP_SLM_CAP=131072 (MLP rt=64, 1 tile at R=64)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

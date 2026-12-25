@@ -1,0 +1,186 @@
+diff -ruN a/xpu-xmx-kernels/CMakeLists.txt b/xpu-xmx-kernels/CMakeLists.txt
+--- a/xpu-xmx-kernels/CMakeLists.txt	2026-12-22 22:12:58.000000000 +0000
++++ b/xpu-xmx-kernels/CMakeLists.txt	2026-12-23 04:05:19.000000000 +0000
+@@ -31,8 +31,8 @@
+ # SYCL device build — on B70 with oneAPI DPC++ 2026.2 / oneDNN 2026.1:
+ #   icpx -fsycl -O3 -std=c++20 ...
+ # Replace the host reference stubs in src/* with real SYCL joint_matrix /
+-// oneDNN device kernels. oneDNN 2026.1 provides BF16 matmul/convolution
+-// primitives with FP32 accumulation.
++# oneDNN device kernels. oneDNN 2026.1 provides BF16 matmul/convolution
++# primitives with FP32 accumulation.
+ # ---------------------------------------------------------------------------
+ option(XPU_BUILD_SYCL "Build SYCL device kernels (requires DPC++/oneAPI)" OFF)
+ if(XPU_BUILD_SYCL)
+diff -ruN a/xpu-xmx-kernels/include/xmx_compat.hpp b/xpu-xmx-kernels/include/xmx_compat.hpp
+--- a/xpu-xmx-kernels/include/xmx_compat.hpp	2026-12-22 22:09:14.000000000 +0000
++++ b/xpu-xmx-kernels/include/xmx_compat.hpp	2026-12-23 05:01:23.000000000 +0000
+@@ -19,6 +19,7 @@
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+ };
++#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+ #endif
+ 
+ // Portable f32 <-> bf16 (round-to-nearest-even, matches xuan bf16_round_f32).
+@@ -44,8 +45,12 @@
+     return __hip_bfloat16(f32_to_bf16_rne(v));
+ }
+ 
+-// Minimal sycl::queue forward declaration when SYCL headers are unavailable.
+-#if !defined(__has_include) || !__has_include(<sycl/sycl.hpp>)
++// sycl::queue: use <sycl/sycl.hpp> when it is available (real oneAPI on B70,
++// or the superbuild host stub xpu-superbuild/common/sycl/sycl.hpp); otherwise
++// fall back to a minimal forward declaration.
++#if defined(__has_include) && __has_include(<sycl/sycl.hpp>)
++#include <sycl/sycl.hpp>
++#else
+ namespace sycl {
+ class queue {
+ public:
+diff -ruN a/xpu-xmx-kernels/tests/test_xmx_kernels.cpp b/xpu-xmx-kernels/tests/test_xmx_kernels.cpp
+--- a/xpu-xmx-kernels/tests/test_xmx_kernels.cpp	2026-12-23 01:49:16.000000000 +0000
++++ b/xpu-xmx-kernels/tests/test_xmx_kernels.cpp	2026-12-23 05:03:21.000000000 +0000
+@@ -26,6 +26,13 @@
+ 
+ static void section(const char* name) { std::printf("=== %s ===\n", name); }
+ 
++static sycl::queue q_local;  // host reference path: queue argument unused
++static std::vector<float> to_f32(const std::vector<__hip_bfloat16>& v) {
++    std::vector<float> out(v.size());
++    for (size_t i = 0; i < v.size(); ++i) out[i] = bf16_to_f32(v[i].bits);
++    return out;
++}
++
+ static float rel_l2(const float* a, const float* b, size_t n) {
+     double sa = 0.0, sb = 0.0;
+     for (size_t i = 0; i < n; ++i) {
+@@ -46,14 +53,19 @@
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     section("bf16 RNE");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(0.5f)) - 0.0f) < 1e-6f,
+-          "bf16_rne(0.5)==0 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.5f)) - 2.0f) < 1e-6f,
+-          "bf16_rne(1.5)==2 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(2.5f)) - 2.0f) < 1e-6f,
+-          "bf16_rne(2.5)==2 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(3.5f)) - 4.0f) < 1e-6f,
+-          "bf16_rne(3.5)==4 (even)");
++    // 0.5 / 1.5 / 2.5 / 3.5 are exactly representable in bf16 (round-trip).
++    // Ties-to-even is exercised at the bf16 ulp boundary near 1.0 (ulp 2^-7):
++    // 1+2^-8 -> 0x3F80 (even), 1+2^-7+2^-8 -> 0x3F82 (even).
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(0.5f)) - 0.5f) < 1e-6f,
++          "bf16_rne(0.5)==0.5 exact");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.5f)) - 1.5f) < 1e-6f,
++          "bf16_rne(1.5)==1.5 exact");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(2.5f)) - 2.5f) < 1e-6f,
++          "bf16_rne(2.5)==2.5 exact");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(3.5f)) - 3.5f) < 1e-6f,
++          "bf16_rne(3.5)==3.5 exact");
++    check(f32_to_bf16_rne(1.00390625f) == 0x3F80u, "bf16_rne tie -> even (1.0)");
++    check(f32_to_bf16_rne(1.01171875f) == 0x3F82u, "bf16_rne tie -> even (1.015625)");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+ 
+@@ -86,7 +98,7 @@
+     bool ok = kerns.conv3d_bf16(input.data(), N, C, T, H, W,
+                                 weight.data(), Cout, Kt, Kh, Kw,
+                                 bias.data(), output.data(), oT, oH, oW,
+-                                sycl::queue{}, nullptr);
++                                q_local, nullptr);
+     check(ok && oT > 0 && oH > 0 && oW > 0, "conv3d_bf16 runs");
+ 
+     // Reference
+@@ -99,7 +111,7 @@
+             for (int32_t t = 0; t < oT; ++t)
+                 for (int32_t y = 0; y < oH; ++y)
+                     for (int32_t x = 0; x < oW; ++x) {
+-                        float acc = bias_f[oc];
++                        float acc = bf16_to_f32(bias[oc].bits);
+                         for (int32_t ic = 0; ic < C; ++ic)
+                             for (int32_t kt = 0; kt < Kt; ++kt)
+                                 for (int32_t kh = 0; kh < Kh; ++kh)
+@@ -109,14 +121,14 @@
+                                             (t + kt) * in_plane + (y + kh) * W + (x + kw);
+                                         const size_t widx =
+                                             ((size_t)oc * C + ic) * kv + kt * Kh * Kw + kh * Kw + kw;
+-                                        acc += input_f[iidx] * weight_f[widx];
++                                        acc += bf16_to_f32(input[iidx].bits) *
++                                               bf16_to_f32(weight[widx].bits);
+                                     }
+                         const size_t oidx =
+-                            ((size_t)n * Cout + oc) * out_vol + t * out_plane + y * out_W + x;
++                            ((size_t)n * Cout + oc) * out_vol + t * out_plane + y * oW + x;
+                         out_ref[oidx] = bf16_to_f32(f32_to_bf16_rne(acc));
+                     }
+-    float rl2 = rel_l2(out_ref.data(),
+-                       reinterpret_cast<const float*>(output.data()),
++    float rl2 = rel_l2(out_ref.data(), to_f32(output).data(),
+                        static_cast<size_t>(N) * Cout * out_vol);
+     std::printf("  conv3d relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "conv3d relL2 < 1e-3");
+@@ -150,25 +162,25 @@
+     bool ok = kerns.conv1d_bf16(input.data(), N, C, L,
+                                 weight.data(), Cout, Kw,
+                                 bias.data(), output.data(), oL,
+-                                sycl::queue{}, nullptr);
++                                q_local, nullptr);
+     check(ok && oL == L - Kw + 1, "conv1d_bf16 runs");
+ 
+     std::vector<float> out_ref(N * Cout * oL, 0.0f);
+     for (int32_t n = 0; n < N; ++n)
+         for (int32_t oc = 0; oc < Cout; ++oc)
+             for (int32_t l = 0; l < oL; ++l) {
+-                float acc = bias_f[oc];
++                float acc = bf16_to_f32(bias[oc].bits);
+                 for (int32_t ic = 0; ic < C; ++ic)
+                     for (int32_t k = 0; k < Kw; ++k) {
+                         const size_t iidx = (size_t)n * C * L + ic * L + l + k;
+                         const size_t widx = (size_t)oc * C * Kw + ic * Kw + k;
+-                        acc += input_f[iidx] * weight_f[widx];
++                        acc += bf16_to_f32(input[iidx].bits) *
++                               bf16_to_f32(weight[widx].bits);
+                     }
+                 out_ref[(size_t)n * Cout * oL + oc * oL + l] =
+                     bf16_to_f32(f32_to_bf16_rne(acc));
+             }
+-    float rl2 = rel_l2(out_ref.data(),
+-                       reinterpret_cast<const float*>(output.data()),
++    float rl2 = rel_l2(out_ref.data(), to_f32(output).data(),
+                        static_cast<size_t>(N) * Cout * oL);
+     std::printf("  conv1d relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "conv1d relL2 < 1e-3");
+@@ -217,10 +229,9 @@
+         act.data(), M, K, a_scale.data(),
+         w.data(), w_scale.data(),
+         bias.data(), out.data(), N,
+-        sycl::queue{}, nullptr);
++        q_local, nullptr);
+     check(ok, "gemm_int8_bf16_out runs");
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(out_ref.data()),
+-                       reinterpret_cast<const float*>(out.data()),
++    float rl2 = rel_l2(to_f32(out_ref).data(), to_f32(out).data(),
+                        static_cast<size_t>(M) * N);
+     std::printf("  gemm_int8_bf16_out relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "gemm_int8_bf16_out relL2 < 1e-3");
+@@ -240,15 +251,14 @@
+     float alpha = 2.0f;
+     for (int64_t i = 0; i < n; ++i) {
+         input_f[i] = dist(rng); input[i].bits = f32_to_bf16_rne(input_f[i]);
+-        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(input_f[i] +
+-            (1.0f / alpha) * std::sin(alpha * input_f[i])));
++        out_ref[i].bits = f32_to_bf16_rne(bf16_to_f32(input[i].bits) +
++            (1.0f / alpha) * std::sin(alpha * bf16_to_f32(input[i].bits)));
+     }
+     XmxKernels kerns(XmxConfig{});
+     bool ok = kerns.snake_bf16(input.data(), output.data(), n, alpha,
+-                               sycl::queue{}, nullptr);
++                               q_local, nullptr);
+     check(ok, "snake_bf16 runs");
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(out_ref.data()),
+-                       reinterpret_cast<const float*>(output.data()), n);
++    float rl2 = rel_l2(to_f32(out_ref).data(), to_f32(output).data(), n);
+     std::printf("  snake relL2 = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "snake relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);

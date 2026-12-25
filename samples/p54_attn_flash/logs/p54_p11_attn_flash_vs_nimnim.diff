@@ -1,0 +1,300 @@
+--- nimnim_in/src/p11_attn_flash.cpp	2026-12-25 04:01:47.000000000 +0800
++++ site/phase10/p11_attn_flash.cpp	2026-12-25 04:54:40.070008226 +0800
+@@ -50,6 +50,8 @@
+ #include "p11_attn_flash.hpp"
+ 
+ #include <sycl/sycl.hpp>
++#include <sycl/ext/oneapi/matrix/matrix-unified.hpp>
++#include <sycl/group_algorithm.hpp>
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -121,33 +123,71 @@
+ #if defined(__SYCL_DEVICE_ONLY__)
+ namespace jmns = sycl::ext::oneapi::experimental::matrix;
+ 
++// Local/global address-space casts (the 2026.2 joint_matrix_load/store take a
++// decorated multi_ptr; SLM pointers stay local_space, device pointers global).
++template <typename T>
++inline auto jm_global_ptr(const T* p) {
++    return sycl::address_space_cast<sycl::access::address_space::global_space,
++                                    sycl::access::decorated::yes>(p);
++}
++template <typename T>
++inline auto jm_local_ptr(const T* p) {
++    return sycl::address_space_cast<sycl::access::address_space::local_space,
++                                    sycl::access::decorated::yes>(p);
++}
++
++// Accumulator joint_matrix defaults to layout::dynamic in matrix-unified.hpp;
++// the multiplicand tiles take the compile-time layout below (row_major).
+ using AccTile = jmns::joint_matrix<sycl::sub_group, float, jmns::use::accumulator,
+                                    kJMTile, kJMTile>;
+ using AF16Tile = jmns::joint_matrix<sycl::sub_group, f16, jmns::use::a,
+-                                    kJMTile, kJMTile>;
++                                    kJMTile, kJMTile, jmns::layout::row_major>;
+ using BF16Tile = jmns::joint_matrix<sycl::sub_group, f16, jmns::use::b,
+-                                    kJMTile, kJMTile>;
++                                    kJMTile, kJMTile, jmns::layout::row_major>;
++// K^T B tile: the global K rows are [c][d]; a col_major 16x16 tile reads
++// B[d][c] from the same base (stride inner) so no SLM transpose is needed.
++using BF16TileCM = jmns::joint_matrix<sycl::sub_group, f16, jmns::use::b,
++                                      kJMTile, kJMTile, jmns::layout::col_major>;
+ 
+-inline void jm_fill(AccTile& acc, sycl::sub_group sg) { jmns::fill(sg, acc, 0.0f); }
+-inline void jm_load_a(AF16Tile& t, const f16* p, sycl::sub_group sg,
+-                      jmns::layout lyt, size_t ld) {
+-    jmns::load(sg, t, p, lyt, ld);
+-}
+-inline void jm_load_b(BF16Tile& t, const f16* p, sycl::sub_group sg,
+-                      jmns::layout lyt, size_t ld) {
+-    jmns::load(sg, t, p, lyt, ld);
+-}
+-inline void jm_load_acc(AccTile& t, const float* p, sycl::sub_group sg,
+-                        jmns::layout lyt, size_t ld) {
+-    jmns::load(sg, t, p, lyt, ld);
+-}
+-inline void jm_store_acc(const AccTile& t, float* p, sycl::sub_group sg,
+-                         jmns::layout lyt, size_t ld) {
+-    jmns::store(sg, t, p, lyt, ld);
++inline void jm_fill(AccTile& acc, sycl::sub_group sg) {
++    jmns::joint_matrix_fill(sg, acc, 0.0f);
++}
++// A/B operands come from SLM (local address space), accumulators from SLM.
++inline void jm_load_a(AF16Tile& t, const f16* p, sycl::sub_group sg, size_t ld) {
++    jmns::joint_matrix_load(sg, t, jm_local_ptr(p), ld);
++}
++inline void jm_load_b(BF16Tile& t, const f16* p, sycl::sub_group sg, size_t ld) {
++    jmns::joint_matrix_load(sg, t, jm_local_ptr(p), ld);
++}
++// B operand straight from global (K/V streamed from L2, no SLM staging).
++inline void jm_load_b_global(BF16Tile& t, const f16* p, sycl::sub_group sg, size_t ld) {
++    jmns::joint_matrix_load(sg, t, jm_global_ptr(p), ld);
++}
++inline void jm_load_b_global_cm(BF16TileCM& t, const f16* p, sycl::sub_group sg, size_t ld) {
++    jmns::joint_matrix_load(sg, t, jm_global_ptr(p), ld);
++}
++inline void jm_load_acc(AccTile& t, const float* p, sycl::sub_group sg, size_t ld) {
++    jmns::joint_matrix_load(sg, t, jm_local_ptr(p), ld, jmns::layout::row_major);
++}
++inline void jm_store_acc(const AccTile& t, float* p, sycl::sub_group sg, size_t ld) {
++    jmns::joint_matrix_store(
++        sg, t, sycl::address_space_cast<sycl::access::address_space::local_space,
++                                        sycl::access::decorated::yes>(p),
++        ld, jmns::layout::row_major);
+ }
+ inline void jm_mul_add(AccTile& acc, const AF16Tile& a, const BF16Tile& b,
+                        sycl::sub_group sg) {
+-    jmns::mul_add(sg, acc, a, b);  // acc += a * b (f32 accumulate)
++    jmns::joint_matrix_mad(sg, acc, a, b, acc);  // acc += a * b (f32 accumulate)
++}
++inline void jm_mul_add_cm(AccTile& acc, const AF16Tile& a, const BF16TileCM& b,
++                          sycl::sub_group sg) {
++    jmns::joint_matrix_mad(sg, acc, a, b, acc);
++}
++// Sub-group xor shuffle: oneAPI 2026.2 has no sycl::sub_group::shuffle_xor;
++// the free function permute_group_by_xor(g, x, mask) is the same operation
++// (B70 probe: returns the partner lane value).
++inline float sg_shuffle_xor(float v, sycl::sub_group sg, unsigned mask) {
++    return sycl::permute_group_by_xor(sg, v, mask);
+ }
+ #endif  // __SYCL_DEVICE_ONLY__
+ 
+@@ -218,27 +258,30 @@
+                 constexpr int32_t kDC = kMaxD / kJMTile;             // 8
+                 constexpr int32_t kTiles = kRT * kCT;
+                 const int32_t sg_id =
+-                    static_cast<int32_t>(sg.get_group_id().get_linear_id());
++                    static_cast<int32_t>(sg.get_group_linear_id());
+                 const int32_t num_sgs =
+-                    static_cast<int32_t>(sg.get_group_range().get_linear_id());
++                    static_cast<int32_t>(sg.get_group_linear_range());
+                 for (int32_t blk = sg_id; blk < kTiles; blk += num_sgs) {
+                     const int32_t r0 = (blk / kCT) * kJMTile;
+                     const int32_t c0 = (blk % kCT) * kJMTile;
+-                    AccTile acc(sg);
++                    AccTile acc;
+                     jm_fill(acc, sg);
+                     for (int32_t dc = 0; dc < kDC; ++dc) {
+                         const int32_t d0 = dc * kJMTile;
+-                        AF16Tile a(sg);
+-                        jm_load_a(a, q_slm + r0 * kMaxD + d0, sg,
+-                                  jmns::layout::row_major, size_t(kMaxD));
+-                        // B = K^T chunk: element (d, c) = K[k0+c0+j][d0+i]
+-                        BF16Tile b(sg);
+-                        jm_load_b(b, khead + int64_t(c0) * inner + d0, sg,
+-                                  jmns::layout::col_major, size_t(inner));
+-                        jm_mul_add(acc, a, b, sg);
++                        AF16Tile a;
++                        jm_load_a(a, q_slm + r0 * kMaxD + d0, sg, size_t(kMaxD));
++                        // B = K^T chunk: element (d, c) = K[k0+c0+c][d0+d] (global,
++                        // row-major K; joint_matrix B is read row-major as [K,N]
++                        // with K the d-chunk rows and N the c columns, so the
++                        // global K rows [c0..c0+16) at column d0 give exactly that
++                        // tile with stride inner = H*D, i.e. pure K is NOT
++                        // transposed: B[d][c] = K[k0+c0+c][d0+d]).
++                        BF16TileCM b;
++                        jm_load_b_global_cm(b, khead + int64_t(c0) * inner + d0, sg,
++                                            size_t(inner));
++                        jm_mul_add_cm(acc, a, b, sg);
+                     }
+-                    jm_store_acc(acc, s_slm + r0 * BKV + c0, sg,
+-                                 jmns::layout::row_major, size_t(BKV));
++                    jm_store_acc(acc, s_slm + r0 * BKV + c0, sg, size_t(BKV));
+                 }
+             }
+             it.barrier();  // scores complete -> softmax may read s_slm
+@@ -257,8 +300,8 @@
+                     pmax = sycl::fmax(pmax, s);
+                 }
+                 float m0 = pmax;
+-                m0 = sycl::fmax(m0, sg.shuffle_xor(m0, 1));
+-                m0 = sycl::fmax(m0, sg.shuffle_xor(m0, 2));  // block max (exact)
++                m0 = sycl::fmax(m0, sg_shuffle_xor(m0, sg, 1));
++                m0 = sycl::fmax(m0, sg_shuffle_xor(m0, sg, 2));  // block max (exact)
+                 const float m_new = sycl::fmax(m_reg, m0);
+                 const float alpha =
+                     (m_reg == kNegInf) ? 0.0f : sycl::exp(m_reg - m_new);
+@@ -271,8 +314,8 @@
+                     p_slm[row * BKV + c] = f16(p);  // f16 RNE (PV A-operand)
+                     lsum += p;
+                 }
+-                lsum += sg.shuffle_xor(lsum, 1);
+-                lsum += sg.shuffle_xor(lsum, 2);    // 4-lane sum on all lanes
++                lsum += sg_shuffle_xor(lsum, sg, 1);
++                lsum += sg_shuffle_xor(lsum, sg, 2);    // 4-lane sum on all lanes
+                 l_reg = l_reg * alpha + lsum;
+                 if (alpha != 1.0f) {
+ #pragma unroll
+@@ -292,26 +335,23 @@
+                 constexpr int32_t kKC = BKV / kJMTile;               // 4 / 8
+                 constexpr int32_t kTiles = kRT * kDT;
+                 const int32_t sg_id =
+-                    static_cast<int32_t>(sg.get_group_id().get_linear_id());
++                    static_cast<int32_t>(sg.get_group_linear_id());
+                 const int32_t num_sgs =
+-                    static_cast<int32_t>(sg.get_group_range().get_linear_id());
++                    static_cast<int32_t>(sg.get_group_linear_range());
+                 for (int32_t blk = sg_id; blk < kTiles; blk += num_sgs) {
+                     const int32_t r0 = (blk / kDT) * kJMTile;
+                     const int32_t d0 = (blk % kDT) * kJMTile;
+-                    AccTile acc(sg);
+-                    jm_load_acc(acc, o_slm + r0 * kMaxD + d0, sg,
+-                                jmns::layout::row_major, size_t(kMaxD));
++                    AccTile acc;
++                    jm_load_acc(acc, o_slm + r0 * kMaxD + d0, sg, size_t(kMaxD));
+                     for (int32_t kc = 0; kc < kKC; ++kc) {
+-                        AF16Tile a(sg);
+-                        jm_load_a(a, p_slm + r0 * BKV + kc * kJMTile, sg,
+-                                  jmns::layout::row_major, size_t(BKV));
+-                        BF16Tile b(sg);
+-                        jm_load_b(b, vhead + int64_t(kc * kJMTile) * inner + d0,
+-                                  sg, jmns::layout::row_major, size_t(inner));
++                        AF16Tile a;
++                        jm_load_a(a, p_slm + r0 * BKV + kc * kJMTile, sg, size_t(BKV));
++                        BF16Tile b;
++                        jm_load_b_global(b, vhead + int64_t(kc * kJMTile) * inner + d0,
++                                         sg, size_t(inner));
+                         jm_mul_add(acc, a, b, sg);
+                     }
+-                    jm_store_acc(acc, o_slm + r0 * kMaxD + d0, sg,
+-                                 jmns::layout::row_major, size_t(kMaxD));
++                    jm_store_acc(acc, o_slm + r0 * kMaxD + d0, sg, size_t(kMaxD));
+                 }
+             }
+             // no barrier here: the next block's QK writes s_slm (disjoint from
+@@ -385,22 +425,27 @@
+         sycl::range<1>(kThreadsPerWG));
+     if (bkv == 128) {
+         q.submit([&](sycl::handler& hd) {
++            // ONE local_accessor slab, runtime-sized, no_init (Phase-30 rule:
++            // multiple accessors are size-SUMMED by the runtime).  The
++            // oneAPI 2026.2 local_accessor ctor takes the handler reference,
++            // so the accessor is built in the submit block and the kernel
++            // receives the SLM pointer (nothing SLM-sized crosses the launch).
++            sycl::local_accessor<unsigned char, 1> slab{
++                sycl::range<1>(slab_bytes), hd, sycl::no_init};
+             hd.parallel_for<FlashKernel128>(nd, [=](sycl::nd_item<1> it) {
+-                // ONE local_accessor slab, runtime-sized, no_init, declared in
+-                // the kernel (Phase-30 rule / validated sparse-attn form).
+-                sycl::local_accessor<unsigned char, 1> slab{
+-                    sycl::range<1>(slab_bytes), sycl::no_init};
+-                flash_body<128>(it, slab.get_pointer(), qfp, kfp, vfp, ofp,
++                unsigned char* slabp = slab.get_pointer();  // device-only
++                flash_body<128>(it, slabp, qfp, kfp, vfp, ofp,
+                                 rows32, S32, inner32, scale_f, nq32, nk32,
+                                 total32, wgs32);
+             });
+         });
+     } else {
+         q.submit([&](sycl::handler& hd) {
++            sycl::local_accessor<unsigned char, 1> slab{
++                sycl::range<1>(slab_bytes), hd, sycl::no_init};
+             hd.parallel_for<FlashKernel64>(nd, [=](sycl::nd_item<1> it) {
+-                sycl::local_accessor<unsigned char, 1> slab{
+-                    sycl::range<1>(slab_bytes), sycl::no_init};
+-                flash_body<64>(it, slab.get_pointer(), qfp, kfp, vfp, ofp,
++                unsigned char* slabp = slab.get_pointer();  // device-only
++                flash_body<64>(it, slabp, qfp, kfp, vfp, ofp,
+                                rows32, S32, inner32, scale_f, nq32, nk32,
+                                total32, wgs32);
+             });
+@@ -438,6 +483,7 @@
+     // 64/64/64/5), H=2, D=128, Sp=256 (256 % 128 == 0).
+     constexpr int kH = 2, kD = 128, kInner = kH * kD;
+     constexpr int kRows = 197, kS = 197, kSp = 256;
++    constexpr int kBufRows = (kRows + 63) / 64 * 64;   // 256: ceil64(rows)
+     const float scale = 1.0f / std::sqrt(float(kD));
+     // deterministic f16-exact inputs (same LCG family as the host tests)
+     uint32_t x = 20261224u;
+@@ -464,10 +510,10 @@
+     bool ok = true;
+     std::string why;
+     try {
+-        dq = sycl::malloc_device<f16>(size_t(kRows) * kInner, q);
++        dq = sycl::malloc_device<f16>(size_t(kBufRows) * kInner, q);
+         dk = sycl::malloc_device<f16>(size_t(kSp) * kInner, q);
+         dv = sycl::malloc_device<f16>(size_t(kSp) * kInner, q);
+-        dout = sycl::malloc_device<f16>(size_t(kRows) * kInner, q);
++        dout = sycl::malloc_device<f16>(size_t(kBufRows) * kInner, q);
+         if (!dq || !dk || !dv || !dout) { ok = false; why = "selftest alloc failed"; }
+         if (ok) {
+             auto to_f16 = [](const std::vector<float>& src) {
+@@ -480,7 +526,7 @@
+             q.memcpy(dk, ek.data(), ek.size() * 2).wait();
+             q.memcpy(dv, ev.data(), ev.size() * 2).wait();
+             q.memcpy(dout, ek.data(), size_t(kRows) * kInner * 2).wait();  // poison
+-            if (flash_attention(q, dq, dk, dv, dout, kRows, kRows, kS, kSp, kH,
++            if (flash_attention(q, dq, dk, dv, dout, kRows, kBufRows, kS, kSp, kH,
+                                 kInner, kD, scale, 64) != 0) {
+                 ok = false; why = "selftest launch guard failed";
+             }
+@@ -497,8 +543,8 @@
+                 den += double(hout[i]) * double(hout[i]);
+             }
+             const double rel = den > 0 ? std::sqrt(num / den) : 0.0;
+-            if (!fin) { ok = false; why = "selftest non-finite output"; }
+-            else if (rel > 3e-3) {
++            if (ok && !fin) { ok = false; why = "selftest non-finite output"; }
++            else if (ok && rel > 3e-3) {
+                 ok = false;
+                 why = "selftest relL2(device, host-ref) > 3e-3";
+             }
+@@ -509,7 +555,7 @@
+             p11attn_ref::attention_chunk(hq.data(), hk.data(), hv.data(),
+                                          hout128.data(), kRows, kS, kSp, kH,
+                                          kInner, kD, scale, 128);
+-            if (flash_attention(q, dq, dk, dv, dout, kRows, kRows, kS, kSp, kH,
++            if (flash_attention(q, dq, dk, dv, dout, kRows, kBufRows, kS, kSp, kH,
+                                 kInner, kD, scale, 128) != 0) {
+                 ok = false; why = "selftest BKV128 launch guard failed";
+             }
+@@ -523,7 +569,7 @@
+                 den += double(hout128[i]) * double(hout128[i]);
+             }
+             const double rel = den > 0 ? std::sqrt(num / den) : 0.0;
+-            if (rel > 3e-3) { ok = false; why = "selftest BKV128 relL2 > 3e-3"; }
++            if (ok && rel > 3e-3) { ok = false; why = "selftest BKV128 relL2 > 3e-3"; }
+         }
+     } catch (const sycl::exception& e) {
+         ok = false;

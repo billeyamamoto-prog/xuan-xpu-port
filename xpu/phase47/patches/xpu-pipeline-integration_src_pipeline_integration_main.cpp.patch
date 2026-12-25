@@ -1,0 +1,39 @@
+--- a/xpu-pipeline-integration/src/pipeline_integration_main.cpp	2026-12-24 13:47:25.654707529 +0800
++++ b/xpu-pipeline-integration/src/pipeline_integration_main.cpp	2026-12-24 16:46:15.264855308 +0800
+@@ -85,6 +85,22 @@
+     cfg.allow_fallback = spec.allow_fallback;
+     cfg.out_path = spec.out_path;
+     cfg.vram_budget_mib = spec.vram_budget_mib;
++    cfg.seed_initial_latent = spec.seed_initial_latent;
++    // phase 47 (item 134): Ref2VA / FL2VA cond-row latents (additive; default
++    // empty = plain T2VA).
++    cfg.cond_video_latent = spec.cond_video_latent.empty()
++                                ? nullptr : spec.cond_video_latent.data();
++    cfg.cond_video_numel = spec.cond_video_numel > 0 ? spec.cond_video_numel
++                                                     : spec.cond_video_latent.size();
++    cfg.cond_video_t = spec.cond_video_t;
++    cfg.cond_video_h = spec.cond_video_h;
++    cfg.cond_video_w = spec.cond_video_w;
++    cfg.cond_video_sub_index = spec.cond_video_sub_index;
++    cfg.cond_audio_latent = spec.cond_audio_latent.empty()
++                                ? nullptr : spec.cond_audio_latent.data();
++    cfg.cond_audio_numel = spec.cond_audio_numel > 0 ? spec.cond_audio_numel
++                                                     : spec.cond_audio_latent.size();
++    cfg.cond_audio_t = spec.cond_audio_t;
+     return cfg;
+ }
+ 
+@@ -329,6 +345,13 @@
+     }
+ #endif  // XPU_PIPELINE_USE_REAL_MODULES
+ 
++    // phase 47: optional Stage D output dump (raw f32 + summary json).
++    if (!spec.dump_video_path.empty() || !spec.dump_audio_path.empty() ||
++        !spec.dump_summary_path.empty()) {
++        pipeline.set_output_dump_paths(spec.dump_video_path,
++                                       spec.dump_audio_path,
++                                       spec.dump_summary_path);
++    }
+     // 3. Prepare (probe + stage; host mmap, 0 GPU)
+     if (!pipeline.prepare(err)) {
+         return fail(err, "pipeline.prepare failed: " + *err);

@@ -1,0 +1,126 @@
+diff -ruN p17/xpu-longctx/CMakeLists.txt p18/xpu-longctx/CMakeLists.txt
+--- a/xpu-longctx/CMakeLists.txt	2026-12-23 06:02:56.185807537 +0000
++++ b/xpu-longctx/CMakeLists.txt	2026-12-23 08:50:41.019225562 +0000
+@@ -33,7 +33,7 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_longctx PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
++target_compile_options(xpu_longctx PRIVATE $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
+ 
+ install(TARGETS xpu_longctx ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_longctx)
+diff -ruN p17/xpu-longctx/src/sycl_kernels.cpp p18/xpu-longctx/src/sycl_kernels.cpp
+--- a/xpu-longctx/src/sycl_kernels.cpp	2026-12-23 06:56:11.771711117 +0000
++++ b/xpu-longctx/src/sycl_kernels.cpp	2026-12-23 08:50:42.200231890 +0000
+@@ -22,6 +22,11 @@
+ 
+ using namespace sycl;
+ constexpr float kNegInf = -__builtin_huge_valf();  // phase 17: was used but never defined
++// phase 18: launch-shape constants used by launch_qchunked_flash_attn_xpu
++// (the first kernel in this file spells them as local constexpr kThreads=256 /
++// kMaxWG=384).  Cap: 384 * 256 = 98,304 work-items per launch.
++constexpr int32_t kThreadsPerWG = 256;
++constexpr int32_t kMaxWorkgroups = 384;
+ using std::min;
+ using std::max;  // phase 17: kernel source calls unqualified min/max
+ 
+@@ -99,7 +104,12 @@
+     const __global const float* k_blk_mean,      // [H, NK, D] fp32, nullable
+     const __global const float* v_blk_sum,       // [H, NK, D] fp32, nullable
+     bool output_bf16, int32_t latent_h, int32_t latent_w,
+-    nd_item<1> it, handler& cgh) {  // phase 17: handler for local_accessor
++    nd_item<1> it,
++    local_accessor<__hip_bfloat16, 2> smem_k,
++    local_accessor<__hip_bfloat16, 2> smem_v) {
++    // phase 18: SYCL kernels take local_accessor by value, not handler& (a
++    // handler& is not a valid kernel parameter).  The command-group handler
++    // constructs both SMEM accessors in launch_qchunked_flash_attn_xpu().
+     const int32_t wg = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_wg = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+@@ -110,10 +120,6 @@
+     const int32_t nk = (S + block_kv - 1) / block_kv;
+     const int32_t nq_blocks_h = (S + block_q - 1) / block_q;  // NQ per head
+ 
+-    // SLM: K_tile + V_tile, bf16 [block_kv, D] each
+-    local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), cgh};  // phase 17: SYCL 2020 ctor
+-    local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), cgh};
+-
+     const int32_t H_lat = (latent_h > 0) ? latent_h : 1;
+     const int32_t W_lat = (latent_w > 0) ? latent_w : 1;
+     const int32_t tokens_per_frame = H_lat * W_lat;
+@@ -329,9 +335,13 @@
+ 
+     // exact_mask 暫不傳入 (placeholder，見 kernel NOTE)：dense / 全精確路徑
+     return q.submit([&](handler& cgh) {
++        // phase 18: local_accessor is constructed from the command-group handler
++        // here and passed to the kernel by value.
++        local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), cgh};
++        local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), cgh};
+         cgh.parallel_for(
+             nd_range<1>(gws, lws),
+-            [=, &cgh](nd_item<1> it) {
++            [=](nd_item<1> it) {
+                 qchunked_flash_attn_kernel(q_bf16, q_stride, k_bf16, k_stride, v_bf16,
+                                            v_stride, out, out_stride, S, H, D, attn_scale,
+                                            block_q, block_kv,
+@@ -341,7 +351,7 @@
+                                            cfg.window_frames,   // tokens (approx)
+                                            cfg.prefix_reuse, sp,
+                                            nullptr, nullptr, nullptr,
+-                                           cfg.output_bf16, 0, 0, it, cgh);
++                                           cfg.output_bf16, 0, 0, it, smem_k, smem_v);
+             });
+     });
+ }
+diff -ruN p17/xpu-longctx/src/xpu_longctx_xpu.cpp p18/xpu-longctx/src/xpu_longctx_xpu.cpp
+--- a/xpu-longctx/src/xpu_longctx_xpu.cpp	2026-12-23 06:42:38.814862206 +0000
++++ b/xpu-longctx/src/xpu_longctx_xpu.cpp	2026-12-23 08:42:30.148301415 +0000
+@@ -73,22 +73,26 @@
+                        int32_t S, int32_t H, int32_t D, float attn_scale,
+                        const LongCtxConfig& cfg,
+                        std::string* err = nullptr) {
+-        if (!q_bf16 || !k_bf16 || !v_bf16 || !out)
+-            return fail(err, "null pointer"), {};
+-        if (S <= 0 || H <= 0 || D <= 0)
+-            return fail(err, "invalid dims"), {};
++        if (!q_bf16 || !k_bf16 || !v_bf16 || !out) {
++            fail(err, "null pointer");  // phase 18: comma-expression was a bool used as sycl::event
++            return {};
++        }
++        if (S <= 0 || H <= 0 || D <= 0) {
++            fail(err, "invalid dims");
++            return {};
++        }
+         q_ = &q;
+         staged_ = true;
+         if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrt(static_cast<float>(D));
+         PrefixKVCache pfx{prefix_k_, prefix_v_, s_prefix_};
+-        return kernels::launch_qchunked_flash_attn_xpu(
++        return launch_qchunked_flash_attn_xpu(
+             q, q_bf16, q_stride, k_bf16, k_stride, v_bf16, v_stride,
+             out, out_stride, S, H, D, attn_scale, cfg, &pfx);
+     }
+ 
+     size_t workspace_bytes(int32_t S, int32_t H, int32_t D,
+                            const LongCtxConfig& cfg) const {
+-        return kernels::longctx_workspace_bytes(S, H, D, cfg, s_prefix_);
++        return longctx_workspace_bytes(S, H, D, cfg, s_prefix_);
+     }
+ 
+ private:
+@@ -104,11 +108,11 @@
+ // ===========================================================================
+ std::vector<StepPlan> make_longctx_step_plan(int32_t steps, int32_t dense_steps,
+                                              float spark_topk) {
+-    return kernels::make_longctx_step_plan(steps, dense_steps, spark_topk);
++    return make_longctx_step_plan(steps, dense_steps, spark_topk);
+ }
+ 
+ TwoPassPlan make_twopass_plan(int32_t steps1, int32_t steps2) {
+-    return kernels::make_twopass_plan(steps1, steps2);
++    return make_twopass_plan(steps1, steps2);
+ }
+ 
+ }  // namespace xpu_longctx

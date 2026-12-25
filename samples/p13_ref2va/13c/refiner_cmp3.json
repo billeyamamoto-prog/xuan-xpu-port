@@ -1,0 +1,38 @@
+{
+ "cond_proj_out_ours.bf16": {
+  "vs": "cond_proj_out.bf16",
+  "relL2": 0.0,
+  "eq_frac": 1.0
+ },
+ "rms1_ours.bf16": {
+  "rms": 0.7782796025276184
+ },
+ "qkv_ours.bf16": {
+  "vs": "refiner_qkv0.bf16",
+  "relL2": 6.521997928041881e-05,
+  "eq_frac": 0.9990295767784119
+ },
+ "attn_ours.bf16": {
+  "rms": 4.320218086242676
+ },
+ "blk0_attn_view.bf16": {
+  "rms": 231.94580078125
+ },
+ "fc1_ours.bf16": {
+  "rms": 3.63016414642334
+ },
+ "sw_ours.bf16": {
+  "rms": 11.012758255004883
+ },
+ "blk0_out_ours.bf16": {
+  "vs": "refiner_blk0_out.bf16",
+  "relL2": 0.004430983173681698,
+  "eq_frac": 0.38788726925849915
+ },
+ "text_emb_ours.bf16": {
+  "vs": "text_emb.bf16",
+  "relL2": 0.008843431400009994,
+  "eq_frac": 0.3166901767253876
+ },
+ "our_oprojm_out_vs_gold_refiner_attn0": 0.006068798739212626
+}

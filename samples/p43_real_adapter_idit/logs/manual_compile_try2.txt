@@ -1,0 +1,53 @@
+(trimmed: original 72000 errors from the common-embedded-in-namespace run; first 80 lines kept)
+error count (unique messages top 10):
+  42806 ‘_Range’ was not declared in this scope
+  15354 ‘_Range1’ was not declared in this scope
+   4958 ‘iterator_t’ was not declared in this scope; did you mean ‘std::ranges::iterator_t’?
+   1766 ‘_Iter’ was not declared in this scope
+   1170 ‘_Proj’ was not declared in this scope
+   1076 ‘_Iter1’ was not declared in this scope
+    973 ‘_Proj1’ was not declared in this scope
+    585 ‘projected’ was not declared in this scope; did you mean ‘std::projected’?
+    387 ‘_Fp’ was not declared in this scope
+    150 ‘_Out’ was not declared in this scope
+---- first lines ----
+In file included from /usr/include/c++/13/algorithm:63,
+                 from ../xpu-superbuild/common/sycl/sycl.hpp:71,
+                 from include/sycl_compat.hpp:20,
+                 from include/host_modules.hpp:286,
+                 from src/host_modules.cpp:15:
+/usr/include/c++/13/bits/ranges_algo.h: In lambda function:
+/usr/include/c++/13/bits/ranges_algo.h:57:23: error: ‘__invoke’ is not a member of ‘xpu_pipeline_integration::std’; did you mean ‘std::__invoke’?
+   57 |           return std::__invoke(__comp,
+      |                       ^~~~~~~~
+In file included from /usr/include/c++/13/bits/refwrap.h:38,
+                 from /usr/include/c++/13/string:52,
+                 from ../xpu-pipeline/include/module_interfaces.hpp:21,
+                 from include/host_modules.hpp:22:
+/usr/include/c++/13/bits/invoke.h:90:5: note: ‘std::__invoke’ declared here
+   90 |     __invoke(_Callable&& __fn, _Args&&... __args)
+      |     ^~~~~~~~
+/usr/include/c++/13/bits/ranges_algo.h:58:37: error: ‘__invoke’ is not a member of ‘xpu_pipeline_integration::std’; did you mean ‘std::__invoke’?
+   58 |                                std::__invoke(__proj, std::forward<_TL>(__lhs)),
+      |                                     ^~~~~~~~
+/usr/include/c++/13/bits/invoke.h:90:5: note: ‘std::__invoke’ declared here
+   90 |     __invoke(_Callable&& __fn, _Args&&... __args)
+      |     ^~~~~~~~
+/usr/include/c++/13/bits/ranges_algo.h:58:59: error: ‘forward’ is not a member of ‘xpu_pipeline_integration::std’; did you mean ‘std::forward’?
+   58 |                                std::__invoke(__proj, std::forward<_TL>(__lhs)),
+      |                                                           ^~~~~~~
+In file included from /usr/include/c++/13/bits/stl_construct.h:60,
+                 from /usr/include/c++/13/bits/char_traits.h:57,
+                 from /usr/include/c++/13/string:42:
+/usr/include/c++/13/bits/move.h:82:5: note: ‘std::forward’ declared here
+   82 |     forward(typename std::remove_reference<_Tp>::type&& __t) noexcept
+      |     ^~~~~~~
+/usr/include/c++/13/bits/ranges_algo.h:58:70: error: expected primary-expression before ‘>’ token
+   58 |                                std::__invoke(__proj, std::forward<_TL>(__lhs)),
+      |                                                                      ^
+/usr/include/c++/13/bits/ranges_algo.h:59:37: error: ‘__invoke’ is not a member of ‘xpu_pipeline_integration::std’; did you mean ‘std::__invoke’?
+   59 |                                std::__invoke(__proj, std::forward<_TR>(__rhs)));
+      |                                     ^~~~~~~~
+/usr/include/c++/13/bits/invoke.h:90:5: note: ‘std::__invoke’ declared here
+   90 |     __invoke(_Callable&& __fn, _Args&&... __args)
+      |     ^~~~~~~~

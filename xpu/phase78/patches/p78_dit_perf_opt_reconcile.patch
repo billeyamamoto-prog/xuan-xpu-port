@@ -1,0 +1,379 @@
+--- a/dit_perf_opt.cpp
++++ b/dit_perf_opt.cpp
+@@ -204,6 +204,24 @@
+     return false;
+ }
+ 
++// ---------------------------------------------------------------------------
++// PHASE78 (bot-2 reconcile): bf16 intermediate rounding helper (p10 phase-13d
++// vendor-matching arithmetic).  Simulate bfloat16 round-to-nearest from f32:
++// keep the top 16 bits (sign + 8 exponent + 7 mantissa) and round half-up at
++// bit 16.  Used in QK RMSNorm + RoPE so the fused kernel materialises bf16 at
++// every step exactly like the validated dense path (norm output, cos/sin,
++// product x*c, rope output, V pre-scale) instead of keeping f32 until the f16
++// store.  This is the Phase-78 fix carried over from the bot-2 deliverable.
++// ---------------------------------------------------------------------------
++static inline float bf16_round(float v) {
++    uint32_t bits;
++    std::memcpy(&bits, &v, sizeof(bits));
++    bits = (bits + 0x00008000u) & 0xFFFF0000u;
++    float result;
++    std::memcpy(&result, &bits, sizeof(result));
++    return result;
++}
++
+ constexpr float kRmsEps = 1e-5f;  // FIX: p10/p5/dit.py EPS == 1e-5 (was 1e-6)
+ constexpr float kVscaleDefault = 1.0f / 8.0f;  // P7_ATTN_F16_VSCALE default
+ 
+@@ -645,16 +663,26 @@
+         const int32_t gn = std::min(group, n - g0);
+         if ((gn & (gn - 1)) != 0) return;  // fail: non-power-of-two group
+         float* seg = w + g0;
++        // PHASE78: radix-4 Kronecker H4^d WITH the inner m loop (bot-2 PHASE78
++        // 2.1, matching ESIMD select<Stride,1>: every element of the Stride-wide
++        // SIMD vector participates exactly once per stride).  The p77 scalar
++        // host reference only touched 1 element of each 4*stride block for
++        // stride>=4 (CPU relL2 0.981 vs ESIMD); with the inner m loop the host
++        // reference is exact (relL2 0.0 vs ESIMD radix4_stage).
+         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                const float a = seg[base + 0 * stride];
+-                const float b = seg[base + 1 * stride];
+-                const float c = seg[base + 2 * stride];
+-                const float d = seg[base + 3 * stride];
+-                seg[base + 0 * stride] = a + b + c - d;
+-                seg[base + 1 * stride] = a + b - c + d;
+-                seg[base + 2 * stride] = a - b + c + d;
+-                seg[base + 3 * stride] = -a + b + c + d;
++            const int32_t nquads = (gn / (4 * stride)) * stride;
++            for (int32_t q = 0; q < nquads; ++q) {
++                const int32_t b = (q / stride) * (4 * stride);
++                const int32_t m = q % stride;
++                const int32_t i0 = b + m;
++                const float a = seg[i0 + 0 * stride];
++                const float bb = seg[i0 + 1 * stride];
++                const float c = seg[i0 + 2 * stride];
++                const float d = seg[i0 + 3 * stride];
++                seg[i0 + 0 * stride] = a + bb + c - d;
++                seg[i0 + 1 * stride] = a + bb - c + d;
++                seg[i0 + 2 * stride] = a - bb + c + d;
++                seg[i0 + 3 * stride] = -a + bb + c + d;
+             }
+         }
+         for (int32_t j = 0; j < gn; ++j) seg[j] *= inv_sqrt_g;
+@@ -1970,15 +1998,19 @@
+                     } else if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) rowbuf[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2159,31 +2191,38 @@
+                     // norm/rope differed by ~3-4 f16 ulp on k/q (parity gate
+                     // k relL2 3.24e-3; v was 2.07e-4 because v has no rope).
+                     for (int32_t d = static_cast<int32_t>(lid); d < D; d += static_cast<int32_t>(wg_size)) {
+-                        // bf16-materialised RMSNorm outputs (dense order: (v*rstd)*nw, bf16)
+-                        const float qv0 = (float)(T)((qrow[d] * q_inv) * static_cast<float>(qn[d]));
+-                        const float kv0 = (float)(T)((krow[d] * k_inv) * static_cast<float>(kn[d]));
++                        // PHASE78 (bot-2): bf16 intermediate rounding at every step
++                        // (p10 phase-13d vendor-matching arithmetic): RMSNorm output,
++                        // cos/sin, product x*c via bf16_round; f32 add; bf16-rounded
++                        // rope output before the f16 store (dense writes bf16 qkv then
++                        // gather->f16: the extra bf16 rounding is now matched).
++                        float qv0 = bf16_round(qrow[d] * q_inv * static_cast<float>(qn[d]));
++                        float kv0 = bf16_round(krow[d] * k_inv * static_cast<float>(kn[d]));
+                         if (d < half_rot) {
+-                            const float c = cosf ? (float)(T)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                            const float sn = sinf ? (float)(T)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                            const float q1 = (float)(T)((qrow[d + half_rot] * q_inv) *
++                            const float c = bf16_round(cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f);
++                            const float sn = bf16_round(sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f);
++                            const float q1 = bf16_round(qrow[d + half_rot] * q_inv *
+                                                         static_cast<float>(qn[d + half_rot]));
+-                            const float k1 = (float)(T)((krow[d + half_rot] * k_inv) *
++                            const float k1 = bf16_round(krow[d + half_rot] * k_inv *
+                                                         static_cast<float>(kn[d + half_rot]));
+-                            const float qp0 = (float)(T)(qv0 * c);
+-                            const float kp0 = (float)(T)(kv0 * c);
+-                            const float qp1 = (float)(T)(q1 * c);
+-                            const float kp1 = (float)(T)(k1 * c);
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qp0 + q1 * (-sn));
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)(kp0 + k1 * (-sn));
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(qp1 + qv0 * sn);
+-                            k_out[orow * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(kp1 + kv0 * sn);
++                            // p10: p0 = bf16_round(x0 * c); out = bf16_round(p0 + x1 * (-sn))
++                            const float qp0 = bf16_round(qv0 * c);
++                            const float kp0 = bf16_round(kv0 * c);
++                            const float qp1 = bf16_round(q1 * c);
++                            const float kp1 = bf16_round(k1 * c);
++                            const float qo = bf16_round(qp0 + q1 * (-sn));
++                            const float ko = bf16_round(kp0 + k1 * (-sn));
++                            const float qo2 = bf16_round(qp1 + qv0 * sn);
++                            const float ko2 = bf16_round(kp1 + kv0 * sn);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qo;
++                            k_out[orow * inner + hh * D + d] = (__hip_half)ko;
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] = (__hip_half)qo2;
++                            k_out[orow * inner + hh * D + d + half_rot] = (__hip_half)ko2;
+                         } else if (d >= kRotDim) {
+                             q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qv0;
+                             k_out[orow * inner + hh * D + d] = (__hip_half)kv0;
+                         }
+-                        v_out[orow * inner + hh * D + d] = (__hip_half)(vrow[d] * vscale);
++                        v_out[orow * inner + hh * D + d] = (__hip_half)bf16_round(vrow[d] * vscale);
+                     }
+                 });
+         });
+@@ -2208,33 +2247,37 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                // PHASE77: dense p13d vendor-matching bf16-intermediate arithmetic
+-                const float qv = (float)(T)((qrow[d] * q_inv) * static_cast<float>(qn[d]));
+-                const float kv = (float)(T)((krow[d] * k_inv) * static_cast<float>(kn[d]));
++                // PHASE78 (bot-2): dense p13d vendor-matching bf16-intermediate
++                // arithmetic via bf16_round at every step (norm output, cos/sin,
++                // product x*c, rope output) + bf16-rounded V pre-scale.
++                float qv = bf16_round(qrow[d] * q_inv * static_cast<float>(qn[d]));
++                float kv = bf16_round(krow[d] * k_inv * static_cast<float>(kn[d]));
+                 if (d < half_rot) {
+-                    const float c = cosf ? (float)(T)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                    const float sn = sinf ? (float)(T)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                    const float q1 = (float)(T)((qrow[d + half_rot] * q_inv) *
++                    const float c = bf16_round(cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f);
++                    const float sn = bf16_round(sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f);
++                    const float q1 = bf16_round(qrow[d + half_rot] * q_inv *
+                                                 static_cast<float>(qn[d + half_rot]));
+-                    const float k1 = (float)(T)((krow[d + half_rot] * k_inv) *
++                    const float k1 = bf16_round(krow[d + half_rot] * k_inv *
+                                                 static_cast<float>(kn[d + half_rot]));
+-                    const float qp0 = (float)(T)(qv * c);
+-                    const float kp0 = (float)(T)(kv * c);
+-                    const float qp1 = (float)(T)(q1 * c);
+-                    const float kp1 = (float)(T)(k1 * c);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(qp0 + q1 * (-sn));
+-                    k_out[orow * inner + h * D + d] = (__hip_half)(kp0 + k1 * (-sn));
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(qp1 + qv * sn);
+-                    k_out[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(kp1 + kv * sn);
++                    const float qp0 = bf16_round(qv * c);
++                    const float kp0 = bf16_round(kv * c);
++                    const float qp1 = bf16_round(q1 * c);
++                    const float kp1 = bf16_round(k1 * c);
++                    const float qo = bf16_round(qp0 + q1 * (-sn));
++                    const float ko = bf16_round(kp0 + k1 * (-sn));
++                    const float qo2 = bf16_round(qp1 + qv * sn);
++                    const float ko2 = bf16_round(kp1 + kv * sn);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qo;
++                    k_out[orow * inner + h * D + d] = (__hip_half)ko;
++                    q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] = (__hip_half)qo2;
++                    k_out[orow * inner + h * D + d + half_rot] = (__hip_half)ko2;
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                     k_out[orow * inner + h * D + d] = (__hip_half)kv;
+                 }
+                 v_out[orow * inner + h * D + d] =
+-                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d]
++                    (__hip_half)bf16_round(vrow[d] * vscale);  // FIX C1: vrow[d]
+             }
+         });
+     });
+@@ -2320,15 +2363,19 @@
+                     if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2449,15 +2496,19 @@
+                     } else if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) sq[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2593,15 +2644,19 @@
+                     } else if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2760,15 +2815,19 @@
+                     } else if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) gbuf[j] *= inv_sqrt_g;
+@@ -2824,15 +2883,19 @@
+                     } else if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) gbuf[j] *= inv_sqrt_g;
+@@ -2921,15 +2984,19 @@
+                     } else if (lid == 0) {
+                         // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
+                         for (int32_t stride = 1; stride < gn; stride *= 4) {
+-                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
+-                                const float a = gbuf[base + 0 * stride];
+-                                const float b = gbuf[base + 1 * stride];
+-                                const float c = gbuf[base + 2 * stride];
+-                                const float d = gbuf[base + 3 * stride];
+-                                gbuf[base + 0 * stride] = a + b + c - d;
+-                                gbuf[base + 1 * stride] = a + b - c + d;
+-                                gbuf[base + 2 * stride] = a - b + c + d;
+-                                gbuf[base + 3 * stride] = -a + b + c + d;
++                            const int32_t nquads = (gn / (4 * stride)) * stride;
++                            for (int32_t q = 0; q < nquads; ++q) {
++                                const int32_t b = (q / stride) * (4 * stride);
++                                const int32_t m = q % stride;
++                                const int32_t i0 = b + m;
++                                const float a = gbuf[i0 + 0 * stride];
++                                const float bb = gbuf[i0 + 1 * stride];
++                                const float c = gbuf[i0 + 2 * stride];
++                                const float d = gbuf[i0 + 3 * stride];
++                                gbuf[i0 + 0 * stride] = a + bb + c - d;
++                                gbuf[i0 + 1 * stride] = a + bb - c + d;
++                                gbuf[i0 + 2 * stride] = a - bb + c + d;
++                                gbuf[i0 + 3 * stride] = -a + bb + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) swr[g0 + j] = gbuf[j] * inv_sqrt_g;

@@ -1,0 +1,6 @@
+Phase 63 harness: UNCHANGED from Phase 62.
+  src/xpu_p57_fused_small_test.cpp  md5 b2b8b51eb163be15080d5ffbaf8c89d4
+It already has --mlp / --R 1 / --dump-stages / -no-gpu, unbuffered stdout,
+in-order queue, pointer audit, stage budgets and SIGINT drain.
+The only Phase-63 change is the runner script (samples/p63_minharness/p63_run_minharness.sh):
+  timeout -k 45 --signal=INT 180 bin/xpu_p63_minharness_native --mlp --R 1 --dump-stages

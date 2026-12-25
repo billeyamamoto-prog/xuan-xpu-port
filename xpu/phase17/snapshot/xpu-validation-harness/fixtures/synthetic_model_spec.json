@@ -1,0 +1,22 @@
+{
+  "comment": "Synthetic model spec for host-only pipeline integration testing. No real weights; used to exercise configure -> prepare -> run -> release without a GPU or private data.",
+  "width": 1344,
+  "height": 768,
+  "length": 124,
+  "steps": 8,
+  "denoise": 1.0,
+  "cfg": 1.0,
+  "shift_v": 12.0,
+  "shift_a": 3.0,
+  "dense_steps": 4,
+  "spark_topk": 0.2,
+  "lock_audio": false,
+  "two_pass": false,
+  "use_fusion": true,
+  "use_longctx": true,
+  "allow_fallback": false,
+  "vram_budget_mib": 32768,
+  "prompt": "a synthetic test video",
+  "out_path": "/tmp/xpu_pipeline_test_out.mp4",
+  "note": "Tokenizer vocab.json/merges.txt paths must be supplied by the caller (public Qwen tokenizer files)."
+}

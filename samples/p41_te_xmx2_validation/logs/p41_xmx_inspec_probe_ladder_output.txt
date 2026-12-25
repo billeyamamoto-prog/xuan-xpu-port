@@ -1,0 +1,62 @@
+[xmx_inspec_probe] phase41 = p39 validated in-spec checks + TE2 stepped ladder (unbuffered)
+[xmx] device: Intel(R) Arc(TM) Pro B70 Graphics
+[xmx] matrix_combinations: 53 entries
+[xmx]   atype=9 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=9 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=32
+[xmx]   atype=2 btype=2 ctype=3 dtype=3 m=0 n=16 k=8
+[xmx] caps: i8_8x16x32=1 bf16_16x16x16=1 bf16_32x64x32=1
+  bf16 type identity hip==sycl for 131073 floats + RNE: OK
+  i8_gemm M=8 N=16 K=32: relL2 vs CPU = 4.318e-08 OK
+  i8_gemm M=7 N=16 K=32: relL2 vs CPU = 5.081e-08 OK
+  bf16 gemm M=16 N=16 K=16: relL2 vs CPU = -nan FAIL
+[xmx_inspec_probe] FAIL (p39 in-spec checks) rc=1

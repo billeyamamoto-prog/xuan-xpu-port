@@ -1,0 +1,13 @@
+key,value
+run_id,omni_res8_a_warm01
+stack,omni
+variant,full
+cold_warm,warm
+wall_s,5.005
+wall_client_s,5.005
+queue_wait_s,0.0
+outputs,1
+peak_vram_mib,24950
+host_rss_mib,20049.92
+notes,
+oops_delta,0

@@ -1,0 +1,1167 @@
+diff -ruN xpu/phase15/xpu-av-vd/CMakeLists.txt xpu/phase28/work/xpu-av-vd/CMakeLists.txt
+--- xpu/phase15/xpu-av-vd/CMakeLists.txt	2026-12-23 00:01:09.976590440 +0000
++++ xpu/phase28/work/xpu-av-vd/CMakeLists.txt	2026-12-23 16:11:04.465959227 +0000
+@@ -7,13 +7,41 @@
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include
+                     ${CMAKE_CURRENT_SOURCE_DIR}/src)
+ 
++# ---------------------------------------------------------------------------
++# Phase 28 (item 102): optional BF16 fast path via xpu-vae-perf-opt.
++# XPU_AV_VD_USE_VAE_FASTPATH=ON builds the adapter (VideoVaeDecoderConfig::
++# use_vae_fastpath still defaults OFF; the f32 path stays the baseline).
++# VAE_PERF_OPT_DIR points at the xpu-vae-perf-opt module tree (include/ +
++# src/vae_perf_opt.cpp), built with the same oneDNN 2026.1 / SYCL toolchain.
++# ---------------------------------------------------------------------------
++option(XPU_AV_VD_USE_VAE_FASTPATH "Enable xpu-vae-perf-opt BF16 fast-path adapter (B70)" OFF)
++set(VAE_PERF_OPT_DIR "" CACHE STRING "Path to xpu-vae-perf-opt dir (sibling tree)")
++set(VAE_PERF_OPT_SRCS "")
++
+ add_library(xpu_av_vd STATIC
+     src/sycl_kernels.hpp
+     src/sycl_kernels.cpp
+     src/av_vd_xpu.cpp
+ )
+ 
+-target_compile_options(xpu_av_vd PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++if(XPU_AV_VD_USE_VAE_FASTPATH AND VAE_PERF_OPT_DIR)
++    target_include_directories(xpu_av_vd PUBLIC
++        ${CMAKE_CURRENT_SOURCE_DIR}/include
++        ${CMAKE_CURRENT_SOURCE_DIR}/src
++        "${VAE_PERF_OPT_DIR}/include")
++    target_compile_definitions(xpu_av_vd PUBLIC XPU_AV_VD_USE_VAE_FASTPATH=1)
++    find_package(DNNL QUIET)
++    if(DNNL_FOUND)
++        target_compile_definitions(xpu_av_vd PUBLIC XPU_USE_ONEDNN=1)
++        target_compile_definitions(xpu_av_vd PUBLIC XPU_USE_XMX_KERNELS=1)
++        target_link_libraries(xpu_av_vd PUBLIC DNNL::dnnl)
++    endif()
++    set(VAE_PERF_OPT_SRCS "${VAE_PERF_OPT_DIR}/src/vae_perf_opt.cpp")
++    target_sources(xpu_av_vd PRIVATE ${VAE_PERF_OPT_SRCS})
++    target_include_directories(xpu_av_vd PRIVATE "${VAE_PERF_OPT_DIR}/include")
++endif()
++
++target_compile_options(xpu_av_vd PRIVATE $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
+ 
+ install(TARGETS xpu_av_vd ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_av_vd)
+diff -ruN xpu/phase15/xpu-av-vd/include/xpu_av_vd_xpu.hpp xpu/phase28/work/xpu-av-vd/include/xpu_av_vd_xpu.hpp
+--- xpu/phase15/xpu-av-vd/include/xpu_av_vd_xpu.hpp	2026-12-23 00:31:18.432755175 +0000
++++ xpu/phase28/work/xpu-av-vd/include/xpu_av_vd_xpu.hpp	2026-12-23 16:14:22.079329420 +0000
+@@ -142,6 +142,12 @@
+     int32_t vae_ratio = 16, vae_ratio_t = 4;
+     // Spatial tiling (pixels): tile_size=256, tile_overlap_min=64.
+     int32_t tile_size = 256, tile_overlap_min = 64;
++    // Phase 28: opt-in BF16 fast path for the ViT3D decoder linear GEMMs via
++    // xpu-vae-perf-opt (oneDNN bf16 matmul, f32 accumulation). Off by default:
++    // the Phase-15 f32 path (oneDNN f32 GEMM / scalar kernel) stays the
++    // baseline. When on, per-op fallback to the f32 path is automatic; the
++    // decoded values are compared against the f32 baseline by the smoke test.
++    bool use_vae_fastpath = false;
+ };
+ 
+ class VideoVaeDecoderXpu {
+@@ -154,6 +160,10 @@
+     bool probe(const std::string& safetensors_path, std::string* err = nullptr);
+     bool is_probed() const noexcept { return probed_; }
+     const VideoVaeDecoderConfig& config() const noexcept { return cfg_; }
++    // Phase 28 (item 102): opt in/out of the BF16 fast path after probe().
++    // Default is false (f32 baseline).  Can also be set directly on cfg() in
++    // a config-producing caller; this setter exists for tests/drivers.
++    void set_use_vae_fastpath(bool on) noexcept { cfg_.use_vae_fastpath = on; }
+ 
+     // Worst-case device bytes for: decoder weights + one tile decode [1, 24, chunk_latent_t,
+     // tile_latent_h, tile_latent_w] + RGB tile buffer.  chunk_latent_t <= clip_latent().
+diff -ruN xpu/phase15/xpu-av-vd/src/av_vd_xpu.cpp xpu/phase28/work/xpu-av-vd/src/av_vd_xpu.cpp
+--- xpu/phase15/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 02:40:23.092572766 +0000
++++ xpu/phase28/work/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 16:37:27.011866402 +0000
+@@ -22,8 +22,17 @@
+ #include <oneapi/dnnl/dnnl.hpp>
+ #include <oneapi/dnnl/dnnl_sycl.hpp>
+ 
++// Phase 28 (item 102): optional BF16 fast path through xpu-vae-perf-opt.
++// Opt-in: the module is only referenced when XPU_AV_VD_USE_VAE_FASTPATH is
++// defined (B70 build) AND VideoVaeDecoderConfig::use_vae_fastpath is set.
++// The scalar / oneDNN-f32 path remains the baseline and the fallback.
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++#include "vae_perf_opt.hpp"
++#endif
++
+ #include <algorithm>
+ #include <cctype>
++#include <cstdint>
+ #include <chrono>
+ #include <cmath>
+ #include <cstdarg>
+@@ -552,6 +561,133 @@
+ }
+ 
+ // ===========================================================================
++// Phase 28 (item 102): BF16 fast-path adapter for the ViT3D decoder linear
++// GEMMs via xpu-vae-perf-opt (oneDNN bf16 matmul, f32 accumulation).
++//
++// The decoder is f32 end-to-end.  The perf-opt linear API takes bf16 device
++// buffers, so the adapter converts the activation (f32 -> bf16), calls the
++// fast path, and converts back (bf16 -> f32).  The weight is converted once
++// per call into the caller-provided scratch (or the weight itself is kept in
++// a bf16 copy staged in the decoder's weight arena by stage_bf16()).
++//
++// All three buffers are device USM pointers; conversions are chunked kernels
++// from the perf-opt module (<= 98,304 work-items per launch).  Every call
++// falls back to the f32 gemm_nt() if the fast path returns false (queue not
++// in-order, workspace too small, pointer not device-USM, oneDNN rejects).
++// ===========================================================================
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++namespace vpo = xpu_vae_perf_opt;
++
++// Per-call scratch for the BF16 linear bridge: [bf16 activation | bf16 weight |
++// bf16 output | oneDNN scratchpad].  Never smaller than the perf-opt
++// linear_workspace_bytes() requirement; the module validates it again.
++struct Bf16LinearScratch {
++    void* base = nullptr;
++    size_t bytes = 0;
++    static size_t plan_bytes(int32_t M, int32_t K, int32_t N) {
++        size_t a = align_up(static_cast<size_t>(M) * K * 2, 256);
++        size_t w = align_up(static_cast<size_t>(N) * K * 2, 256);
++        size_t o = align_up(static_cast<size_t>(M) * N * 2, 256);
++        size_t ws = align_up(vpo::VaePerfOptXpu::linear_workspace_bytes(M, K, N), 256);
++        return a + w + o + ws + 256;
++    }
++};
++
++// f32 [M,K] @ W^T ([N,K] f32) + bias -> f32 [M,N] via the BF16 fast path.
++// Returns true when the fast path ran (and produced the result); false means
++// the caller must use the f32 path (gemm_nt).  `err` is informational only.
++inline bool gemm_nt_bf16_fastpath(vpo::VaePerfOptXpu& vpo_mgr, queue& q,
++                                  const float* A, const float* W, const float* bias,
++                                  float* C, int64_t M, int32_t K, int32_t N,
++                                  void* scratch, size_t scratch_bytes,
++                                  std::string* err) {
++    if (!vpo_mgr.fast_path_enabled()) return false;
++    if (M <= 0 || K <= 0 || N <= 0 || M > INT32_MAX) return false;
++    if (scratch_bytes < Bf16LinearScratch::plan_bytes(static_cast<int32_t>(M), K, N))
++        return false;
++    uint8_t* b = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* {
++        off = align_up(off, 256);
++        void* p = b + off;
++        off += n;
++        return p;
++    };
++    __hip_bfloat16* a_bf = static_cast<__hip_bfloat16*>(
++        take(static_cast<size_t>(M) * K * sizeof(__hip_bfloat16)));
++    __hip_bfloat16* w_bf = static_cast<__hip_bfloat16*>(
++        take(static_cast<size_t>(N) * K * sizeof(__hip_bfloat16)));
++    __hip_bfloat16* o_bf = static_cast<__hip_bfloat16*>(
++        take(static_cast<size_t>(M) * N * sizeof(__hip_bfloat16)));
++    size_t ws_off = align_up(off, 256);
++    void* ws = b + ws_off;
++    size_t ws_bytes = scratch_bytes > ws_off ? scratch_bytes - ws_off : 0;
++
++    if (!vpo_mgr.f32_to_bf16_dev(q, A, a_bf, M * K, err)) return false;
++    if (!vpo_mgr.f32_to_bf16_dev(q, W, w_bf, static_cast<int64_t>(N) * K, err)) return false;
++    __hip_bfloat16* b_bf = nullptr;
++    if (bias) {
++        // bias is a tiny [N] buffer; stage it in the scratch tail (bf16).
++        b_bf = static_cast<__hip_bfloat16*>(
++            take(static_cast<size_t>(N) * sizeof(__hip_bfloat16)));
++        // Recompute ws after this allocation: the module needs ws after b_bf.
++        size_t ws2_off = align_up(off, 256);
++        ws = b + ws2_off;
++        ws_bytes = scratch_bytes > ws2_off ? scratch_bytes - ws2_off : 0;
++        if (!vpo_mgr.f32_to_bf16_dev(q, bias, b_bf, N, err)) return false;
++    }
++    if (!vpo_mgr.linear_bf16(q, a_bf, static_cast<int32_t>(M), K, w_bf, N, b_bf,
++                             o_bf, err, ws, ws_bytes))
++        return false;
++    if (!vpo_mgr.bf16_to_f32_dev(q, o_bf, C, M * N, err)) return false;
++    return true;
++}
++
++// Cached-weight variant: the weight [N,K] and bias [N] are already bf16
++// (converted once at fastpath_prepare time).  Only the activation and the
++// output are converted per call; this removes the per-call weight conversion
++// that dominates the bridge cost at small/medium M (see XPU_PORT_PHASE28.md).
++//   scratch layout: [bf16 activation M*K | bf16 output M*N | scratchpad]
++// Returns false when the fast path cannot run (caller falls back to f32).
++inline bool gemm_nt_bf16_cached(vpo::VaePerfOptXpu& vpo_mgr, queue& q,
++                                const float* A, const __hip_bfloat16* W_bf,
++                                const __hip_bfloat16* b_bf,
++                                float* C, int64_t M, int32_t K, int32_t N,
++                                void* scratch, size_t scratch_bytes,
++                                std::string* err) {
++    if (!vpo_mgr.fast_path_enabled()) return false;
++    if (M <= 0 || K <= 0 || N <= 0 || M > INT32_MAX) return false;
++    if (!W_bf) return false;
++    const size_t need = align_up(static_cast<size_t>(M) * K * 2, 256) +
++                        align_up(static_cast<size_t>(M) * N * 2, 256) +
++                        align_up(vpo::VaePerfOptXpu::linear_workspace_bytes(
++                                     static_cast<int32_t>(M), K, N), 256) + 256;
++    if (scratch_bytes < need) return false;
++    uint8_t* b = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* {
++        off = align_up(off, 256);
++        void* p = b + off;
++        off += n;
++        return p;
++    };
++    __hip_bfloat16* a_bf = static_cast<__hip_bfloat16*>(
++        take(static_cast<size_t>(M) * K * sizeof(__hip_bfloat16)));
++    __hip_bfloat16* o_bf = static_cast<__hip_bfloat16*>(
++        take(static_cast<size_t>(M) * N * sizeof(__hip_bfloat16)));
++    size_t ws_off = align_up(off, 256);
++    void* ws = b + ws_off;
++    size_t ws_bytes = scratch_bytes > ws_off ? scratch_bytes - ws_off : 0;
++    if (!vpo_mgr.f32_to_bf16_dev(q, A, a_bf, M * K, err)) return false;
++    if (!vpo_mgr.linear_bf16(q, a_bf, static_cast<int32_t>(M), K, W_bf, N, b_bf,
++                             o_bf, err, ws, ws_bytes))
++        return false;
++    if (!vpo_mgr.bf16_to_f32_dev(q, o_bf, C, M * N, err)) return false;
++    return true;
++}
++#endif  // XPU_AV_VD_USE_VAE_FASTPATH
++
++// ===========================================================================
+ // Audio VAE
+ // ===========================================================================
+ // Named device tensors of the BigVGAN decoder.
+@@ -1386,6 +1522,102 @@
+     WeightTable wt;     // arena + host sources
+     size_t weight_bytes = 0;
+     int32_t patch_dim = 0;
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    // phase 28: opt-in BF16 fast path (see VideoVaeDecoderConfig::use_vae_fastpath)
++    bool fastpath_ready = false;
++    xpu_vae_perf_opt::VaePerfOptXpu vpo;
++    void* fp_scratch = nullptr;      // device USM scratch for the BF16 bridge
++    size_t fp_scratch_bytes = 0;
++    // Cached BF16 copies of every decoder linear weight + bias (converted once
++    // at fastpath_prepare time; ~4.8 GB for the real 36-layer decoder).  One
++    // entry per transformer block + x_embedder / proj_out are not routed here.
++    struct FpBlock {
++        __hip_bfloat16 *qkv_w = nullptr, *qkv_b = nullptr;
++        __hip_bfloat16 *out_w = nullptr, *out_b = nullptr;
++        __hip_bfloat16 *w1 = nullptr, *b1 = nullptr;
++        __hip_bfloat16 *w2 = nullptr, *b2 = nullptr;
++    };
++    std::vector<FpBlock> fp_blocks;
++    void* fp_wbuf = nullptr;         // one device allocation holding all fp_blocks
++    size_t fp_wbuf_bytes = 0;
++
++    // Lazily configure the BF16 fast-path manager, allocate the bridge scratch
++    // and convert the block weights to bf16 once.  Scratch size covers the
++    // worst linear shape the decoder runs at this tile size (qkv 3*dim, out
++    // dim, w1 2*F, w2 F->dim) with up to kFpRows rows.  A larger runtime seq
++    // simply fails the per-call plan check and falls back to the f32 path.
++    static constexpr int64_t kFpRows = 4096;
++    bool fastpath_prepare(queue& q, const VideoVaeDecoderConfig& cfg, std::string* err);
++    // Fill a VideoFpCtx (defined later in this file) from the prepared state.
++    bool fastpath_ctx(queue& q, const VideoVaeDecoderConfig& cfg, std::string* err,
++                      void* fp_ctx_out);
++    bool fastpath_prepare_impl(queue& q, const VideoVaeDecoderConfig& cfg, std::string* err) {
++        if (fastpath_ready) return true;
++        xpu_vae_perf_opt::VaePerfOptConfig vc;  // BF16 defaults; all ops on
++        if (!vpo.configure(vc, err)) return false;
++        const int32_t dim = cfg.decoder_dim;
++        const int32_t F = cfg.decoder_ffn_inner;
++        size_t need = 0;
++        need = std::max(need, Bf16LinearScratch::plan_bytes(static_cast<int32_t>(kFpRows), dim, 3 * dim));
++        need = std::max(need, Bf16LinearScratch::plan_bytes(static_cast<int32_t>(kFpRows), dim, dim));
++        need = std::max(need, Bf16LinearScratch::plan_bytes(static_cast<int32_t>(kFpRows), dim, 2 * F));
++        need = std::max(need, Bf16LinearScratch::plan_bytes(static_cast<int32_t>(kFpRows), F, dim));
++        need += 256;
++        void* sc = sycl::malloc_device(need, q);
++        if (!sc) return fail(err, "fastpath scratch malloc_device failed");
++        fp_scratch = sc;
++        fp_scratch_bytes = need;
++
++        // --- convert every block linear weight + bias to bf16 once ---
++        const int32_t L = cfg.decoder_layers;
++        auto nbytes = [](size_t elems) { return align_up(elems * sizeof(__hip_bfloat16), 256); };
++        const size_t qkv_w_n = static_cast<size_t>(3) * dim * dim;
++        const size_t out_w_n = static_cast<size_t>(dim) * dim;
++        const size_t w1_n = static_cast<size_t>(2) * F * dim;
++        const size_t w2_n = static_cast<size_t>(dim) * F;
++        size_t total = 0;
++        total += nbytes(qkv_w_n) + nbytes(static_cast<size_t>(3) * dim);
++        total += nbytes(out_w_n) + nbytes(static_cast<size_t>(dim));
++        total += nbytes(w1_n) + nbytes(static_cast<size_t>(2) * F);
++        total += nbytes(w2_n) + nbytes(static_cast<size_t>(dim));
++        total *= static_cast<size_t>(L);
++        uint8_t* wb = static_cast<uint8_t*>(sycl::malloc_device(total, q));
++        if (!wb) { return fail(err, "fastpath weight cache malloc_device failed"); }
++        fp_wbuf = wb; fp_wbuf_bytes = total;
++        fp_blocks.resize(static_cast<size_t>(L));
++        size_t off = 0;
++        auto bump = [&](size_t bytes) -> __hip_bfloat16* {
++            off = align_up(off, 256);
++            __hip_bfloat16* p = reinterpret_cast<__hip_bfloat16*>(wb + off);
++            off += bytes;
++            return p;
++        };
++        bool conv_ok = true;
++        for (int32_t l = 0; l < L && conv_ok; ++l) {
++            FpBlock& fb = fp_blocks[static_cast<size_t>(l)];
++            const VideoBlock& b = vt.blocks[static_cast<size_t>(l)];
++            fb.qkv_w = bump(nbytes(qkv_w_n)); fb.qkv_b = bump(nbytes(static_cast<size_t>(3) * dim));
++            fb.out_w = bump(nbytes(out_w_n)); fb.out_b = bump(nbytes(static_cast<size_t>(dim)));
++            fb.w1 = bump(nbytes(w1_n)); fb.b1 = bump(nbytes(static_cast<size_t>(2) * F));
++            fb.w2 = bump(nbytes(w2_n)); fb.b2 = bump(nbytes(static_cast<size_t>(dim)));
++            conv_ok = vpo.f32_to_bf16_dev(q, b.qkv_w, fb.qkv_w, static_cast<int64_t>(qkv_w_n), err) &&
++                      vpo.f32_to_bf16_dev(q, b.qkv_b, fb.qkv_b, 3 * dim, err) &&
++                      vpo.f32_to_bf16_dev(q, b.out_w, fb.out_w, static_cast<int64_t>(out_w_n), err) &&
++                      vpo.f32_to_bf16_dev(q, b.out_b, fb.out_b, dim, err) &&
++                      vpo.f32_to_bf16_dev(q, b.w1, fb.w1, static_cast<int64_t>(w1_n), err) &&
++                      vpo.f32_to_bf16_dev(q, b.b1, fb.b1, 2 * F, err) &&
++                      vpo.f32_to_bf16_dev(q, b.w2, fb.w2, static_cast<int64_t>(w2_n), err) &&
++                      vpo.f32_to_bf16_dev(q, b.b2, fb.b2, dim, err);
++        }
++        if (!conv_ok) {
++            sycl::free(wb, q); fp_wbuf = nullptr; fp_wbuf_bytes = 0; fp_blocks.clear();
++            return false;
++        }
++        q.wait();
++        fastpath_ready = true;
++        return true;
++    }
++#endif
+ };
+ 
+ VideoVaeDecoderXpu::VideoVaeDecoderXpu() : state_(std::make_shared<Impl>()) {}
+@@ -1769,8 +2001,61 @@
+     int32_t t = 0, h = 0, w = 0;
+     int64_t npatch = 0;
+     int64_t seq = 0;
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    xpu_vae_perf_opt::VaePerfOptXpu* vpo = nullptr;  // nullptr -> f32 path only
++    void* fp_scratch = nullptr;                     // device USM scratch (BF16 bridge)
++    size_t fp_scratch_bytes = 0;
++    bool fp_attention = false;                      // use attention_bf16 (flash tiling)
++    // Cached bf16 copies of the per-block weights (converted once at prepare),
++    // indexed by block.  nullptr -> fall back to the per-call conversion path.
++    const __hip_bfloat16* const* fp_qkv_w = nullptr;
++    const __hip_bfloat16* const* fp_qkv_b = nullptr;
++    const __hip_bfloat16* const* fp_out_w = nullptr;
++    const __hip_bfloat16* const* fp_out_b = nullptr;
++    const __hip_bfloat16* const* fp_w1 = nullptr;
++    const __hip_bfloat16* const* fp_b1 = nullptr;
++    const __hip_bfloat16* const* fp_w2 = nullptr;
++    const __hip_bfloat16* const* fp_b2 = nullptr;
++#endif
+ };
+ 
++// gemm_nt() with the optional phase-28 BF16 fast path.
++// Tries xpu-vae-perf-opt linear_bf16 when enabled; falls back to the f32
++// gemm_nt (oneDNN f32 matmul / scalar kernel) on any failure.
++void gemm_nt_fp(TileCtx& c, const float* A, const float* W, const float* bias, float* C,
++                int64_t M, int32_t K, int32_t N,
++                const __hip_bfloat16* W_bf = nullptr, const __hip_bfloat16* b_bf = nullptr) {
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    if (c.vpo && c.vpo->fast_path_enabled() && c.fp_scratch) {
++        std::string ferr;
++        bool ran = false;
++        if (W_bf && b_bf)
++            ran = gemm_nt_bf16_cached(*c.vpo, *c.q, A, W_bf, b_bf, C, M, K, N,
++                                      c.fp_scratch, c.fp_scratch_bytes, &ferr);
++        else
++            ran = gemm_nt_bf16_fastpath(*c.vpo, *c.q, A, W, bias, C, M, K, N,
++                                        c.fp_scratch, c.fp_scratch_bytes, &ferr);
++        if (ran) {
++            if (verbose_enabled()) {
++                static long hits = 0; ++hits;
++                if (hits == 1 || (hits % 100) == 0)
++                    std::fprintf(stderr, "vae fastpath taken (hit %ld M=%lld K=%d N=%d)\n",
++                                 hits, (long long)M, K, N);
++            }
++            return;
++        }
++        if (verbose_enabled()) {
++            static bool warned = false;
++            if (!warned) {
++                warned = true;
++                std::fprintf(stderr, "vae fastpath fallback: %s\n", ferr.c_str());
++            }
++        }
++    }
++#endif
++    gemm_nt(*c.q, A, W, bias, C, M, K, N);
++}
++
+ // Run the 36-block transformer on s.x [seq, dim] in place.
+ void run_video_blocks(TileCtx& c) {
+     queue& q = *c.q;
+@@ -1783,26 +2068,51 @@
+     const int32_t suffix = cfg.num_register_tokens + 1;
+     const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
+ 
++    // phase 28 debug: optional per-stage wall timing (block 0 only; serialises).
++    const bool st_timing = env_int("P15_STAGE_TIMING", 0) != 0;
++    double st_prev = 0;
++    auto st_mark = [&](const char* nm, int32_t l) {
++        if (!st_timing || (l != 0 && l != 1)) return;
++        q.wait();
++        const double e = elapsed_ms();
++        std::fprintf(stderr, "  stage l=%d %-18s %8.2f ms\n", l, nm, e - st_prev);
++        st_prev = e;
++    };
++
+     // 3D RoPE cos/sin for the tile sequence
+     kernels::build_rope_cos_sin(q, c.s.cos, c.s.sin, c.t, c.h, c.w, suffix, rot, cfg.rope_theta);
+     vlog("rope built seq=%lld", static_cast<long long>(seq));
++    st_prev = elapsed_ms();
+ 
+     for (int32_t l = 0; l < cfg.decoder_layers; ++l) {
+         const VideoBlock& b = vt.blocks[static_cast<size_t>(l)];
+         // (1) qkv = rmsnorm(x, norm1, eps) @ to_qkv^T + b   -> s.qkv [seq, 3*dim]
+-        //     fused: first copy rmsnorm(x) into s.tmp, then GEMM.
+-        kernels::launch_rmsnorm_linear(q, c.s.x, b.norm1, cfg.rms_eps, b.qkv_w, b.qkv_b,
+-                                       c.s.qkv, seq, dim, 3 * dim);
++        // phase 28 fix: the scalar launch_rmsnorm_linear reference (rows*3*dim
++        // work-items, each looping 2*dim -> ~390 ms per block at seq=1797) was
++        // run unconditionally and then recomputed via the fast path.  When the
++        // oneDNN path is on, skip the scalar reference entirely; it is only the
++        // fallback for P15_NO_ONEDNN / oneDNN failure.
++        if (!onednn_enabled()) {
++            kernels::launch_rmsnorm_linear(q, c.s.x, b.norm1, cfg.rms_eps, b.qkv_w, b.qkv_b,
++                                           c.s.qkv, seq, dim, 3 * dim);
++        }
+         // fallback path when oneDNN is off: launch_rmsnorm_linear is the reference (slow but correct).
+         // If oneDNN is on, replace with rmsnorm (into tmp) + gemm_nt (fast).
+         if (onednn_enabled()) {
+             // recompute via fast path: RMSNorm (no mean centering) into tmp, then GEMM
+             kernels::launch_rms_norm(q, c.s.x, b.norm1, c.s.tmp, seq, dim, cfg.rms_eps);
+-            gemm_nt(q, c.s.tmp, b.qkv_w, b.qkv_b, c.s.qkv, seq, dim, 3 * dim);
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++            gemm_nt_fp(c, c.s.tmp, b.qkv_w, b.qkv_b, c.s.qkv, seq, dim, 3 * dim,
++                       c.fp_qkv_w ? c.fp_qkv_w[l] : nullptr, c.fp_qkv_b ? c.fp_qkv_b[l] : nullptr);
++#else
++            gemm_nt_fp(c, c.s.tmp, b.qkv_w, b.qkv_b, c.s.qkv, seq, dim, 3 * dim);
++#endif
+         }
++        st_mark("qkv_gemm", l);
+         // split into q, k, v [seq, dim]: vendor layout is view(seq, heads, 3*head_dim) then
+         // chunk(3, dim=-1) -> per-head interleaved [q64 | k64 | v64]
+         kernels::launch_split_qkv_interleaved(q, c.s.qkv, c.s.q, c.s.k, c.s.v, seq, heads, hd);
++        st_mark("split_qkv", l);
+         if (const char* vd = std::getenv("P15_VID_DUMP")) {
+             if (l == 0) {
+                 auto dmp = [&](const char* nm, const float* dv, int32_t n1, int32_t n2) {
+@@ -1822,6 +2132,7 @@
+         // (2) per-head RMSNorm + split-half 3D RoPE in place on q and k
+         kernels::launch_rmsnorm_qk_rope(q, c.s.q, c.s.k, vt.qk_norm_scale, c.s.cos, c.s.sin,
+                                         seq, heads, hd, rot, cfg.qk_norm_eps);
++        st_mark("qk_rope", l);
+         if (const char* vd = std::getenv("P15_VID_DUMP")) {
+             if (l == 0) {
+                 auto dmp = [&](const char* nm, const float* dv, int32_t n1, int32_t n2) {
+@@ -1838,15 +2149,54 @@
+             }
+         }
+         // (3) bidirectional attention (no causal mask) -> s.attn [seq, dim]
+-        //     fast path: oneDNN batched matmuls (heads) + softmax rows; fallback scalar kernel
++        //     phase 28: if enabled, first try the xpu-vae-perf-opt
++        //     attention_bf16 (flash-style tiling; avoids the 413 MB f32 scores
++        //     buffer that makes the f32 path memory-bound).  Falls back to the
++        //     Phase-15 oneDNN batched matmul + softmax rows, then scalar.
+         bool fast_attn = false;
+-        if (dnnl_attn_scores(q, c.s.q, c.s.k, c.s.scores, seq, heads, hd, scale)) {
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++        if (c.fp_attention && c.vpo && c.vpo->fast_path_enabled() && c.fp_scratch) {
++            // bf16 conversion buffers: [q | k | v | out] each seq*dim bf16
++            const size_t n_qkv = static_cast<size_t>(seq) * dim;
++            const size_t per = align_up(n_qkv * sizeof(__hip_bfloat16), 256);
++            const size_t need = per * 4 + align_up(vpo::VaePerfOptXpu::attention_workspace_bytes(
++                                                      static_cast<int32_t>(seq), static_cast<int32_t>(seq),
++                                                      heads, hd), 256) + 256;
++            if (c.fp_scratch_bytes >= need) {
++                uint8_t* b = static_cast<uint8_t*>(c.fp_scratch);
++                __hip_bfloat16* q_bf = reinterpret_cast<__hip_bfloat16*>(b);
++                __hip_bfloat16* k_bf = reinterpret_cast<__hip_bfloat16*>(b + per);
++                __hip_bfloat16* v_bf = reinterpret_cast<__hip_bfloat16*>(b + 2 * per);
++                __hip_bfloat16* o_bf = reinterpret_cast<__hip_bfloat16*>(b + 3 * per);
++                size_t ws_off = 4 * per;
++                ws_off = align_up(ws_off, 256);
++                void* aws = b + ws_off;
++                size_t aws_bytes = c.fp_scratch_bytes - ws_off;
++                std::string aerr;
++                if (c.vpo->f32_to_bf16_dev(q, c.s.q, q_bf, static_cast<int64_t>(n_qkv), &aerr) &&
++                    c.vpo->f32_to_bf16_dev(q, c.s.k, k_bf, static_cast<int64_t>(n_qkv), &aerr) &&
++                    c.vpo->f32_to_bf16_dev(q, c.s.v, v_bf, static_cast<int64_t>(n_qkv), &aerr) &&
++                    c.vpo->attention_bf16(q, q_bf, k_bf, v_bf, o_bf,
++                                          static_cast<int32_t>(seq), static_cast<int32_t>(seq),
++                                          heads, hd, /*causal=*/false, &aerr, aws, aws_bytes) &&
++                    c.vpo->bf16_to_f32_dev(q, o_bf, c.s.attn, static_cast<int64_t>(n_qkv), &aerr)) {
++                    fast_attn = true;
++                } else if (verbose_enabled()) {
++                    static bool warned = false;
++                    if (!warned) { warned = true;
++                        std::fprintf(stderr, "attention_bf16 fastpath fallback: %s\n", aerr.c_str()); }
++                }
++            }
++        }
++#endif
++        if (!fast_attn && dnnl_attn_scores(q, c.s.q, c.s.k, c.s.scores, seq, heads, hd, scale)) {
+             kernels::launch_softmax_rows(q, c.s.scores, static_cast<int64_t>(heads) * seq,
+                                          static_cast<int32_t>(seq), scale);
+             fast_attn = dnnl_attn_pv(q, c.s.scores, c.s.v, c.s.attn, seq, heads, hd);
+         }
+         if (!fast_attn)
+             kernels::launch_attn_bidir(q, c.s.q, c.s.k, c.s.v, c.s.attn, seq, heads, hd, scale);
++        st_mark("attention", l);
+         if (const char* vd = std::getenv("P15_VID_DUMP")) {
+             if (l == 0) {
+                 const size_t nn = static_cast<size_t>(seq) * dim;
+@@ -1860,14 +2210,35 @@
+         }
+         // (4) out-proj with scaled residual: x = x + scale1 * (attn @ out_w^T + out_b)
+         //     compute out-proj into s.tmp, then residual addcmul into s.xnext.
+-        gemm_nt(q, c.s.attn, b.out_w, b.out_b, c.s.tmp, seq, dim, dim);
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++        gemm_nt_fp(c, c.s.attn, b.out_w, b.out_b, c.s.tmp, seq, dim, dim,
++                   c.fp_out_w ? c.fp_out_w[l] : nullptr, c.fp_out_b ? c.fp_out_b[l] : nullptr);
++#else
++        gemm_nt_fp(c, c.s.attn, b.out_w, b.out_b, c.s.tmp, seq, dim, dim);
++#endif
+         kernels::launch_residual_scaled(q, c.s.x, c.s.tmp, b.scale1, c.s.xnext, seq, dim);
++        st_mark("out_gemm_resid", l);
+         // (5) FFN: pre-norm rmsnorm(xnext, norm2) -> w1 -> swiglu -> w2 -> residual scale2
+         kernels::launch_rms_norm(q, c.s.xnext, b.norm2, c.s.tmp, seq, dim, cfg.rms_eps);
+-        gemm_nt(q, c.s.tmp, b.w1, b.b1, c.s.ffn, seq, dim, 2 * F);
++        st_mark("rms_norm2", l);
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++        gemm_nt_fp(c, c.s.tmp, b.w1, b.b1, c.s.ffn, seq, dim, 2 * F,
++                   c.fp_w1 ? c.fp_w1[l] : nullptr, c.fp_b1 ? c.fp_b1[l] : nullptr);
++#else
++        gemm_nt_fp(c, c.s.tmp, b.w1, b.b1, c.s.ffn, seq, dim, 2 * F);
++#endif
++        st_mark("w1_gemm", l);
+         kernels::launch_swiglu_act(q, c.s.ffn, c.s.mid, seq, F);
+-        gemm_nt(q, c.s.mid, b.w2, b.b2, c.s.ffn, seq, F, dim);  // reuse ffn[0:seq*dim] as w2 out
++        st_mark("swiglu_act", l);
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++        gemm_nt_fp(c, c.s.mid, b.w2, b.b2, c.s.ffn, seq, F, dim,
++                   c.fp_w2 ? c.fp_w2[l] : nullptr, c.fp_b2 ? c.fp_b2[l] : nullptr);  // reuse ffn[0:seq*dim] as w2 out
++#else
++        gemm_nt_fp(c, c.s.mid, b.w2, b.b2, c.s.ffn, seq, F, dim);  // reuse ffn[0:seq*dim] as w2 out
++#endif
++        st_mark("w2_gemm", l);
+         kernels::launch_residual_scaled(q, c.s.xnext, c.s.ffn, b.scale2, c.s.x, seq, dim);
++        st_mark("resid2", l);
+         if (const char* vd = std::getenv("P15_VID_DUMP")) {
+             if (l == 0 || l == 1 || l == 35) {
+                 const size_t nn = static_cast<size_t>(seq) * dim;
+@@ -1882,6 +2253,8 @@
+         }
+         if (verbose_enabled() && (l % 6 == 5 || l == cfg.decoder_layers - 1))
+             vlog("video block %d done", l);
++        // phase 28 debug: per-block wall timing (serialises the queue; opt-in)
++        if (env_int("P15_BLOCK_WAIT", 0)) q.wait();
+     }
+     // norm_out LayerNorm (affine weight+bias) into s.tmp, then proj_out into s.ffn (reuse)
+     q.wait(); vlog("pre norm_out wait");
+@@ -1931,10 +2304,24 @@
+ //   d_rgb_raw: [1, 3, t_lat*4, h_lat*16, w_lat*16] raw (pre-Imagenet) f32.
+ namespace {
+ // Core tile decode: [1, z, t, h, w] normalized latents -> raw [3, t*4, h*16, w*16].
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++// phase 28: optional BF16 fast-path context (nullptr -> pure f32 baseline).
++struct VideoFpCtx {
++    xpu_vae_perf_opt::VaePerfOptXpu* vpo = nullptr;
++    void* scratch = nullptr;
++    size_t scratch_bytes = 0;
++    bool fp_attention = false;
++    // Cached bf16 per-block weights (nullptr arrays -> per-call conversion).
++    std::vector<const __hip_bfloat16*> qkv_w, qkv_b, out_w, out_b, w1, b1, w2, b2;
++};
++#else
++struct VideoFpCtx {};
++#endif
++
+ bool decode_tile_core(queue& q, const VideoTables& vt, const VideoVaeDecoderConfig& cfg,
+                       const float* d_z, float* d_rgb_raw, int32_t t_lat, int32_t h_lat,
+                       int32_t w_lat, void* d_workspace, size_t workspace_bytes,
+-                      std::string* err) {
++                      std::string* err, const VideoFpCtx* fp = nullptr) {
+     if (t_lat <= 0 || h_lat <= 0 || w_lat <= 0) return fail(err, "bad shape");
+     const int64_t thw = static_cast<int64_t>(t_lat) * h_lat * w_lat;
+     const int64_t z_elems = static_cast<int64_t>(cfg.z_channels) * thw;
+@@ -1955,6 +2342,19 @@
+     TileCtx c;
+     c.q = &q; c.vt = &vt; c.cfg = &cfg;
+     c.t = t_lat; c.h = h_lat; c.w = w_lat; c.npatch = thw; c.seq = seq;
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    if (fp) {
++        c.vpo = fp->vpo; c.fp_scratch = fp->scratch; c.fp_scratch_bytes = fp->scratch_bytes;
++        c.fp_attention = fp->fp_attention;
++        if (!fp->qkv_w.empty()) {
++            c.fp_qkv_w = fp->qkv_w.data(); c.fp_qkv_b = fp->qkv_b.data();
++            c.fp_out_w = fp->out_w.data(); c.fp_out_b = fp->out_b.data();
++            c.fp_w1 = fp->w1.data(); c.fp_b1 = fp->b1.data();
++            c.fp_w2 = fp->w2.data(); c.fp_b2 = fp->b2.data();
++        }
++    }
++#endif
++    (void)fp;
+     if (!video_scratch_init(c.s, scratch_base, scratch_bytes, t_lat, h_lat, w_lat, cfg, err))
+         return false;
+ 
+@@ -1998,12 +2398,49 @@
+ }
+ }  // namespace
+ 
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++bool VideoVaeDecoderXpu::Impl::fastpath_prepare(queue& q, const VideoVaeDecoderConfig& cfg,
++                                                std::string* err) {
++    return fastpath_prepare_impl(q, cfg, err);
++}
++bool VideoVaeDecoderXpu::Impl::fastpath_ctx(queue& q, const VideoVaeDecoderConfig& cfg,
++                                            std::string* err, void* fp_ctx_out) {
++    VideoFpCtx* out = static_cast<VideoFpCtx*>(fp_ctx_out);
++    if (!fastpath_prepare(q, cfg, err)) return false;
++    out->vpo = &vpo;
++    out->scratch = fp_scratch;
++    out->scratch_bytes = fp_scratch_bytes;
++    out->fp_attention = true;  // attention_bf16 flash tiling enabled with the fast path
++    const size_t L = fp_blocks.size();
++    out->qkv_w.resize(L); out->qkv_b.resize(L);
++    out->out_w.resize(L); out->out_b.resize(L);
++    out->w1.resize(L); out->b1.resize(L);
++    out->w2.resize(L); out->b2.resize(L);
++    for (size_t i = 0; i < L; ++i) {
++        const FpBlock& fb = fp_blocks[i];
++        out->qkv_w[i] = fb.qkv_w; out->qkv_b[i] = fb.qkv_b;
++        out->out_w[i] = fb.out_w; out->out_b[i] = fb.out_b;
++        out->w1[i] = fb.w1; out->b1[i] = fb.b1;
++        out->w2[i] = fb.w2; out->b2[i] = fb.b2;
++    }
++    return true;
++}
++#endif
++
+ bool VideoVaeDecoderXpu::decode_tile_raw(const float* d_z, float* d_rgb_raw,
+                                          int32_t t_lat, int32_t h_lat, int32_t w_lat,
+                                          void* d_workspace, size_t workspace_bytes,
+                                          std::string* err) {
+     if (!staged_) return fail(err, "not staged");
+     std::shared_ptr<Impl> im = std::static_pointer_cast<Impl>(state_);
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    VideoFpCtx fp{};
++    if (cfg_.use_vae_fastpath) {
++        if (!im->fastpath_ctx(*q_, cfg_, err, &fp)) return false;
++        return decode_tile_core(*q_, im->vt, cfg_, d_z, d_rgb_raw, t_lat, h_lat, w_lat,
++                                d_workspace, workspace_bytes, err, &fp);
++    }
++#endif
+     return decode_tile_core(*q_, im->vt, cfg_, d_z, d_rgb_raw, t_lat, h_lat, w_lat,
+                             d_workspace, workspace_bytes, err);
+ }
+@@ -2097,6 +2534,17 @@
+     const int32_t chunk_dec = tp.tokens_chunk_size * cfg.vae_ratio_t;  // 20
+     reset_clock();
+ 
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    // phase 28: if the BF16 fast path is requested, prepare the manager + bridge
++    // scratch once.  Failure is non-fatal here: the per-op helper falls back to
++    // the f32 path when the manager is not ready.
++    VideoFpCtx fp{};
++    const VideoFpCtx* fpp = nullptr;
++    if (cfg.use_vae_fastpath) {
++        if (im->fastpath_ctx(q, cfg, err, &fp)) fpp = &fp;
++    }
++#endif
++
+     // ---------------- still path (t_lat == 1) -----------------------------------------
+     if (t_lat == 1) {
+         // vendor: decode z.repeat(tokens_chunk_size) and keep frame_pre_padding only.
+@@ -2111,7 +2559,11 @@
+         const int64_t raw_n = static_cast<int64_t>(3) * tc * cfg.patch_size_t *
+                               (h_lat * cfg.patch_size) * (w_lat * cfg.patch_size);
+         float* raw = static_cast<float*>(sycl::malloc_device<float>(static_cast<size_t>(raw_n), q));
+-        bool ok = decode_tile_core(q, vt, cfg, zrep, raw, tc, h_lat, w_lat, tscratch_buf, tscratch, err);
++        bool ok = decode_tile_core(q, vt, cfg, zrep, raw, tc, h_lat, w_lat, tscratch_buf, tscratch, err
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++                                   , fpp
++#endif
++        );
+         if (ok) {
+             const int64_t th = static_cast<int64_t>(h_lat) * cfg.patch_size;
+             const int64_t tw = static_cast<int64_t>(w_lat) * cfg.patch_size;
+@@ -2258,7 +2710,11 @@
+                         sycl::free(pinned2, q);
+                     }
+                 }
+-                if (!decode_tile_core(q, vt, cfg, ztile, raw, ct, yl_lat, xl_lat, tscratch, tscratch_bytes, err)) {
++                if (!decode_tile_core(q, vt, cfg, ztile, raw, ct, yl_lat, xl_lat, tscratch, tscratch_bytes, err
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++                                      , fpp
++#endif
++                    )) {
+                     return false;
+                 }
+                 // copy the raw (pre-Imagenet) tile into `tile` [3, Fraw_c, th, tw]; blending is
+diff -ruN xpu/phase15/xpu-av-vd/src/sycl_kernels.cpp xpu/phase28/work/xpu-av-vd/src/sycl_kernels.cpp
+--- xpu/phase15/xpu-av-vd/src/sycl_kernels.cpp	2026-12-23 02:10:54.383537934 +0000
++++ xpu/phase28/work/xpu-av-vd/src/sycl_kernels.cpp	2026-12-23 16:28:05.510235788 +0000
+@@ -883,16 +883,76 @@
+ 
+ namespace xpu_av_vd {
+ namespace kernels {
++// phase 28 (item 102): parallel softmax over rows.
++// The original scalar version assigns one work-item per row and loops n=seq
++// items sequentially (seq=1797 -> 57.5k rows x 1797 x 3 passes = ~310 M scalar
++// ops per block, the dominant cost of a real decode tile).  This version keeps
++// one work-group per row (kSoftmaxWG=256 lanes) with a shared-memory
++// max/sum reduction; results are identical to the scalar version (same
++// math: scale -> max -> exp -> sum -> normalize, f32 accumulation).
++// Fallback to the scalar row when the row is tiny (n < 256) is unnecessary:
++// the WG path handles any n (lanes guard with i < n).
+ void launch_softmax_rows(queue& q, float* data, int64_t rows, int32_t n, float scale) {
+-    for_each_1d(q, rows, [=](int64_t r, int64_t) {
+-        float* row = data + r * n;
+-        float m = -1e30f;
+-        for (int32_t i = 0; i < n; ++i) { row[i] *= scale; m = sycl::fmax(m, row[i]); }
+-        float sum = 0.0f;
+-        for (int32_t i = 0; i < n; ++i) { row[i] = sycl::exp(row[i] - m); sum += row[i]; }
+-        const float inv = 1.0f / sum;
+-        for (int32_t i = 0; i < n; ++i) row[i] *= inv;
+-    });
++    if (rows <= 0 || n <= 0) return;
++    constexpr size_t kLanes = 256;
++    // Cap work-group count per launch so total work-items <= 98,304.
++    const int64_t max_wgs = 98304 / static_cast<int64_t>(kLanes);  // 384
++    int64_t r0 = 0;
++    while (r0 < rows) {
++        const int64_t count = std::min<int64_t>(max_wgs, rows - r0);
++        try {
++            q.submit([&](handler& cgh) {
++                local_accessor<float, 1> red(range<1>(kLanes), cgh);  // kLanes floats
++                cgh.parallel_for(nd_range<1>(range<1>(static_cast<size_t>(count) * kLanes),
++                                             range<1>(kLanes)),
++                                 [=](nd_item<1> it) {
++                    const int64_t r = r0 + static_cast<int64_t>(it.get_group(0));
++                    if (r >= rows) return;
++                    const int64_t lid = static_cast<int64_t>(it.get_local_id(0));
++                    float* row = data + r * n;
++                    float m = -1e30f;
++                    for (int32_t i = static_cast<int32_t>(lid); i < n; i += kLanes) {
++                        const float v = row[i] * scale;
++                        row[i] = v;
++                        m = sycl::fmax(m, v);
++                    }
++                    red[lid] = m;
++                    sycl::group_barrier(it.get_group());
++                    for (size_t s = kLanes / 2; s > 0; s >>= 1) {
++                        if (lid < static_cast<int64_t>(s)) red[lid] = sycl::fmax(red[lid], red[lid + s]);
++                        sycl::group_barrier(it.get_group());
++                    }
++                    m = red[0];
++                    float sum = 0.0f;
++                    for (int32_t i = static_cast<int32_t>(lid); i < n; i += kLanes) {
++                        const float e = sycl::exp(row[i] - m);
++                        row[i] = e;
++                        sum += e;
++                    }
++                    red[lid] = sum;
++                    sycl::group_barrier(it.get_group());
++                    for (size_t s = kLanes / 2; s > 0; s >>= 1) {
++                        if (lid < static_cast<int64_t>(s)) red[lid] += red[lid + s];
++                        sycl::group_barrier(it.get_group());
++                    }
++                    const float inv = 1.0f / red[0];
++                    for (int32_t i = static_cast<int32_t>(lid); i < n; i += kLanes) row[i] *= inv;
++                });
++            });
++        } catch (...) {
++            // fall back to the scalar row (should not happen on B70)
++            for_each_1d(q, count, [=](int64_t rr, int64_t) {
++                float* row = data + (r0 + rr) * n;
++                float m = -1e30f;
++                for (int32_t i = 0; i < n; ++i) { row[i] *= scale; m = sycl::fmax(m, row[i]); }
++                float sum = 0.0f;
++                for (int32_t i = 0; i < n; ++i) { row[i] = sycl::exp(row[i] - m); sum += row[i]; }
++                const float inv = 1.0f / sum;
++                for (int32_t i = 0; i < n; ++i) row[i] *= inv;
++            });
++        }
++        r0 += count;
++    }
+ }
+ }  // namespace kernels
+ }  // namespace xpu_av_vd
+diff -ruN xpu/phase15/xpu-av-vd/tests/smoke_vd_fastpath.cpp xpu/phase28/work/xpu-av-vd/tests/smoke_vd_fastpath.cpp
+--- xpu/phase15/xpu-av-vd/tests/smoke_vd_fastpath.cpp	1970-01-01 00:00:00.000000000 +0000
++++ xpu/phase28/work/xpu-av-vd/tests/smoke_vd_fastpath.cpp	2026-12-23 16:14:39.417360845 +0000
+@@ -0,0 +1,97 @@
++// smoke_vd_fastpath.cpp — Phase 28 (item 102) small-shape synthetic GPU smoke:
++// run the video VAE decoder on a synthetic checkpoint twice — f32 baseline
++// (use_vae_fastpath=false) and BF16 fast path (use_vae_fastpath=true) — and
++// compare outputs (relL2, maxabs, finite).  One process, one in-order queue.
++//
++// Usage: smoke_vd_fastpath <ckpt.safetensors> <t> <h> <w>
++#include "xpu_av_vd_xpu.hpp"
++
++#include <sycl/sycl.hpp>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++using namespace xpu_av_vd;
++
++static double now_s() {
++    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++int main(int argc, char** argv) {
++    if (argc < 5) { std::fprintf(stderr, "usage: %s ckpt t h w\n", argv[0]); return 2; }
++    const char* ckpt = argv[1];
++    const int t = std::atoi(argv[2]), h = std::atoi(argv[3]), w = std::atoi(argv[4]);
++    std::string err;
++    try {
++        sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order()};
++
++        // --- random synthetic latents [1,24,t,h,w] (device) ---
++        const int32_t Z = 24;
++        const size_t nz = static_cast<size_t>(Z) * t * h * w;
++        std::vector<float> hz(nz);
++        for (size_t i = 0; i < nz; ++i) hz[i] = std::sin(0.007f * static_cast<float>(i)) * 0.5f;
++        float* d_z = sycl::malloc_device<float>(nz, q);
++        q.memcpy(d_z, hz.data(), nz * sizeof(float));
++
++        auto run = [&](bool fastpath, std::vector<float>& out, double& t_dec,
++                       size_t& ws_used) -> bool {
++            VideoVaeDecoderXpu vd;
++            if (!vd.probe(ckpt, &err)) { std::fprintf(stderr, "probe failed: %s\n", err.c_str()); return false; }
++            vd.set_use_vae_fastpath(fastpath);
++            const VideoVaeDecoderConfig& c = vd.config();
++            const int32_t frames = t * c.vae_ratio_t;
++            const size_t n_out = static_cast<size_t>(3) * frames *
++                                 (h * c.patch_size) * (w * c.patch_size);
++            const size_t ws = vd.plan_workspace_bytes_tile(1, t, h, w);
++            ws_used = ws;
++            void* dbuf = sycl::malloc_device(vd.weight_bytes() + 1024, q);
++            if (!vd.stage(q, dbuf, vd.weight_bytes() + 1024, &err)) {
++                std::fprintf(stderr, "stage failed: %s\n", err.c_str()); return false;
++            }
++            void* wbuf = sycl::malloc_device(ws, q);
++            float* d_out = sycl::malloc_device<float>(n_out, q);
++            const double t0 = now_s();
++            const bool ok = vd.decode_tile_raw(d_z, d_out, t, h, w, wbuf, ws, &err);
++            const double t1 = now_s();
++            if (!ok) { std::fprintf(stderr, "decode_tile_raw failed: %s\n", err.c_str()); return false; }
++            q.wait();
++            t_dec = t1 - t0;
++            out.resize(n_out);
++            q.memcpy(out.data(), d_out, n_out * sizeof(float)).wait();
++            sycl::free(d_out, q); sycl::free(wbuf, q); sycl::free(dbuf, q);
++            return true;
++        };
++
++        std::vector<float> o_base, o_fast;
++        double t_base = 0, t_fast = 0;
++        size_t ws_base = 0, ws_fast = 0;
++        if (!run(false, o_base, t_base, ws_base)) return 4;
++        if (!run(true, o_fast, t_fast, ws_fast)) return 5;
++        sycl::free(d_z, q);
++
++        // relL2 / maxabs / finite
++        double num = 0, den = 0, maxabs = 0;
++        size_t nonfinite = 0;
++        for (size_t i = 0; i < o_base.size(); ++i) {
++            const float a = o_base[i], b = o_fast[i];
++            if (!std::isfinite(a) || !std::isfinite(b)) ++nonfinite;
++            const double d = static_cast<double>(b) - static_cast<double>(a);
++            num += d * d; den += static_cast<double>(a) * static_cast<double>(a);
++            maxabs = std::fmax(maxabs, std::fabs(d));
++        }
++        const double relL2 = den > 0 ? std::sqrt(num / den) : std::sqrt(num);
++        std::printf("RESULT t=%d h=%d w=%d n=%zu base_ms=%.1f fast_ms=%.1f "
++                    "relL2=%.6e maxabs=%.3e nonfinite=%zu ws_base=%zu ws_fast=%zu %s\n",
++                    t, h, w, o_base.size(), t_base * 1e3, t_fast * 1e3,
++                    relL2, maxabs, nonfinite, ws_base, ws_fast,
++                    (nonfinite == 0 && relL2 < 5e-2) ? "PASS" : "FAIL");
++        return 0;
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "exception: %s\n", e.what());
++        return 3;
++    }
++}
+diff -ruN xpu/phase15/xpu-av-vd/tests/smoke_vd_full.cpp xpu/phase28/work/xpu-av-vd/tests/smoke_vd_full.cpp
+--- xpu/phase15/xpu-av-vd/tests/smoke_vd_full.cpp	1970-01-01 00:00:00.000000000 +0000
++++ xpu/phase28/work/xpu-av-vd/tests/smoke_vd_full.cpp	2026-12-23 16:44:58.471411160 +0000
+@@ -0,0 +1,63 @@
++// smoke_vd_full.cpp — Phase 28: full decode timing (decode() tiled path) on the
++// real checkpoint at 512x768 39f (t_lat=12).  Measures f32 baseline vs fast path.
++// Usage: smoke_vd_full <ckpt> <t_lat> <h_lat> <w_lat> <mode:base|fast|both>
++#include "xpu_av_vd_xpu.hpp"
++#include <sycl/sycl.hpp>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++using namespace xpu_av_vd;
++static double now_s() {
++    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++int main(int argc, char** argv) {
++    const char* ckpt = argv[1];
++    const int t = atoi(argv[2]), h = atoi(argv[3]), w = atoi(argv[4]);
++    const std::string mode = argv[5];
++    std::string err;
++    sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order()};
++    VideoVaeDecoderXpu vd;
++    const double t0 = now_s();
++    if (!vd.probe(ckpt, &err)) { std::fprintf(stderr, "probe failed: %s\n", err.c_str()); return 2; }
++    const double t_probe = now_s() - t0;
++    const VideoVaeDecoderConfig& c = vd.config();
++    const int32_t frames = vd.decode_output_frames(t);
++    const size_t n_out = (size_t)3 * frames * (h * 16) * (w * 16);
++    const size_t ws = vd.plan_workspace_bytes(t, h, w);
++    std::printf("probe %.2fs frames=%d ws=%zu weight_bytes=%zu\n", t_probe, frames, ws, vd.weight_bytes());
++    void* dbuf = sycl::malloc_device(vd.weight_bytes() + 1024, q);
++    const double ts = now_s();
++    if (!vd.stage(q, dbuf, vd.weight_bytes() + 1024, &err)) { std::fprintf(stderr, "stage: %s\n", err.c_str()); return 3; }
++    const double t_stage = now_s() - ts;
++    const size_t nz = (size_t)c.z_channels * t * h * w;
++    std::vector<float> hz(nz);
++    for (size_t i = 0; i < nz; ++i) hz[i] = std::sin(0.007f * (float)i) * 0.5f;
++    float* d_z = sycl::malloc_device<float>(nz, q);
++    q.memcpy(d_z, hz.data(), nz * sizeof(float)).wait();
++    void* wbuf = sycl::malloc_device(ws, q);
++    float* d_out = sycl::malloc_device<float>(n_out, q);
++    auto run = [&](bool fp) -> double {
++        vd.set_use_vae_fastpath(fp);
++        const double a = now_s();
++        const bool ok = vd.decode(d_z, d_out, t, h, w, wbuf, ws, &err);
++        const double e = now_s() - a;
++        if (!ok) { std::fprintf(stderr, "decode failed: %s\n", err.c_str()); return -1; }
++        q.wait();
++        return e;
++    };
++    double tb = 0, tf = 0;
++    if (mode == "base" || mode == "both") tb = run(false);
++    if (mode == "fast" || mode == "both") tf = run(true);
++    // finite check on the last output
++    std::vector<float> ho(n_out);
++    q.memcpy(ho.data(), d_out, n_out * sizeof(float)).wait();
++    size_t nonfinite = 0; double mn = 1e30, mx = -1e30;
++    for (float v : ho) { if (!std::isfinite(v)) ++nonfinite; mn = std::fmin(mn, v); mx = std::fmax(mx, v); }
++    std::printf("RESULT t_lat=%d h=%d w=%d frames=%d mode=%s probe_s=%.2f stage_s=%.2f base_s=%.2f fast_s=%.2f nonfinite=%zu min=%.4f max=%.4f %s\n",
++                t, h, w, frames, mode.c_str(), t_probe, t_stage, tb, tf, nonfinite, mn, mx,
++                nonfinite == 0 ? "PASS" : "FAIL");
++    return 0;
++}
+diff -ruN xpu/phase15/xpu-av-vd/tests/smoke_vd_real.cpp xpu/phase28/work/xpu-av-vd/tests/smoke_vd_real.cpp
+--- xpu/phase15/xpu-av-vd/tests/smoke_vd_real.cpp	1970-01-01 00:00:00.000000000 +0000
++++ xpu/phase28/work/xpu-av-vd/tests/smoke_vd_real.cpp	2026-12-23 16:17:21.613648400 +0000
+@@ -0,0 +1,109 @@
++// smoke_vd_real.cpp — Phase 28 (item 102) real-weights small-tile decode:
++//   probe the public ComfyUI MiniMax-H3 video VAE fp16 checkpoint (read-only,
++//   ~9.69GB f32 after upcast), stage once, decode ONE small tile twice
++//   (f32 baseline vs BF16 fast path), compare relL2/maxabs/finite and time.
++// Single process, single in-order queue, one decoder at a time (VRAM < 24GiB).
++//
++// Usage: smoke_vd_real <ckpt.safetensors> <t> <h> <w> <mode:both|base|fast>
++#include "xpu_av_vd_xpu.hpp"
++
++#include <sycl/sycl.hpp>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++using namespace xpu_av_vd;
++
++static double now_s() {
++    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++int main(int argc, char** argv) {
++    if (argc < 6) { std::fprintf(stderr, "usage: %s ckpt t h w mode\n", argv[0]); return 2; }
++    const char* ckpt = argv[1];
++    const int t = std::atoi(argv[2]), h = std::atoi(argv[3]), w = std::atoi(argv[4]);
++    const std::string mode = argv[5];
++    std::string err;
++    try {
++        sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order()};
++        VideoVaeDecoderXpu vd;
++        const double t0 = now_s();
++        if (!vd.probe(ckpt, &err)) { std::fprintf(stderr, "probe failed: %s\n", err.c_str()); return 2; }
++        const double t_probe = now_s() - t0;
++        const VideoVaeDecoderConfig& c = vd.config();
++        std::printf("probe %.2fs dim=%d layers=%d F=%d heads=%d z=%d\n",
++                    t_probe, c.decoder_dim, c.decoder_layers, c.decoder_ffn_inner,
++                    c.decoder_heads, c.z_channels);
++        const int32_t Z = c.z_channels;
++        const size_t nz = static_cast<size_t>(Z) * t * h * w;
++        std::vector<float> hz(nz);
++        for (size_t i = 0; i < nz; ++i) hz[i] = std::sin(0.007f * static_cast<float>(i)) * 0.5f;
++        float* d_z = sycl::malloc_device<float>(nz, q);
++        q.memcpy(d_z, hz.data(), nz * sizeof(float)).wait();
++
++        const size_t n_out = static_cast<size_t>(3) * (t * c.vae_ratio_t) *
++                             (h * c.patch_size) * (w * c.patch_size);
++        const size_t ws = vd.plan_workspace_bytes_tile(1, t, h, w);
++        const size_t wbytes = vd.weight_bytes();
++        std::printf("plan: weight_bytes=%zu ws_tile=%zu out_elems=%zu\n", wbytes, ws, n_out);
++        void* dbuf = sycl::malloc_device(wbytes + 1024, q);
++        if (!dbuf) { std::fprintf(stderr, "malloc_device weights failed\n"); return 3; }
++        const double ts0 = now_s();
++        if (!vd.stage(q, dbuf, wbytes + 1024, &err)) { std::fprintf(stderr, "stage failed: %s\n", err.c_str()); return 4; }
++        const double t_stage = now_s() - ts0;
++        void* wbuf = sycl::malloc_device(ws, q);
++        float* d_out = sycl::malloc_device<float>(n_out, q);
++        float* d_base = nullptr;
++        const bool do_base = (mode == "both" || mode == "base");
++        const bool do_fast = (mode == "both" || mode == "fast");
++        if (do_base) d_base = sycl::malloc_device<float>(n_out, q);
++
++        std::vector<float> o_base(n_out), o_fast(n_out);
++        double t_base = 0, t_fast = 0;
++        if (do_base) {
++            vd.set_use_vae_fastpath(false);
++            const double a = now_s();
++            if (!vd.decode_tile_raw(d_z, d_base, t, h, w, wbuf, ws, &err)) {
++                std::fprintf(stderr, "decode base failed: %s\n", err.c_str()); return 5; }
++            q.wait();
++            t_base = now_s() - a;
++            q.memcpy(o_base.data(), d_base, n_out * sizeof(float)).wait();
++        }
++        if (do_fast) {
++            vd.set_use_vae_fastpath(true);
++            const double a = now_s();
++            if (!vd.decode_tile_raw(d_z, d_out, t, h, w, wbuf, ws, &err)) {
++                std::fprintf(stderr, "decode fast failed: %s\n", err.c_str()); return 6; }
++            q.wait();
++            t_fast = now_s() - a;
++            q.memcpy(o_fast.data(), d_out, n_out * sizeof(float)).wait();
++        }
++        const std::vector<float>& ref = do_base ? o_base : o_fast;
++        const std::vector<float>& tgt = do_fast ? o_fast : o_base;
++        double num = 0, den = 0, maxabs = 0;
++        size_t nonfinite = 0;
++        for (size_t i = 0; i < n_out; ++i) {
++            const float a = ref[i], b = tgt[i];
++            if (!std::isfinite(a) || !std::isfinite(b)) ++nonfinite;
++            const double d = static_cast<double>(b) - static_cast<double>(a);
++            num += d * d; den += static_cast<double>(a) * static_cast<double>(a);
++            maxabs = std::fmax(maxabs, std::fabs(d));
++        }
++        const double relL2 = den > 0 ? std::sqrt(num / den) : std::sqrt(num);
++        std::printf("RESULT t=%d h=%d w=%d mode=%s probe_s=%.2f stage_s=%.2f base_ms=%.0f fast_ms=%.0f "
++                    "relL2=%.6e maxabs=%.3e nonfinite=%zu %s\n",
++                    t, h, w, mode.c_str(), t_probe, t_stage, t_base * 1e3, t_fast * 1e3,
++                    relL2, maxabs, nonfinite,
++                    (nonfinite == 0 && relL2 < 5e-2) ? "PASS" : "FAIL");
++        sycl::free(d_z, q); sycl::free(dbuf, q); sycl::free(wbuf, q); sycl::free(d_out, q);
++        if (d_base) sycl::free(d_base, q);
++        return 0;
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "exception: %s\n", e.what());
++        return 3;
++    }
++}
+diff -ruN xpu/phase15/xpu-av-vd/tests/test_av_vd_fastpath_wiring.cpp xpu/phase28/work/xpu-av-vd/tests/test_av_vd_fastpath_wiring.cpp
+--- xpu/phase15/xpu-av-vd/tests/test_av_vd_fastpath_wiring.cpp	1970-01-01 00:00:00.000000000 +0000
++++ xpu/phase28/work/xpu-av-vd/tests/test_av_vd_fastpath_wiring.cpp	2026-12-23 16:12:40.385141891 +0000
+@@ -0,0 +1,91 @@
++// test_av_vd_fastpath_wiring.cpp — Phase 28 (item 102) host test for the
++// xpu-vae-perf-opt BF16 fast-path wiring in the video VAE decoder config.
++//
++// Pure host C++20, no GPU, no SYCL device code: it verifies the *wiring*
++// contract rather than numerics (numerics are the GPU smoke's job):
++//   1. VideoVaeDecoderConfig::use_vae_fastpath defaults to false, so the
++//      Phase-15 f32 baseline behaviour is unchanged unless a caller opts in.
++//   2. The BF16 fast-path config defaults are as expected (precision BF16,
++//      linear enabled) and FP32 disables the fast path (scalar fallback).
++//   3. The fallback contract: a fast-path method that cannot run (FP32 mode,
++//      disabled op) returns false with an error (the caller then uses f32).
++//   4. VaePrecision::F16 is fail-closed: is_fast_path_enabled() == false.
++//
++// Build (host):  g++ -std=c++20 -I include -I ../xpu-vae-perf-opt/include ...
++#include "xpu_av_vd_xpu.hpp"
++#include "vae_perf_opt.hpp"
++
++#include <cstdio>
++#include <string>
++
++namespace vpo = xpu_vae_perf_opt;
++
++static int g_pass = 0, g_fail = 0;
++#define CHECK(cond) do { \
++    if (cond) { ++g_pass; } \
++    else { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } \
++} while (0)
++
++int main() {
++    // 1. Decoder config default: fast path off.
++    xpu_av_vd::VideoVaeDecoderConfig vc;
++    CHECK(vc.use_vae_fastpath == false);
++    // Decoder defaults used by the Phase-15 baseline remain intact.
++    CHECK(vc.z_channels == 24);
++    CHECK(vc.decoder_dim == 2048);
++    CHECK(vc.decoder_layers == 36);
++    CHECK(vc.decoder_ffn_inner == 8192);
++
++    // 2. Fast-path config defaults: BF16 precision, linear/attention/swiglu on.
++    vpo::VaePerfOptConfig cfg;
++    CHECK(cfg.precision == vpo::VaePrecision::BF16);
++    CHECK(cfg.use_xmx_linear == true);
++    CHECK(cfg.use_xmx_attention == true);
++    CHECK(cfg.use_xmx_swiglu == true);
++    CHECK(cfg.max_batch_items <= 98304);  // safety cap
++    CHECK(cfg.is_fast_path_enabled() == true);
++
++    // 3. FP32 mode disables the fast path (scalar fallback).
++    vpo::VaePerfOptConfig fp32;
++    fp32.precision = vpo::VaePrecision::FP32;
++    CHECK(fp32.is_fast_path_enabled() == false);
++    // A disabled op (use_xmx_linear=false) still reports enabled if others on;
++    // check the all-off case reports disabled.
++    vpo::VaePerfOptConfig off;
++    off.use_xmx_conv3d = off.use_xmx_conv1d = off.use_xmx_linear = false;
++    off.use_xmx_attention = off.use_xmx_swiglu = false;
++    CHECK(off.is_fast_path_enabled() == false);
++
++    // 4. F16 is fail-closed (Phase 24): is_fast_path_enabled() returns false so
++    //    callers take the scalar fallback; the F16 device path is not reopened.
++    vpo::VaePerfOptConfig f16;
++    f16.precision = vpo::VaePrecision::F16;
++    CHECK(f16.is_fast_path_enabled() == false);
++    CHECK(vpo::kF16FastPathEnabled == false);
++
++    // 5. The fast-path manager: configure() succeeds with defaults on host.
++    vpo::VaePerfOptXpu mgr;
++    std::string err;
++    CHECK(mgr.configure(vpo::VaePerfOptConfig{}, &err) == true);
++    CHECK(mgr.fast_path_enabled() == true);
++    // Workspace-bound helpers are callable on host and return sane sizes.
++    const size_t lin_ws = vpo::VaePerfOptXpu::linear_workspace_bytes(4, 8, 6);
++    CHECK(lin_ws >= 64);  // at least the flag region
++    // On a host build (no XPU_USE_ONEDNN) the linear fast path returns false +
++    // an error, proving the fallback contract is wired (the decoder then uses
++    // its f32 gemm_nt).  On the B70 SYCL build this call requires a device
++    // pointer; guarded so the host test stays device-free.
++#ifndef XPU_USE_ONEDNN
++    {
++        err.clear();
++        sycl::queue q;
++        const bool ran = mgr.linear_bf16(q, nullptr, 1, 1, nullptr, 1, nullptr,
++                                         nullptr, &err);
++        CHECK(ran == false);
++        CHECK(!err.empty());
++    }
++#endif
++
++    std::printf("=== Results: passed=%d failed=%d ===\n", g_pass, g_fail);
++    return g_fail == 0 ? 0 : 1;
++}

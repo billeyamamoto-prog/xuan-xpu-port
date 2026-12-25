@@ -1,0 +1,33 @@
+--- date
+Wed Dec 23 08:27:51 PM CST 2026
+ 20:27:51 up 1 day,  3:47,  3 users,  load average: 0.32, 0.51, 0.50
+--- xpu-smi
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Core Temperature         Tile 0: avg: 44, min: 44, max: 44, current: 44                
+  GPU Memory Used (MiB)        Tile 0: avg: 415, min: 415, max: 415, current: 415            
+--- zombie
+0
+--- docker
+open-webui Up 28 hours (healthy)
+artex-artex-gateway-1 Up 28 hours
+artex-artex-1 Up 28 hours
+artex-postgres-1 Up 28 hours (healthy)
+artex-docker-socket-proxy-1 Up 28 hours (healthy)
+juice-shop Up 28 hours
+--- dmesg reset
+23
+--- dmesg last xe/segv
+[99707.425997] traps: smoke_vpo[239902] general protection fault ip:79c51073fb6a sp:7fff21b2d1a0 error:0 in li
+               	Faulted Address: 0x0000c001ff8e0000
+[99708.497306] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10
+               	Faulted Address: 0x0000c001ffd40000
+               	Faulted Address: 0x0000c001ffd40000
+[99714.501346] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=9,
+--- ss
+State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess
+LISTEN 0      4096         0.0.0.0:8788       0.0.0.0:*          
+LISTEN 0      4096         0.0.0.0:8787       0.0.0.0:*          
+LISTEN 0      4096       127.0.0.1:34957      0.0.0.0:*          

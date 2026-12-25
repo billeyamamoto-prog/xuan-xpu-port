@@ -1,0 +1,47 @@
+--- a/tests/test_dit_perf_opt.cpp
++++ b/tests/test_dit_perf_opt.cpp
+@@ -179,7 +179,7 @@
+                                 cosf.data(), sinf.data(),
+                                 q.data(), k_persist.data(), v_persist.data(),
+                                 R, S, Sp, row_offset, 0.125f, cfg, &err);
+-    check(ok, "ref_kv_projection returns true (" + err + ")");
++    check(ok, ("ref_kv_projection returns true (" + err + ")").c_str());
+     check(err.empty(), "ref_kv_projection no error");
+ 
+     bool q_finite = true;
+@@ -234,7 +234,7 @@
+     bool ok = ref_mlp_swiglu(x2.data(), w,
+                              shift.data(), scale.data(), mod_row.data(),
+                              delta2.data(), R, 0, cfg, &err);
+-    check(ok, "ref_mlp_swiglu returns true (" + err + ")");
++    check(ok, ("ref_mlp_swiglu returns true (" + err + ")").c_str());
+     check(err.empty(), "ref_mlp_swiglu no error");
+ 
+     bool finite = true;
+@@ -283,7 +283,7 @@
+     std::string err;
+     bool ok = ref_final_modulate_linear(x.data(), norm_w.data(), raw_adaln.data(),
+                                         final_mod_row.data(), mod_out.data(),
+-                                        rows, hidden, kRmsEps, &err);
++                                        rows, hidden, 1e-5f, &err);
+     check(ok, "ref_final_modulate_linear returns true");
+     check(err.empty(), "ref_final_modulate_linear no error");
+     bool finite = true;
+@@ -383,7 +383,7 @@
+                                          nullptr, nullptr, nullptr,
+                                          nullptr, nullptr,
+                                          nullptr, nullptr, nullptr,
+-                                         4, 16, 16, 0, cfg, &r);
++                                         4, 16, 16, 0, 0.125f, cfg, &r);
+     check(!ok, "launch_fused_kv_projection fails on null");
+     check(!r.err.empty(), "launch_fused_kv_projection sets error");
+ 
+@@ -416,7 +416,7 @@
+                                          nullptr, nullptr, nullptr,
+                                          nullptr, nullptr,
+                                          qv.data(), kp.data(), vp.data(),
+-                                         8192, 8192, 8192, 0, cfg, &r);
++                                         8192, 8192, 8192, 0, 0.125f, cfg, &r);
+     check(!ok, "launch_fused_kv_projection fails on WI cap");
+     check(!r.err.empty(), "WI cap error set");
+ }

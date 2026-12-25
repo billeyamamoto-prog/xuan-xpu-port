@@ -1,0 +1,2 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+RESULT op=conv3d relL2=0.0000e+00 maxabs=0.0000e+00 finite=yes fastpath=TAKEN PASS 12.755 ms

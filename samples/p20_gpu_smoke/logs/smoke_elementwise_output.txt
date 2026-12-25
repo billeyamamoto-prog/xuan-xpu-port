@@ -1,0 +1,16 @@
+device: Intel(R) Arc(TM) Pro B70 Graphics
+rmsnorm_bf16           rows=4 dims=64               relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 140.383 ms
+rmsnorm_bf16           rows=16 dims=128             relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.057 ms
+rmsnorm_bf16           rows=32 dims=32              relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.016 ms
+swiglu_bf16            rows=4 ffn=64                relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.026 ms
+swiglu_bf16            rows=16 ffn=128              relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.011 ms
+swiglu_bf16            rows=8 ffn=32                relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.009 ms
+residual_add_bf16      n=1024                       relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.017 ms
+gated_residual_bf16    n=1024                       relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.020 ms
+qk_rmsnorm_rope        S=16 H=4 D=64 rot=32         relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.091 ms
+qk_rmsnorm_rope        S=32 H=8 D=128 rot=96        relL2=4.592e-09 maxabs=9.537e-07 finite=yes PASS 0.163 ms
+qk_rmsnorm_rope        S=8 H=2 D=64 rot=0           relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.049 ms
+gemm_bf16_f32acc_bias  M=16 N=32 K=32               relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.022 ms
+gemm_bf16_f32acc_bias  M=32 N=64 K=64               relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.019 ms
+gemm_bf16_f32acc_bias  M=64 N=64 K=32               relL2=0.000e+00 maxabs=0.000e+00 finite=yes PASS 0.015 ms
+SUMMARY elementwise: 14 PASS / 0 FAIL

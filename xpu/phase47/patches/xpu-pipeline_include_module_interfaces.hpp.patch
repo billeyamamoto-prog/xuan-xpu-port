@@ -1,0 +1,110 @@
+--- a/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 13:47:31.817896706 +0800
++++ b/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 15:48:45.104976845 +0800
+@@ -24,9 +24,17 @@
+ #include <memory>
+ #include <functional>
+ 
++// phase 47: under a real SYCL compiler (icpx -fsycl defines SYCL_LANGUAGE_VERSION)
++// the oneAPI headers already declare sycl::queue (sycl::_V1::queue + using
++// namespace _V1); a competing forward declaration in namespace sycl makes the
++// name ambiguous.  Only forward-declare in host builds (no SYCL headers).
++#if defined(SYCL_LANGUAGE_VERSION)
++#include <sycl/sycl.hpp>   // real SYCL compiler: sycl::queue already declared
++#else
+ namespace sycl {
+ class queue;  // forward declaration; full definition in sycl_compat.hpp / <sycl/sycl.hpp>
+ }
++#endif
+ 
+ namespace xpu_pipeline {
+ 
+@@ -140,6 +148,11 @@
+     virtual int32_t hidden_size() const = 0;
+     virtual bool is_staged() const = 0;
+     virtual void release() = 0;
++    // phase 47 (item 134): the sequence length the TE workspace was sized for
++    // (Qwen3VLEncoderXpu cfg_.max_seq_len; 0 = unknown => the pipeline's
++    // latent-frame estimate is used).  plan_device_bytes(plan_seq_len()) is
++    // the actual TE stage buffer requirement that stage() checks.
++    virtual int32_t plan_seq_len() const { return 0; }
+ };
+ 
+ // ---------- Video VAE encode/decode (items 17/27) ----------
+@@ -393,6 +406,7 @@
+ // ---------------------------------------------------------------------------
+ 
+ class StageBufferAllocator;   // stage_plan_manager.hpp (phase 43)
++class IVideoVaeDecoder;       // stage_plan_manager.hpp (phase 47)
+ 
+ class Pipeline {
+ public:
+@@ -449,6 +463,69 @@
+     // in stage_plan_manager.hpp (forward-declared in the namespace below).
+     void set_stage_buffer_allocator(StageBufferAllocator* allocator) noexcept;
+ 
++    // phase 47 (item 134): optional video VAE decoder adapter (xpu-av-vd
++    // VideoVaeDecoderXpu seam IVideoVaeDecoder from stage_plan_manager.hpp).
++    // Not owned by the pipeline; nullptr => Stage D uses IVideoVae::decode
++    // (encoder-only adapter reports "encoder-only").  Callers that attach the
++    // decoder get video pixels in last_outputs() (host-visible copy) and the
++    // mux gets the decoded Pixels.
++    void set_video_vae_decoder(IVideoVaeDecoder* decoder) noexcept;
++
++    // phase 47 (item 134): measured staged plan + stage transitions.
++    // The pipeline loads one module group at a time: Stage A (TE) -> Stage B1
++    // (DiT) -> Stage D (audio VAE decode; the video VAE decode needs the
++    // separate xpu-av-vd VideoVaeDecoderXpu adapter).  The stage plan is the
++    // measured plan from the probed modules (module plan_device_bytes() at the
++    // configured shapes): plan_bytes() reports {te, dit, vvae, avae, max_stage,
++    // required} and the current transition log (load/enter/finish per stage).
++    // The transition log records whether each stage's module buffer is
++    // resident; the TE stage buffer is freed before the DiT stage is loaded
++    // (never resident together).
++    struct StagePlanSummary {
++        size_t te_bytes = 0;
++        size_t dit_bytes = 0;
++        size_t video_vae_bytes = 0;
++        size_t audio_vae_bytes = 0;
++        size_t max_stage_bytes = 0;
++        size_t required_bytes = 0;
++        size_t persistent_bytes = 0;
++        bool fits = false;
++        int n_stages = 0;
++    };
++    StagePlanSummary stage_plan_summary() const noexcept;
++    // Stage transition log (load/enter/finish events as a flat text: one line
++    // per transition) for host tests / diagnostics.
++    std::string stage_transition_log() const;
++    // phase 47: stage residency flags (after prepare/run): the TE stage buffer
++    // is released at the TE stage boundary; on the host-stub path the stub
++    // modules keep their is_staged() flag semantics.
++    bool te_stage_resident() const noexcept;
++    bool dit_stage_resident() const noexcept;
++    // phase 47: output paths / diagnostics of the last run().
++    //   video_pixels: decoded video [B,3,T,H,W] f32 [0,1] (host-visible copy
++    //                 when the video VAE dcoder ran; empty otherwise)
++    //   audio_pcm:    decoded PCM [2, T_a*800] f32 (host-visible copy)
++    //   video_shape / has_video / has_audio
++    // The pipeline records the Stage D outputs for inspection (no mux needed).
++    struct StageDOutputs {
++        std::vector<float> video_pixels;   // [B,3,T,H,W] f32 [0,1]
++        std::array<int64_t, 5> video_shape{1, 3, 0, 0, 0};
++        std::vector<float> audio_pcm;      // [2, T_a*hop] f32
++        int32_t audio_channels = 0;
++        int32_t audio_samples = 0;
++        int32_t latent_t = 0, latent_h = 0, latent_w = 0;
++        bool has_video = false, has_audio = false;
++        std::string video_path, audio_path, mux_path;
++    };
++    const StageDOutputs& last_outputs() const noexcept;
++    // phase 47: request the pipeline to dump the Stage D outputs (raw f32
++    // files + a small .json summary) to these paths (empty = none).  The
++    // files are written on the host (host-visible copies); the video VAE
++    // decode path writes video_pixels when the IVideoVae::decode filled them.
++    void set_output_dump_paths(const std::string& video_path,
++                               const std::string& audio_path,
++                               const std::string& summary_path);
++
+ private:
+     sycl::queue* q_ = nullptr;
+     struct Impl;

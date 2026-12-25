@@ -1,0 +1,25 @@
+# Phase 28 (item 102) — curated results (from the B70 runs in this dir)
+# Host tests
+wiring test (test_av_vd_fastpath_wiring): === Results: passed=20 failed=0 ===
+perf-opt host test (test_vae_perf_opt): (passed=127 failed=0)
+# B70 compile (oneAPI 2026.2.1 / dnnl 2026.1.1, icpx -fsycl -O3)
+sycl_kernels.o, av_vd_xpu.o (XPU_AV_VD_USE_VAE_FASTPATH=1 + XPU_USE_ONEDNN/XMX), vae_perf_opt.o: BUILT
+drivers: smoke_vd, smoke_vd_real, smoke_vd_full, gemm_bench, attn_bench: BUILT
+# GPU synthetic (small checkpoint dim=128 2 layers, F=256, 24 z, patch 4x16x16)
+t=2 h=4 w=4 : base 57-59 ms, fast 11-14 ms, relL2 1.49e-4, maxabs 1.5e-5, nonfinite=0, PASS, fastpath TAKEN (M=37 K=128 N=384)
+t=1 h=8 w=8 : base 59.9 ms, fast 11.3 ms, relL2 1.53e-4, maxabs 1.46e-5, nonfinite=0, PASS
+# GPU real weights (ComfyUI MiniMax-H3 video VAE fp16 ckpt, f32 upcast 9,694,125,312 B), one tile
+t=1 h=4 w=4 (seq=21)  : base 264 ms, fast 230 ms, relL2 9.42e-3, maxabs 1.71e-2, finite, PASS
+t=2 h=8 w=8 (seq=133) : base 1241 ms, fast 1156 ms, relL2 8.74e-3, maxabs 4.25e-2, finite, PASS
+t=7 h=16 w=16 (seq=1797): base 15245 ms, fast 14858 ms, relL2 1.12e-2, maxabs 0.5, finite, PASS  (pre-fix)
+   after the wasted-rmsnorm_linear fix: base 1742 ms, fast 1398 ms, relL2 1.25e-2, maxabs 0.60, finite, PASS
+   (fast-path per-stage on real tile: qkv 9.1, rms_norm2 8.4, attention 6.2, qk_rope 1.6, w1 1.5, w2 0.9, swiglu 0.6)
+# real full decode 512x768 39f (t_lat=12, h=32, w=48, ws=1,127,993,600 B)
+fast : 33.15 s, frames=39, nonfinite=0, min 0.1278, max 1.0000, PASS   (Phase 15: 366.3 s -> 11.0x)
+base (with fix, f32 path): 39.79 s, frames=39, nonfinite=0, PASS
+gold CPU (Phase 15): 308.3 s
+# micro-bench (oneDNN 2026.1, M=1797): bf16 vs f32
+qkv K=2048 N=6144: f32 4.8 ms, bf16 0.6 ms (8.0x); out: 0.7/0.1 (6.5x); w1: 6.2/0.8 (8.0x); w2: 2.8/0.4 (7.2x)
+attention_bf16 (perf-opt flash tiling) seq=1797 H=32 D=64: 5.0 ms (ws 200 MB)
+# safety: every GPU run reset 24->24, oops 0, zombie 0, healthy=3, GPU idle after
+# seed: wrapper /tmp/xuan-xpu-p28/run_gated_p28.sh (pre/post xpu-smi/dmesg/zombie/docker)

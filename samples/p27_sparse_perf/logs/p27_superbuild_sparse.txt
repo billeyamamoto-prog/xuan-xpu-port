@@ -1,0 +1,18 @@
+=== cmake configure (preset b70, icpx 2026.2.1, oneDNN 2026.1 shim)
+//SYCL Compiler version
+XPU_BUILD_SYCL:BOOL=ON
+=== build targets
+[100%] Built target xpu_sparse_attn_host
+[ 50%] Built target xpu_sparse_attn_host
+[100%] Built target xpu_sparse_attn_test
+[100%] Built target xpu_sparse_attn_sycl
+=== ctest -R xpu_sparse_attn
+1/1 Test #15: xpu_sparse_attn_test .............   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.00 sec
+=== object sizes
+-rw-rw-r-- 1 imbelliz imbelliz  39320 Dec 23 23:04 build/b70/xpu_sparse_attn/libxpu_sparse_attn_host.a
+-rw-rw-r-- 1 imbelliz imbelliz 119176 Dec 23 23:04 build/b70/xpu_sparse_attn/libxpu_sparse_attn_sycl.a
+-rwxrwxr-x 1 imbelliz imbelliz 226256 Dec 23 23:04 build/b70/xpu_sparse_attn/xpu_sparse_attn_test

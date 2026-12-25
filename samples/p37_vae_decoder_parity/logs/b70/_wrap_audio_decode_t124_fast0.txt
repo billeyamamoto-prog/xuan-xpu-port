@@ -1,0 +1,23 @@
+== pre
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 61, min: 61, max: 62, current: 61                
+  GPU Memory Used (MiB)        Tile 0: avg: 648, min: 648, max: 648, current: 648            
+ 08:11:55 up 1 day, 15:31,  3 users,  load average: 11.12, 4.25, 1.90
+zombie=0
+healthy=3
+reset_count=27
+oops_count=0
+RESULT kind=audio fast=0 probe_s=0.59 stage_s=0.11 decode_s=0.614 ws=50790400 shape=[1,2,99200] nonfinite=0 min=-1.0000 max=1.0000 PASS
+rc=0
+== post
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 91, min: 91, max: 92, current: 91                
+  GPU Memory Used (MiB)        Tile 0: avg: 648, min: 648, max: 648, current: 648            
+ 08:11:57 up 1 day, 15:31,  3 users,  load average: 11.12, 4.25, 1.90
+zombie=0
+healthy=3
+reset_count=27
+oops_count=0
+dmesg Engine reset: before=27 after=27

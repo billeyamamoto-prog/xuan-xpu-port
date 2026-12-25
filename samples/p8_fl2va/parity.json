@@ -1,0 +1,221 @@
+{
+ "what": "xuan-XPU FL2VA (first+last keyframe) vs ComfyUI gold (official SamplerCustomAdvanced path, fl2va int8 convrot checkpoint, same prompt/keyframes/seed/sigmas)",
+ "setup": {
+  "frames": 39,
+  "width": 512,
+  "height": 768,
+  "fps": 24,
+  "latent": [
+   1,
+   24,
+   12,
+   48,
+   32
+  ],
+  "audio_latent": [
+   1,
+   32,
+   2,
+   65
+  ],
+  "text_len": 814,
+  "seq_len": 6320,
+  "segments": [
+   "text 814",
+   "cond 384",
+   "cond 384",
+   "audio 130",
+   "video 4608"
+  ],
+  "keyframes": {
+   "first": "samples/p7_res8/preview_000.png (stretch, resolved_frame_index 0)",
+   "last": "samples/p7_res8/preview_038.png (center crop, resolved_frame_index 38)"
+  },
+  "seed": 1,
+  "sampler_euler4": "euler / simple shift 12, sigmas [1.0, 0.97297, 0.92308, 0.8, 0.0]",
+  "sampler_res8": "res_multistep / simple shift 12 (8 steps)",
+  "our_path": "xpu/phase8/p8_kf.py -> p8_te.py -> p8_run.py (libp6dit.so, f16 attention, official audio carry)",
+  "gold_path": "xpu/phase8/p8_gold_fl2va.py (ComfyUI MiniMaxH3Model via Guider_Basic/guider.sample, official VAE decode)",
+  "note": "ours uses the fl2va checkpoint (minimax_h3_fl2va_pruned_int8_convrot) in FL2VA mode; gold same checkpoint"
+ },
+ "layout": {
+  "position_ids_max_abs_diff": 0.0,
+  "segments_equal": true,
+  "img_pos_equal": true,
+  "img_update_equal": true,
+  "audio_pos_equal": true,
+  "audio_update_equal": true
+ },
+ "cond_rows": {
+  "gold_vs_ours_max_abs_diff": 0.0,
+  "recipe": "0.999 * patchify(vae_latent) + 0.001 * randn(rows; Generator(cpu).manual_seed(seed)) (same RNG stream restarted per keyframe)"
+ },
+ "step0_velocity_sigma1": {
+  "video_relL2": 0.00805,
+  "video_cos": 0.999957,
+  "audio_model_output_relL2": 0.04438,
+  "audio_model_output_cos": 0.999044,
+  "audio_raw_final_layer_rows_relL2": 0.01526,
+  "audio_raw_cos": 0.999884,
+  "comment": "audio model_output = (1-scale)*(x_a*carry) + (1+(scale-1)*sigma_a)*raw_a with scale=4, sigma_a=1 → raw error amplified x4"
+ },
+ "euler4": {
+  "final_latent_video_relL2": 0.00814,
+  "final_latent_video_cos": 0.999974,
+  "final_latent_audio_relL2": 0.02812,
+  "final_latent_audio_cos": 0.999605,
+  "decoded_frames_relL2_all": 0.01195,
+  "decoded_frame_relL2": {
+   "0": 0.00599,
+   "1": 0.01493,
+   "19": 0.01128,
+   "37": 0.00602,
+   "38": 0.00565
+  },
+  "decoded_frame_mean_abs_diff_255": {
+   "0": 0.43,
+   "1": 1.0,
+   "19": 0.8,
+   "37": 0.44,
+   "38": 0.42
+  },
+  "frame_stats": {
+   "ours": {
+    "dx": 0.0052,
+    "dy": 0.0082,
+    "interframe": 0.006,
+    "temporal_std": 3.06,
+    "frame0_mean": 120.91,
+    "frame38_mean": 123.18
+   },
+   "gold": {
+    "dx": 0.0052,
+    "dy": 0.0081,
+    "interframe": 0.006,
+    "temporal_std": 3.05,
+    "frame0_mean": 120.9,
+    "frame38_mean": 123.09
+   }
+  },
+  "keyframe_tracking": {
+   "ours_frame0_vs_kf_first_relL2": 0.03814,
+   "gold_frame0_vs_kf_first_relL2": 0.0381,
+   "ours_frame38_vs_kf_last_relL2": 0.02812,
+   "gold_frame38_vs_kf_last_relL2": 0.02837
+  },
+  "trajectory_x_v_rms": {
+   "ours_after_steps": [
+    0.975,
+    0.9299,
+    0.8394,
+    1.2143
+   ],
+   "gold_callback_steps": [
+    1.001,
+    0.97495,
+    0.9298,
+    0.8393
+   ],
+   "gold_final": 1.21352
+  },
+  "trajectory_x_a_rms": {
+   "ours_after_steps": [
+    0.9733,
+    0.9305,
+    0.8646,
+    1.4392
+   ],
+   "gold_callback_steps": [
+    1.0003,
+    0.9734,
+    0.9309,
+    0.8654
+   ],
+   "gold_final_sampler_var": 1.4385
+  }
+ },
+ "res8": {
+  "final_latent_video_relL2": 0.0096,
+  "final_latent_video_cos": 0.999959,
+  "final_latent_audio_relL2": 0.04912,
+  "final_latent_audio_cos": 0.998895,
+  "trajectory_x_v_rms": {
+   "ours_after_steps": [
+    0.9896,
+    0.9749,
+    0.9559,
+    0.9299,
+    0.8932,
+    0.8402,
+    0.7831,
+    1.2209
+   ],
+   "gold_callback_steps": [
+    1.001,
+    0.9895,
+    0.9749,
+    0.9558,
+    0.9299,
+    0.8931,
+    0.8401,
+    0.7832
+   ],
+   "gold_final": 1.22055
+  },
+  "trajectory_x_a_rms": {
+   "ours_after_steps": [
+    0.9885,
+    0.9749,
+    0.9571,
+    0.9356,
+    0.9129,
+    0.9024,
+    1.0079,
+    1.9056
+   ],
+   "gold_callback_steps": [
+    1.0003,
+    0.9885,
+    0.9749,
+    0.9572,
+    0.9357,
+    0.9127,
+    0.9015,
+    1.0024
+   ],
+   "gold_final_sampler_var": 1.8808
+  },
+  "note": "timings: res8 full run total 40.1s (dit load 9.0s, sampler 14.3s)"
+ },
+ "t2va_crosscheck_official_audio_carry": {
+  "comment": "same p8_run.py in T2VA mode (no keyframes, ref2va checkpoint, te_39f_30tok) vs official gold: step0 velocity video relL2 1.09e-2 (cos 0.99993), audio model_output 3.29e-2 (cos 0.9995); euler4 final latents video relL2 7.1e-2, audio 2.9e-2",
+  "legacy_phase7_convention_vs_official_gold": "the phase-6/7 p6_run convention (audio noise x audio_scale=4 at sigma=1) gives euler4 final latents video relL2 0.142, audio relL2 5.54 (audio rms 1.968 vs gold 0.338) → the phase-7 T2VA samples used the legacy convention; p8_run --audio-carry official (default) fixes it"
+ },
+ "first_frame_only_euler4": {
+  "step0_velocity_video_relL2": 0.01998,
+  "step0_velocity_video_cos": 0.99979,
+  "step0_velocity_audio_relL2": 0.06341,
+  "step0_velocity_audio_cos": 0.99838,
+  "final_latent_video_relL2": 0.02798,
+  "final_latent_video_cos": 0.999614,
+  "final_latent_audio_relL2": 0.06336,
+  "final_latent_audio_cos": 0.998159,
+  "trajectory_x_v_rms": {
+   "ours_after_steps": [
+    0.9747,
+    0.9291,
+    0.8356
+   ],
+   "gold_callback_steps": [
+    1.001,
+    0.9747,
+    0.929,
+    0.8356
+   ],
+   "gold_final": 1.16306
+  },
+  "text_len": 422,
+  "seq_len": 5928
+ },
+ "trajectory_note": "ours_after_steps[i] is the sampler value after step i (printed after the update); gold_callback_steps[i] is the gold callback value at step i (k_diffusion calls the callback before the update, so gold_callback_steps[i+1] corresponds to ours_after_steps[i]); gold_final = the final latent rms"
+}

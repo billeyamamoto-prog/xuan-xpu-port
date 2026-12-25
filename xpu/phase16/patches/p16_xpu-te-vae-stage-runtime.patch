@@ -1,0 +1,1142 @@
+diff -ruN a/xpu-te-vae-stage-runtime/CMakeLists.txt b/xpu-te-vae-stage-runtime/CMakeLists.txt
+--- a/xpu-te-vae-stage-runtime/CMakeLists.txt	2026-12-22 23:26:23.000000000 +0000
++++ b/xpu-te-vae-stage-runtime/CMakeLists.txt	2026-12-23 04:31:46.000000000 +0000
+@@ -15,8 +15,13 @@
+ 
+ add_executable(test_stage_runtime
+     tests/test_stage_runtime.cpp
+-    src/stage_runtime.cpp
+ )
++# stage_runtime.cpp uses VmmStagingAllocator (xpu-vmm-staging-allocator). In the
++# superbuild that target already exists (module order: vmm before stage-runtime).
++if(TARGET xpu_vmm_staging_allocator_host)
++    target_link_libraries(xpu_te_vae_stage_runtime_host
++        PUBLIC xpu_vmm_staging_allocator_host)
++endif()
+ target_link_libraries(test_stage_runtime PRIVATE xpu_te_vae_stage_runtime_host)
+ 
+ # SYCL driver + host runtime (B70 / oneAPI DPC++ 2026.2).
+diff -ruN a/xpu-te-vae-stage-runtime/include/stage_runtime.hpp b/xpu-te-vae-stage-runtime/include/stage_runtime.hpp
+--- a/xpu-te-vae-stage-runtime/include/stage_runtime.hpp	2026-12-22 23:22:15.000000000 +0000
++++ b/xpu-te-vae-stage-runtime/include/stage_runtime.hpp	2026-12-23 04:30:52.000000000 +0000
+@@ -63,6 +63,10 @@
+     void* dev_ptr = nullptr;          // OUTPUT: device pointer after stage()
+ };
+ 
++// dtype_size / tensor_nbytes helpers (defined in src/stage_runtime.cpp).
++size_t dtype_size(DType dt);
++size_t tensor_nbytes(const WeightTensor& w);
++
+ // ============================================================================
+ // StageContext — sub-allocator + pinned staging for a single device buffer
+ // ============================================================================
+@@ -301,10 +305,10 @@
+     const float* conv_pre_b = nullptr;
+     std::vector<const float*> up_w;
+     std::vector<const float*> up_b;
+-    std::vector<const std::vector<const float*>> res_conv1_w;
+-    std::vector<const std::vector<const float*>> res_conv1_b;
+-    std::vector<const std::vector<const float*>> res_conv2_w;
+-    std::vector<const std::vector<const float*>> res_conv2_b;
++    std::vector<std::vector<const float*>> res_conv1_w;
++    std::vector<std::vector<const float*>> res_conv1_b;
++    std::vector<std::vector<const float*>> res_conv2_w;
++    std::vector<std::vector<const float*>> res_conv2_b;
+     std::vector<const float*> up_filter;
+     std::vector<const float*> down_filter;
+ };
+@@ -316,10 +320,10 @@
+     const float* conv_pre_w, const float* conv_pre_b,
+     const std::vector<const float*>& up_w,
+     const std::vector<const float*>& up_b,
+-    const std::vector<const std::vector<const float*>>& res_conv1_w,
+-    const std::vector<const std::vector<const float*>>& res_conv1_b,
+-    const std::vector<const std::vector<const float*>>& res_conv2_w,
+-    const std::vector<const std::vector<const float*>>& res_conv2_b,
++    const std::vector<std::vector<const float*>>& res_conv1_w,
++    const std::vector<std::vector<const float*>>& res_conv1_b,
++    const std::vector<std::vector<const float*>>& res_conv2_w,
++    const std::vector<std::vector<const float*>>& res_conv2_b,
+     const std::vector<const float*>& up_filter,
+     const std::vector<const float*>& down_filter,
+     AudioVaeWeightViews& w_views,
+diff -ruN a/xpu-te-vae-stage-runtime/src/stage_runtime.cpp b/xpu-te-vae-stage-runtime/src/stage_runtime.cpp
+--- a/xpu-te-vae-stage-runtime/src/stage_runtime.cpp	2026-12-22 23:25:12.000000000 +0000
++++ b/xpu-te-vae-stage-runtime/src/stage_runtime.cpp	2026-12-23 04:30:52.000000000 +0000
+@@ -7,24 +7,34 @@
+ //   * VideoVaeDecoderXpu (item 27, xpu-av-vd)
+ //
+ // stage() sub-allocates the caller-provided device buffer into per-tensor device
+-// views, issues one pinned-staging H2D q.memcpy per weight tensor, and sets up
+-// activation workspace from plan_device_bytes(). All kernels see device pointers
++// views via VmmStagingAllocator (VmmArena bump sub-allocator + PinnedStaging
++// H2D + MemoryBudgetTracker), issues one pinned-staging H2D q.memcpy per weight
++// tensor, and sets up activation workspace. All kernels see device pointers
+ // only; weights copied once via pinned staging; single kernel launch ≤ 98,304
+ // work-items (enforced by existing for_each_1d batching); no weight overcommit.
+ //
++// The caller (e.g. item 33/45 pipeline) allocates ONE device buffer sized by the
++// sum of plan_device_bytes() + headroom, checks it against the < 29 GiB budget
++// via check_memory_budget(), and passes it (or a sub-region) to each stage_*()
++// call. Each stage_*() builds its own VmmStagingAllocator on the passed buffer
++// region, so standalone use (whole buffer) and pipeline use (sub-region) both
++// work without overlap.
++//
+ // Original code, Apache-2.0, derivative of xuan's TE/VAE codec designs.
+ //
+ // PROTOTYPE: no DPC++ compiler / Arc B70 here, so NOT compiled. Host C++20 /
+ // SYCL headers compile standalone. Device kernel bodies exist in the existing
+ // per-module src/sycl_kernels.cpp files; link against those on B70.
+ //
+-// Build: g++ -O2 -std=c++20 -I include ... -o stage_runtime_test  (host only)
++// Build: g++ -O2 -std=c++20 -I include -I <vmm-staging-allocator>/include \
++//            ... -o stage_runtime_test  (host only)
+ //        icpx -fsycl -O3 -std=c++20 ... (B70, full SYCL)
+ // See BUILD.md for details.
+ //
+-// —— 外鄉人 (Orca), item 60.
++// —— 外鄉人 (Orca), item 60 (P1: VmmStagingAllocator wired in).
+ 
+ #include "stage_runtime.hpp"
++#include "vmm_staging_allocator.hpp"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -35,6 +45,7 @@
+ namespace xpu_te_vae_stage {
+ 
+ using namespace sycl;
++using namespace xpu_vmm_staging;
+ 
+ namespace {
+ 
+@@ -45,39 +56,15 @@
+ 
+ inline size_t align256(size_t x) { return (x + 255) & ~255; }
+ 
+-// dtype_size — bytes per element for each DType.
+-inline size_t dtype_size(DType dt) {
+-    switch (dt) {
+-        case DType::F32: return 4;
+-        case DType::F16: return 2;
+-        case DType::BF16: return 2;
+-        case DType::F64: return 8;
+-        case DType::I8:  return 1;
+-        case DType::U8:  return 1;
+-    }
+-    return 1;
+-}
+-
+-// tensor_nbytes — total bytes for a WeightTensor (product of shape * dtype_size).
+-inline size_t tensor_nbytes(const WeightTensor& w) {
+-    size_t n = 1;
+-    for (int64_t d : w.shape) {
+-        if (d < 0) return 0;
+-        n *= static_cast<size_t>(d);
+-    }
+-    return n * dtype_size(w.dtype);
+-}
+-
+ }  // namespace
+ 
+ // ============================================================================
+-// StageContext — sub-allocator + pinned staging for a single device buffer
++// StageContext — sub-allocator (kept for API compatibility; thin wrapper over a
++// bump allocator. VmmStagingAllocator is the preferred combined allocator.)
+ // ============================================================================
+ 
+-StageContext::StageContext(void* device_buffer, size_t device_bytes)
+-    : base_(static_cast<uint8_t*>(device_buffer)),
+-      total_(device_bytes), offset_(0) {}
+-
++// NOTE (phase 16): StageContext ctor / alloc_activations / used / remaining are
++// defined inline in include/stage_runtime.hpp; only alloc_weights lives here.
+ uint8_t* StageContext::alloc_weights(size_t nbytes) {
+     nbytes = align256(nbytes);
+     if (offset_ + nbytes > total_) return nullptr;
+@@ -86,21 +73,12 @@
+     return p;
+ }
+ 
+-uint8_t* StageContext::alloc_activations(size_t nbytes) {
+-    return alloc_weights(nbytes);
+-}
+-
+-size_t StageContext::used() const { return offset_; }
+-size_t StageContext::remaining() const { return total_ - offset_; }
+-
+ // ============================================================================
+-// PinnedStaging — single pinned host buffer for H2D copies
++// PinnedStaging — pinned host buffer for H2D copies (API compatibility;
++// VmmStagingAllocator is the preferred combined allocator.)
+ // ============================================================================
+ 
+-PinnedStaging::~PinnedStaging() {
+-    // No-op unless explicitly released; caller must call release() before queue
+-    // destruction if using real SYCL. Host-only build: nothing to free.
+-}
++PinnedStaging::~PinnedStaging() {}
+ 
+ bool PinnedStaging::init(sycl::queue& q, size_t nbytes, std::string* err) {
+     release(q);
+@@ -128,8 +106,33 @@
+ }
+ 
+ // ============================================================================
+-// stage_weights — sub-allocate device_buffer for all weight tensors, copy each
+-// via pinned staging, fill in dev_ptr for each WeightTensor.
++// dtype_size / tensor_nbytes helpers
++// ============================================================================
++
++size_t dtype_size(DType dt) {
++    switch (dt) {
++        case DType::F32: return 4;
++        case DType::F16: return 2;
++        case DType::BF16: return 2;
++        case DType::F64: return 8;
++        case DType::I8:  return 1;
++        case DType::U8:  return 1;
++    }
++    return 1;
++}
++
++size_t tensor_nbytes(const WeightTensor& w) {
++    size_t n = 1;
++    for (int64_t d : w.shape) {
++        if (d < 0) return 0;
++        n *= static_cast<size_t>(d);
++    }
++    return n * dtype_size(w.dtype);
++}
++
++// ============================================================================
++// stage_weights — sub-allocate device_buffer for all weight tensors via
++// VmmStagingAllocator (arena sub-alloc + pinned-staging H2D), fill in dev_ptr.
+ // ============================================================================
+ 
+ bool stage_weights(sycl::queue& q,
+@@ -139,31 +142,23 @@
+ 
+     if (!device_buffer || device_bytes == 0) return fail(err, "device_buffer null or zero");
+ 
+-    StageContext alloc(device_buffer, device_bytes);
++    VmmStagingAllocator alloc;
++    VmmArenaConfig cfg;
++    cfg.alignment = 256;
++    if (!alloc.init(q, device_buffer, device_bytes, device_bytes, cfg, err))
++        return false;
+ 
+-    // First pass: allocate device memory for all weights
++    // First pass: sub-allocate + H2D copy each weight via pinned staging.
+     for (auto& w : weights) {
+         if (!w.host_ptr) return fail(err, "null host pointer for weight: " + w.name);
+         size_t nbytes = tensor_nbytes(w);
+-        w.dev_ptr = alloc.alloc_weights(nbytes);
+-        if (!w.dev_ptr) return fail(err, "weight alloc failed: " + w.name +
++        AllocResult r = alloc.alloc_and_stage(w.host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "weight stage failed: " + w.name +
+             " (needs " + std::to_string(nbytes) + " bytes)");
++        w.dev_ptr = r.dev_ptr;
+     }
+ 
+-    // Second pass: copy all weights via pinned staging
+-    static thread_local PinnedStaging pinned;
+-    size_t max_tensor = 0;
+-    for (auto& w : weights) {
+-        max_tensor = std::max(max_tensor, tensor_nbytes(w));
+-    }
+-    if (!pinned.init(q, max_tensor, err)) return false;
+-
+-    for (auto& w : weights) {
+-        size_t nbytes = tensor_nbytes(w);
+-        if (!pinned.h2d(q, w.dev_ptr, w.host_ptr, nbytes, w.name)) return false;
+-    }
+     q.wait();
+-
+     return true;
+ }
+ 
+@@ -202,34 +197,11 @@
+         cfg.q_dim <= 0 || cfg.kv_dim <= 0 || cfg.intermediate_size <= 0)
+         return fail(err, "invalid config dimensions");
+ 
+-    StageContext alloc(device_buffer, device_bytes);
+-
+-    // Collect all weight tensors with host pointers and shapes
+-    struct WEntry {
+-        void** dev_ptr;
+-        const void* host_ptr;
+-        size_t nbytes;
+-        DType dtype;
+-        std::string name;
+-    };
+-    std::vector<WEntry> weights;
+-
+-    auto add_w = [&](void** dev_ptr, const void* host_ptr, size_t nbytes,
+-        DType dtype, const std::string& name) -> bool {
+-        if (!host_ptr) return fail(err, "null host pointer for weight: " + name);
+-        *dev_ptr = alloc.alloc_weights(nbytes);
+-        if (!*dev_ptr) return fail(err, "weight alloc failed: " + name);
+-        weights.push_back({ dev_ptr, host_ptr, nbytes, dtype, name });
+-        return true;
+-    };
+-
+-    // embed_tokens [vocab_size, hidden_size] bf16
+-    {
+-        size_t nb = static_cast<size_t>(cfg.vocab_size) * static_cast<size_t>(cfg.hidden_size) * 2;
+-        w_views.embed_tokens = static_cast<__hip_bfloat16*>(alloc.alloc_weights(nb));
+-        if (!w_views.embed_tokens) return fail(err, "alloc failed: embed_tokens");
+-        weights.push_back({ (void**)&w_views.embed_tokens, embed_tokens, nb, DType::BF16, "embed_tokens" });
+-    }
++    VmmStagingAllocator alloc;
++    VmmArenaConfig cfg_a;
++    cfg_a.alignment = 256;
++    if (!alloc.init(q, device_buffer, device_bytes, device_bytes, cfg_a, err))
++        return false;
+ 
+     int32_t L = cfg.num_hidden_layers;
+     w_views.input_ln_w.resize(L);
+@@ -244,37 +216,61 @@
+     w_views.up_proj.resize(L);
+     w_views.down_proj.resize(L);
+ 
++    auto stage_bf16_view = [&](const __hip_bfloat16* host_ptr, size_t nbytes,
++                               const __hip_bfloat16** view_ptr, const std::string& name) -> bool {
++        if (!host_ptr) return fail(err, "null host pointer for weight: " + name);
++        AllocResult r = alloc.alloc_and_stage(host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "alloc_and_stage failed: " + name);
++        *view_ptr = static_cast<__hip_bfloat16*>(r.dev_ptr);
++        return true;
++    };
++
++    auto stage_int8_view = [&](const int8_t* host_ptr, size_t nbytes,
++                               const int8_t** view_ptr, const std::string& name) -> bool {
++        if (!host_ptr) return fail(err, "null host pointer for weight: " + name);
++        AllocResult r = alloc.alloc_and_stage(host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "alloc_and_stage failed: " + name);
++        *view_ptr = static_cast<const int8_t*>(r.dev_ptr);
++        return true;
++    };
++
++    auto stage_float_view = [&](const float* host_ptr, size_t nbytes,
++                                const float** view_ptr, const std::string& name) -> bool {
++        if (!host_ptr) return fail(err, "null host pointer for weight: " + name);
++        AllocResult r = alloc.alloc_and_stage(host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "alloc_and_stage failed: " + name);
++        *view_ptr = static_cast<const float*>(r.dev_ptr);
++        return true;
++    };
++
++    // embed_tokens [vocab_size, hidden_size] bf16
++    {
++        size_t nb = static_cast<size_t>(cfg.vocab_size) * static_cast<size_t>(cfg.hidden_size) * 2;
++        if (!stage_bf16_view(embed_tokens, nb, &w_views.embed_tokens, "embed_tokens"))
++            return false;
++    }
++
+     for (int32_t l = 0; l < L; ++l) {
+-        // norm weights [hidden] bf16
+         size_t nb = static_cast<size_t>(cfg.hidden_size) * 2;
+-        w_views.input_ln_w[l] = static_cast<__hip_bfloat16*>(alloc.alloc_weights(nb));
+-        if (!w_views.input_ln_w[l]) return fail(err, "alloc failed: input_ln_w[" + std::to_string(l) + "]");
+-        weights.push_back({ (void**)&w_views.input_ln_w[l], input_ln_w[l], nb, DType::BF16, "input_ln_w[" + std::to_string(l) + "]" });
+-
+-        w_views.post_attn_ln_w[l] = static_cast<__hip_bfloat16*>(alloc.alloc_weights(nb));
+-        if (!w_views.post_attn_ln_w[l]) return fail(err, "alloc failed: post_attn_ln_w[" + std::to_string(l) + "]");
+-        weights.push_back({ (void**)&w_views.post_attn_ln_w[l], post_attn_ln_w[l], nb, DType::BF16, "post_attn_ln_w[" + std::to_string(l) + "]" });
+-
+-        w_views.q_norm_w[l] = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(cfg.head_dim) * 2));
+-        if (!w_views.q_norm_w[l]) return fail(err, "alloc failed: q_norm_w[" + std::to_string(l) + "]");
+-        weights.push_back({ (void**)&w_views.q_norm_w[l], q_norm_w[l], static_cast<size_t>(cfg.head_dim) * 2, DType::BF16, "q_norm_w[" + std::to_string(l) + "]" });
+-
+-        w_views.k_norm_w[l] = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(cfg.head_dim) * 2));
+-        if (!w_views.k_norm_w[l]) return fail(err, "alloc failed: k_norm_w[" + std::to_string(l) + "]");
+-        weights.push_back({ (void**)&w_views.k_norm_w[l], k_norm_w[l], static_cast<size_t>(cfg.head_dim) * 2, DType::BF16, "k_norm_w[" + std::to_string(l) + "]" });
++        std::string ln = "input_ln_w[" + std::to_string(l) + "]";
++        if (!stage_bf16_view(input_ln_w[l], nb, &w_views.input_ln_w[l], ln)) return false;
++        ln = "post_attn_ln_w[" + std::to_string(l) + "]";
++        if (!stage_bf16_view(post_attn_ln_w[l], nb, &w_views.post_attn_ln_w[l], ln)) return false;
++
++        size_t hd_nb = static_cast<size_t>(cfg.head_dim) * 2;
++        ln = "q_norm_w[" + std::to_string(l) + "]";
++        if (!stage_bf16_view(q_norm_w[l], hd_nb, &w_views.q_norm_w[l], ln)) return false;
++        ln = "k_norm_w[" + std::to_string(l) + "]";
++        if (!stage_bf16_view(k_norm_w[l], hd_nb, &w_views.k_norm_w[l], ln)) return false;
+ 
+-        // QKV/O proj weights [N, K] int8 + w_scale f32 [N]
+         auto add_qw = [&](Qwen3VLWeightViews::QWeightView& view,
+             const int8_t* qw, const float* ws,
+             int32_t N, int32_t K, const std::string& name) -> bool {
+             size_t qw_nb = static_cast<size_t>(N) * static_cast<size_t>(K);
+             size_t ws_nb = static_cast<size_t>(N) * 4;
+-            view.qweight = static_cast<const int8_t*>(alloc.alloc_weights(qw_nb));
+-            view.w_scale = static_cast<const float*>(alloc.alloc_weights(ws_nb));
+-            if (!view.qweight || !view.w_scale) return fail(err, "alloc failed: " + name);
++            if (!stage_int8_view(qw, qw_nb, &view.qweight, name + "_qweight")) return false;
++            if (!stage_float_view(ws, ws_nb, &view.w_scale, name + "_w_scale")) return false;
+             view.N = N; view.K = K;
+-            weights.push_back({ (void**)&view.qweight, qw, qw_nb, DType::I8, name + "_qweight" });
+-            weights.push_back({ (void**)&view.w_scale, ws, ws_nb, DType::F32, name + "_w_scale" });
+             return true;
+         };
+ 
+@@ -294,20 +290,9 @@
+             cfg.hidden_size, cfg.intermediate_size, "down_proj[" + std::to_string(l) + "]")) return false;
+     }
+ 
+-    // Copy all weights via pinned staging
+-    static thread_local PinnedStaging pinned;
+-    size_t max_tensor = 0;
+-    for (auto& we : weights) {
+-        max_tensor = std::max(max_tensor, we.nbytes);
+-    }
+-    if (!pinned.init(q, max_tensor, err)) return false;
+-
+-    for (auto& we : weights) {
+-        if (!pinned.h2d(q, we.dev_ptr, we.host_ptr, we.nbytes, we.name)) return false;
+-    }
+     q.wait();
+ 
+-    // ---- Activation workspace ----
++    // ---- Activation workspace (arena sub-alloc, no H2D) ----
+ 
+     int32_t S = cfg.max_seq_len;
+     int32_t hidden = cfg.hidden_size;
+@@ -317,25 +302,34 @@
+     size_t pad_S = ((static_cast<size_t>(S) + 127) / 128) * 128;
+     size_t maxK = std::max({static_cast<size_t>(hidden), static_cast<size_t>(q_dim), static_cast<size_t>(inter)});
+ 
+-    a_views.hidden_f32 = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * hidden * 2));
+-    a_views.norm_buf = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * hidden * 2));
+-    a_views.quant_a = static_cast<int8_t*>(alloc.alloc_weights(pad_S * maxK));
+-    a_views.quant_scale = static_cast<float*>(alloc.alloc_weights(pad_S * 4));
+-    a_views.q = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * q_dim * 2));
+-    a_views.k = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * kv_dim * 2));
+-    a_views.v = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * kv_dim * 2));
+-    a_views.attn_out = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * q_dim * 2));
+-    a_views.proj_out = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * hidden * 2));
+-    a_views.mlp_gate = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * inter * 2));
+-    a_views.mlp_up = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * inter * 2));
+-    a_views.mlp_act = static_cast<__hip_bfloat16*>(alloc.alloc_weights(static_cast<size_t>(S) * inter * 2));
+-    a_views.token_ids = static_cast<int32_t*>(alloc.alloc_weights(static_cast<size_t>(S) * 4));
+-    a_views.pos_ids_3xs = static_cast<int64_t*>(alloc.alloc_weights(3ULL * static_cast<size_t>(S) * 8));
+-    a_views.rope_cos = static_cast<float*>(alloc.alloc_weights(static_cast<size_t>(S) * (static_cast<size_t>(cfg.head_dim) / 2) * 4));
+-    a_views.rope_sin = static_cast<float*>(alloc.alloc_weights(static_cast<size_t>(S) * (static_cast<size_t>(cfg.head_dim) / 2) * 4));
+-    a_views.attn_workspace = alloc.alloc_weights(32ull * 1024 * 1024);
++    auto alloc_act = [&](size_t nbytes, void** out, const std::string& name) -> bool {
++        void* p = alloc.alloc_arena(nbytes, 256, err);
++        if (!p) return fail(err, "activation alloc failed: " + name +
++            " (" + std::to_string(nbytes) + " bytes)");
++        *out = p;
++        return true;
++    };
++
++    if (!alloc_act(static_cast<size_t>(S) * hidden * 2, (void**)&a_views.hidden_f32, "hidden_f32")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * hidden * 2, (void**)&a_views.norm_buf, "norm_buf")) return false;
++    if (!alloc_act(pad_S * maxK, (void**)&a_views.quant_a, "quant_a")) return false;
++    if (!alloc_act(pad_S * 4, (void**)&a_views.quant_scale, "quant_scale")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * q_dim * 2, (void**)&a_views.q, "q")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * kv_dim * 2, (void**)&a_views.k, "k")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * kv_dim * 2, (void**)&a_views.v, "v")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * q_dim * 2, (void**)&a_views.attn_out, "attn_out")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * hidden * 2, (void**)&a_views.proj_out, "proj_out")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * inter * 2, (void**)&a_views.mlp_gate, "mlp_gate")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * inter * 2, (void**)&a_views.mlp_up, "mlp_up")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * inter * 2, (void**)&a_views.mlp_act, "mlp_act")) return false;
++    if (!alloc_act(static_cast<size_t>(S) * 4, (void**)&a_views.token_ids, "token_ids")) return false;
++    if (!alloc_act(3ULL * static_cast<size_t>(S) * 8, (void**)&a_views.pos_ids_3xs, "pos_ids_3xs")) return false;
++    size_t rope_nb = static_cast<size_t>(S) * (static_cast<size_t>(cfg.head_dim) / 2) * 4;
++    if (!alloc_act(rope_nb, (void**)&a_views.rope_cos, "rope_cos")) return false;
++    if (!alloc_act(rope_nb, (void**)&a_views.rope_sin, "rope_sin")) return false;
++    if (!alloc_act(32ull * 1024 * 1024, &a_views.attn_workspace, "attn_workspace")) return false;
+ 
+-    if (alloc.used() > device_bytes) return fail(err, "activations exceed device buffer");
++    if (alloc.arena_used() > device_bytes) return fail(err, "activations exceed device buffer");
+ 
+     return true;
+ }
+@@ -362,31 +356,21 @@
+ 
+     if (!device_buffer || device_bytes == 0) return fail(err, "device_buffer null or zero");
+ 
+-    StageContext alloc(device_buffer, device_bytes);
+-
+-    struct WEntry {
+-        void** dev_ptr;
+-        const void* host_ptr;
+-        size_t nbytes;
+-        std::string name;
+-    };
+-    std::vector<WEntry> weights;
++    VmmStagingAllocator alloc;
++    VmmArenaConfig cfg_a;
++    cfg_a.alignment = 256;
++    if (!alloc.init(q, device_buffer, device_bytes, device_bytes, cfg_a, err))
++        return false;
+ 
+-    auto add_w = [&](void** dev_ptr, const void* host_ptr, size_t nbytes,
+-        const std::string& name) -> bool {
++    auto stage_f32 = [&](const float* host_ptr, size_t nbytes,
++                         const float** view_ptr, const std::string& name) -> bool {
+         if (!host_ptr) return fail(err, "null host pointer: " + name);
+-        *dev_ptr = alloc.alloc_weights(nbytes);
+-        if (!*dev_ptr) return fail(err, "alloc failed: " + name);
+-        weights.push_back({ dev_ptr, host_ptr, nbytes, name });
++        AllocResult r = alloc.alloc_and_stage(host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "alloc_and_stage failed: " + name);
++        *view_ptr = static_cast<const float*>(r.dev_ptr);
+         return true;
+     };
+ 
+-    auto w_alloc = [&](size_t nbytes) -> void* {
+-        uint8_t* p = alloc.alloc_weights(nbytes);
+-        if (!p) return fail(err, "alloc failed: " + std::to_string(nbytes) + " bytes"), (void*)nullptr;
+-        return p;
+-    };
+-
+     int32_t C = schema.in_channels;
+     int32_t base_ch = schema.base_channels;
+     int32_t out_ch = schema.out_channels;
+@@ -394,17 +378,17 @@
+ 
+     if (num_levels <= 0) return fail(err, "invalid num_levels");
+ 
+-    // conv_in weight [base_ch, in_channels, kt, kh, kw] f32 (kt=1, kh=3, kw=3)
++    // conv_in weight [base_ch, in_channels, 1, 3, 3] f32
+     const int32_t conv_in_kt = 1, conv_in_kh = 3, conv_in_kw = 3;
+     size_t conv_in_w_nb = static_cast<size_t>(base_ch) * static_cast<size_t>(C) *
+         conv_in_kt * conv_in_kh * conv_in_kw * 4;
+-    w_views.conv_in_w = static_cast<const float*>(w_alloc(conv_in_w_nb));
+-    if (!add_w(&w_views.conv_in_w, conv_in_w, conv_in_w_nb, "conv_in_w")) return false;
++    w_views.conv_in_w = nullptr;
++    if (!stage_f32(conv_in_w, conv_in_w_nb, &w_views.conv_in_w, "conv_in_w")) return false;
+ 
+     // conv_in bias [base_ch] f32
+     size_t conv_in_b_nb = static_cast<size_t>(base_ch) * 4;
+-    w_views.conv_in_b = static_cast<const float*>(w_alloc(conv_in_b_nb));
+-    if (!add_w(&w_views.conv_in_b, conv_in_b, conv_in_b_nb, "conv_in_b")) return false;
++    w_views.conv_in_b = nullptr;
++    if (!stage_f32(conv_in_b, conv_in_b_nb, &w_views.conv_in_b, "conv_in_b")) return false;
+ 
+     // Resize per-level vectors once (num_levels * 16 slots, index lv*16+bi)
+     size_t slots = static_cast<size_t>(num_levels) * 16;
+@@ -429,117 +413,103 @@
+             size_t slot = static_cast<size_t>(lv) * 16 + static_cast<size_t>(bi);
+ 
+             // norm1_w [ch], norm1_b [ch]
+-            w_views.norm1_w[slot] = static_cast<const float*>(w_alloc(ch_nb));
+-            if (!add_w(&w_views.norm1_w[slot], norm1_w[slot], ch_nb, "norm1_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+-
+-            w_views.norm1_b[slot] = static_cast<const float*>(w_alloc(ch_nb));
+-            if (!add_w(&w_views.norm1_b[slot], norm1_b[slot], ch_nb, "norm1_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.norm1_w[slot] = nullptr;
++            if (!stage_f32(norm1_w[slot], ch_nb, &w_views.norm1_w[slot],
++                "norm1_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.norm1_b[slot] = nullptr;
++            if (!stage_f32(norm1_b[slot], ch_nb, &w_views.norm1_b[slot],
++                "norm1_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+ 
+             // norm2_w [ch], norm2_b [ch]
+-            w_views.norm2_w[slot] = static_cast<const float*>(w_alloc(ch_nb));
+-            if (!add_w(&w_views.norm2_w[slot], norm2_w[slot], ch_nb, "norm2_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+-
+-            w_views.norm2_b[slot] = static_cast<const float*>(w_alloc(ch_nb));
+-            if (!add_w(&w_views.norm2_b[slot], norm2_b[slot], ch_nb, "norm2_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.norm2_w[slot] = nullptr;
++            if (!stage_f32(norm2_w[slot], ch_nb, &w_views.norm2_w[slot],
++                "norm2_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.norm2_b[slot] = nullptr;
++            if (!stage_f32(norm2_b[slot], ch_nb, &w_views.norm2_b[slot],
++                "norm2_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+ 
+             // conv1 weight [ch, ch, 3, 3, 3] f32
+             size_t conv1_w_nb = static_cast<size_t>(ch) * ch * 3 * 3 * 3 * 4;
+-            w_views.conv1_w[slot] = static_cast<const float*>(w_alloc(conv1_w_nb));
+-            if (!add_w(&w_views.conv1_w[slot], conv1_w[slot], conv1_w_nb, "conv1_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.conv1_w[slot] = nullptr;
++            if (!stage_f32(conv1_w[slot], conv1_w_nb, &w_views.conv1_w[slot],
++                "conv1_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+ 
+             // conv1_b [ch]
+             size_t conv1_b_nb = static_cast<size_t>(ch) * 4;
+-            w_views.conv1_b[slot] = static_cast<const float*>(w_alloc(conv1_b_nb));
+-            if (!add_w(&w_views.conv1_b[slot], conv1_b[slot], conv1_b_nb, "conv1_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.conv1_b[slot] = nullptr;
++            if (!stage_f32(conv1_b[slot], conv1_b_nb, &w_views.conv1_b[slot],
++                "conv1_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+ 
+             // conv2 weight [ch, ch, 3, 3, 3] f32
+             size_t conv2_w_nb = static_cast<size_t>(ch) * ch * 3 * 3 * 3 * 4;
+-            w_views.conv2_w[slot] = static_cast<const float*>(w_alloc(conv2_w_nb));
+-            if (!add_w(&w_views.conv2_w[slot], conv2_w[slot], conv2_w_nb, "conv2_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.conv2_w[slot] = nullptr;
++            if (!stage_f32(conv2_w[slot], conv2_w_nb, &w_views.conv2_w[slot],
++                "conv2_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+ 
+             // conv2_b [ch]
+             size_t conv2_b_nb = static_cast<size_t>(ch) * 4;
+-            w_views.conv2_b[slot] = static_cast<const float*>(w_alloc(conv2_b_nb));
+-            if (!add_w(&w_views.conv2_b[slot], conv2_b[slot], conv2_b_nb, "conv2_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++            w_views.conv2_b[slot] = nullptr;
++            if (!stage_f32(conv2_b[slot], conv2_b_nb, &w_views.conv2_b[slot],
++                "conv2_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+ 
+-            // nin_shortcut weight/bias [ch, ch, 3, 3, 3] / [ch] (optional)
++            // nin_shortcut weight/bias (optional)
+             if (nin_w[slot]) {
+                 size_t nin_w_nb = static_cast<size_t>(ch) * ch * 3 * 3 * 3 * 4;
+-                w_views.nin_w[slot] = static_cast<const float*>(w_alloc(nin_w_nb));
+-                if (!add_w(&w_views.nin_w[slot], nin_w[slot], nin_w_nb, "nin_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++                w_views.nin_w[slot] = nullptr;
++                if (!stage_f32(nin_w[slot], nin_w_nb, &w_views.nin_w[slot],
++                    "nin_w[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+             }
+             if (nin_b[slot]) {
+                 size_t nin_b_nb = static_cast<size_t>(ch) * 4;
+-                w_views.nin_b[slot] = static_cast<const float*>(w_alloc(nin_b_nb));
+-                if (!add_w(&w_views.nin_b[slot], nin_b[slot], nin_b_nb, "nin_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
++                w_views.nin_b[slot] = nullptr;
++                if (!stage_f32(nin_b[slot], nin_b_nb, &w_views.nin_b[slot],
++                    "nin_b[" + std::to_string(lv) + "][" + std::to_string(bi) + "]")) return false;
+             }
+         }
+-
+-        // Downsample conv (if this level has one): [down_ch, down_in_ch, 3, 3, 3]
+-        if ((lv + 1 < num_levels) &&
+-            (schema.space_down[static_cast<size_t>(lv)] == 2 ||
+-             schema.time_down[static_cast<size_t>(lv)] > 1)) {
+-            // Stored inline in conv1/conv2 of next level; skip separate alloc here.
+-        }
+     }
+ 
+-    // norm_out weight [out_ch_last] f32
++    // norm_out weight/bias [out_ch_last] f32
+     int32_t norm_out_ch = base_ch * (1 << (num_levels - 1));
+     size_t norm_out_w_nb = static_cast<size_t>(norm_out_ch) * 4;
+-    w_views.norm_out_w = static_cast<const float*>(w_alloc(norm_out_w_nb));
+-    if (!add_w(&w_views.norm_out_w, norm_out_w, norm_out_w_nb, "norm_out_w")) return false;
+-
+-    // norm_out_b [out_ch_last] f32
++    w_views.norm_out_w = nullptr;
++    if (!stage_f32(norm_out_w, norm_out_w_nb, &w_views.norm_out_w, "norm_out_w")) return false;
+     size_t norm_out_b_nb = static_cast<size_t>(norm_out_ch) * 4;
+-    w_views.norm_out_b = static_cast<const float*>(w_alloc(norm_out_b_nb));
+-    if (!add_w(&w_views.norm_out_b, norm_out_b, norm_out_b_nb, "norm_out_b")) return false;
++    w_views.norm_out_b = nullptr;
++    if (!stage_f32(norm_out_b, norm_out_b_nb, &w_views.norm_out_b, "norm_out_b")) return false;
+ 
+     // conv_out weight [out_channels, out_ch_last, 3, 3, 3] f32
+     size_t conv_out_w_nb = static_cast<size_t>(out_ch) * static_cast<size_t>(norm_out_ch) *
+         3 * 3 * 3 * 4;
+-    w_views.conv_out_w = static_cast<const float*>(w_alloc(conv_out_w_nb));
+-    if (!add_w(&w_views.conv_out_w, conv_out_w, conv_out_w_nb, "conv_out_w")) return false;
++    w_views.conv_out_w = nullptr;
++    if (!stage_f32(conv_out_w, conv_out_w_nb, &w_views.conv_out_w, "conv_out_w")) return false;
+ 
+     // conv_out bias [out_channels] f32
+     size_t conv_out_b_nb = static_cast<size_t>(out_ch) * 4;
+-    w_views.conv_out_b = static_cast<const float*>(w_alloc(conv_out_b_nb));
+-    if (!add_w(&w_views.conv_out_b, conv_out_b, conv_out_b_nb, "conv_out_b")) return false;
++    w_views.conv_out_b = nullptr;
++    if (!stage_f32(conv_out_b, conv_out_b_nb, &w_views.conv_out_b, "conv_out_b")) return false;
+ 
+-    // quant_conv weight/bias [moments_channels, out_ch_last, 1, 1, 1] f32 (optional)
++    // quant_conv weight/bias (optional)
+     if (schema.has_quant_conv) {
+         int32_t qc_ch = schema.moments_channels;
+         size_t qc_w_nb = static_cast<size_t>(qc_ch) * static_cast<size_t>(norm_out_ch) * 4;
+-        w_views.quant_conv_w = static_cast<const float*>(w_alloc(qc_w_nb));
+-        if (!add_w(&w_views.quant_conv_w, quant_conv_w, qc_w_nb, "quant_conv.w")) return false;
+-
++        w_views.quant_conv_w = nullptr;
++        if (!stage_f32(quant_conv_w, qc_w_nb, &w_views.quant_conv_w, "quant_conv.w")) return false;
+         size_t qc_b_nb = static_cast<size_t>(qc_ch) * 4;
+-        w_views.quant_conv_b = static_cast<const float*>(w_alloc(qc_b_nb));
+-        if (!add_w(&w_views.quant_conv_b, quant_conv_b, qc_b_nb, "quant_conv.b")) return false;
++        w_views.quant_conv_b = nullptr;
++        if (!stage_f32(quant_conv_b, qc_b_nb, &w_views.quant_conv_b, "quant_conv.b")) return false;
+     }
+ 
+     // latents_mean [z_channels] f32
+     size_t latents_mean_nb = static_cast<size_t>(schema.z_channels) * 4;
+-    w_views.latents_mean = static_cast<const float*>(w_alloc(latents_mean_nb));
+-    if (!add_w(&w_views.latents_mean, latents_mean, latents_mean_nb, "latents_mean")) return false;
++    w_views.latents_mean = nullptr;
++    if (!stage_f32(latents_mean, latents_mean_nb, &w_views.latents_mean, "latents_mean")) return false;
+ 
+     // latents_std [z_channels] f32
+     size_t latents_std_nb = static_cast<size_t>(schema.z_channels) * 4;
+-    w_views.latents_b = static_cast<const float*>(w_alloc(latents_std_nb));
+-    if (!add_w(&w_views.latents_b, latents_std, latents_std_nb, "latents_std")) return false;
+-
+-    // Copy all weights via pinned staging (one max-size buffer, reused per tensor)
+-    PinnedStaging stage;
+-    size_t max_tensor = 0;
+-    for (auto& we : weights) max_tensor = std::max(max_tensor, we.nbytes);
+-    if (!stage.init(q, max_tensor, err)) return false;
++    w_views.latents_b = nullptr;
++    if (!stage_f32(latents_std, latents_std_nb, &w_views.latents_b, "latents_std")) return false;
+ 
+-    for (auto& we : weights) {
+-        if (!stage.h2d(q, we.dev_ptr, we.host_ptr, we.nbytes, we.name)) return false;
+-    }
+     q.wait();
+-
+-    stage.release(q);
+-
+     return true;
+ }
+ 
+@@ -554,10 +524,10 @@
+     const float* conv_pre_w, const float* conv_pre_b,
+     const std::vector<const float*>& up_w,
+     const std::vector<const float*>& up_b,
+-    const std::vector<const std::vector<const float*>>& res_conv1_w,
+-    const std::vector<const std::vector<const float*>>& res_conv1_b,
+-    const std::vector<const std::vector<const float*>>& res_conv2_w,
+-    const std::vector<const std::vector<const float*>>& res_conv2_b,
++    const std::vector<std::vector<const float*>>& res_conv1_w,
++    const std::vector<std::vector<const float*>>& res_conv1_b,
++    const std::vector<std::vector<const float*>>& res_conv2_w,
++    const std::vector<std::vector<const float*>>& res_conv2_b,
+     const std::vector<const float*>& up_filter,
+     const std::vector<const float*>& down_filter,
+     AudioVaeWeightViews& w_views,
+@@ -565,31 +535,21 @@
+ 
+     if (!device_buffer || device_bytes == 0) return fail(err, "device_buffer null or zero");
+ 
+-    StageContext alloc(device_buffer, device_bytes);
+-
+-    struct WEntry {
+-        void** dev_ptr;
+-        const void* host_ptr;
+-        size_t nbytes;
+-        std::string name;
+-    };
+-    std::vector<WEntry> weights;
++    VmmStagingAllocator alloc;
++    VmmArenaConfig cfg_a;
++    cfg_a.alignment = 256;
++    if (!alloc.init(q, device_buffer, device_bytes, device_bytes, cfg_a, err))
++        return false;
+ 
+-    auto add_w = [&](void** dev_ptr, const void* host_ptr, size_t nbytes,
+-        const std::string& name) -> bool {
++    auto stage_f32 = [&](const float* host_ptr, size_t nbytes,
++                         const float** view_ptr, const std::string& name) -> bool {
+         if (!host_ptr) return fail(err, "null host pointer: " + name);
+-        *dev_ptr = alloc.alloc_weights(nbytes);
+-        if (!*dev_ptr) return fail(err, "alloc failed: " + name);
+-        weights.push_back({ dev_ptr, host_ptr, nbytes, name });
++        AllocResult r = alloc.alloc_and_stage(host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "alloc_and_stage failed: " + name);
++        *view_ptr = static_cast<const float*>(r.dev_ptr);
+         return true;
+     };
+ 
+-    auto w_alloc = [&](size_t nbytes) -> void* {
+-        uint8_t* p = alloc.alloc_weights(nbytes);
+-        if (!p) return fail(err, "alloc failed: " + std::to_string(nbytes) + " bytes"), (void*)nullptr;
+-        return p;
+-    };
+-
+     int32_t in_ch = cfg.latent_channels;
+     int32_t emb_ch = cfg.latent_dim;
+     int32_t up_ch = cfg.upsample_initial_ch;
+@@ -598,8 +558,7 @@
+ 
+     if (num_ups <= 0 || num_kernels <= 0) return fail(err, "invalid audio VAE upsample config");
+ 
+-    // Pre-size output views so &w_views.up_w[i] stays stable (no reallocation
+-    // after we take pointers into the vectors).
++    // Pre-size output views so &w_views.xxx[i] stays stable.
+     w_views.up_w.reserve(static_cast<size_t>(num_ups));
+     w_views.up_b.reserve(static_cast<size_t>(num_ups));
+     w_views.res_conv1_w.reserve(static_cast<size_t>(num_ups));
+@@ -611,23 +570,23 @@
+ 
+     // dec_in_proj_w [latent_dim, latent_channels, 3] f32
+     size_t dec_in_w_nb = static_cast<size_t>(emb_ch) * static_cast<size_t>(in_ch) * 3 * 4;
+-    w_views.dec_in_proj_w = static_cast<const float*>(w_alloc(dec_in_w_nb));
+-    if (!add_w(&w_views.dec_in_proj_w, dec_in_proj_w, dec_in_w_nb, "dec_in_proj.w")) return false;
++    w_views.dec_in_proj_w = nullptr;
++    if (!stage_f32(dec_in_proj_w, dec_in_w_nb, &w_views.dec_in_proj_w, "dec_in_proj.w")) return false;
+ 
+     // dec_in_proj_b [latent_dim] f32
+     size_t dec_in_b_nb = static_cast<size_t>(emb_ch) * 4;
+-    w_views.dec_in_proj_b = static_cast<const float*>(w_alloc(dec_in_b_nb));
+-    if (!add_w(&w_views.dec_in_proj_b, dec_in_proj_b, dec_in_b_nb, "dec_in_proj.b")) return false;
++    w_views.dec_in_proj_b = nullptr;
++    if (!stage_f32(dec_in_proj_b, dec_in_b_nb, &w_views.dec_in_proj_b, "dec_in_proj.b")) return false;
+ 
+     // conv_pre_w [upsample_initial_ch, latent_channels, 3] f32
+     size_t conv_pre_w_nb = static_cast<size_t>(up_ch) * static_cast<size_t>(in_ch) * 3 * 4;
+-    w_views.conv_pre_w = static_cast<const float*>(w_alloc(conv_pre_w_nb));
+-    if (!add_w(&w_views.conv_pre_w, conv_pre_w, conv_pre_w_nb, "conv_pre.w")) return false;
++    w_views.conv_pre_w = nullptr;
++    if (!stage_f32(conv_pre_w, conv_pre_w_nb, &w_views.conv_pre_w, "conv_pre.w")) return false;
+ 
+     // conv_pre_b [upsample_initial_ch] f32
+     size_t conv_pre_b_nb = static_cast<size_t>(up_ch) * 4;
+-    w_views.conv_pre_b = static_cast<const float*>(w_alloc(conv_pre_b_nb));
+-    if (!add_w(&w_views.conv_pre_b, conv_pre_b, conv_pre_b_nb, "conv_pre.b")) return false;
++    w_views.conv_pre_b = nullptr;
++    if (!stage_f32(conv_pre_b, conv_pre_b_nb, &w_views.conv_pre_b, "conv_pre.b")) return false;
+ 
+     // Per upsample stage
+     for (int32_t i = 0; i < num_ups; ++i) {
+@@ -641,17 +600,17 @@
+         // up_w [out_ch_up, in_ch_up, k] f32
+         size_t up_w_nb = static_cast<size_t>(out_ch_up) * static_cast<size_t>(in_ch_up) *
+             static_cast<size_t>(k) * 4;
+-        w_views.up_w.push_back(static_cast<const float*>(w_alloc(up_w_nb)));
+-        if (!add_w(&w_views.up_w[i], up_w[static_cast<size_t>(i)], up_w_nb,
++        w_views.up_w.push_back(nullptr);
++        if (!stage_f32(up_w[static_cast<size_t>(i)], up_w_nb, &w_views.up_w[i],
+             "up_w[" + std::to_string(i) + "]")) return false;
+ 
+         // up_b [out_ch_up] f32
+         size_t up_b_nb = static_cast<size_t>(out_ch_up) * 4;
+-        w_views.up_b.push_back(static_cast<const float*>(w_alloc(up_b_nb)));
+-        if (!add_w(&w_views.up_b[i], up_b[static_cast<size_t>(i)], up_b_nb,
++        w_views.up_b.push_back(nullptr);
++        if (!stage_f32(up_b[static_cast<size_t>(i)], up_b_nb, &w_views.up_b[i],
+             "up_b[" + std::to_string(i) + "]")) return false;
+ 
+-        // Per resblock (num_kernels AMPBlocks per upsample stage)
++        // Per resblock
+         w_views.res_conv1_w.emplace_back();
+         w_views.res_conv1_b.emplace_back();
+         w_views.res_conv2_w.emplace_back();
+@@ -664,60 +623,48 @@
+             // res_conv1_w [out_ch_up, out_ch_up, rk] f32
+             size_t rc1_w_nb = static_cast<size_t>(out_ch_up) * out_ch_up *
+                 static_cast<size_t>(rk) * 4;
+-            w_views.res_conv1_w[i].push_back(static_cast<const float*>(w_alloc(rc1_w_nb)));
+-            if (!add_w(&w_views.res_conv1_w[i][j],
+-                res_conv1_w[static_cast<size_t>(i)][static_cast<size_t>(j)],
+-                rc1_w_nb, "res_conv1_w[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
++            w_views.res_conv1_w[i].push_back(nullptr);
++            if (!stage_f32(res_conv1_w[static_cast<size_t>(i)][static_cast<size_t>(j)],
++                rc1_w_nb, &w_views.res_conv1_w[i][j],
++                "res_conv1_w[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
+ 
+             // res_conv1_b [out_ch_up] f32
+             size_t rc1_b_nb = static_cast<size_t>(out_ch_up) * 4;
+-            w_views.res_conv1_b[i].push_back(static_cast<const float*>(w_alloc(rc1_b_nb)));
+-            if (!add_w(&w_views.res_conv1_b[i][j],
+-                res_conv1_b[static_cast<size_t>(i)][static_cast<size_t>(j)],
+-                rc1_b_nb, "res_conv1_b[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
++            w_views.res_conv1_b[i].push_back(nullptr);
++            if (!stage_f32(res_conv1_b[static_cast<size_t>(i)][static_cast<size_t>(j)],
++                rc1_b_nb, &w_views.res_conv1_b[i][j],
++                "res_conv1_b[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
+ 
+             // res_conv2_w [out_ch_up, out_ch_up, rk] f32
+             size_t rc2_w_nb = static_cast<size_t>(out_ch_up) * out_ch_up *
+                 static_cast<size_t>(rk) * 4;
+-            w_views.res_conv2_w[i].push_back(static_cast<const float*>(w_alloc(rc2_w_nb)));
+-            if (!add_w(&w_views.res_conv2_w[i][j],
+-                res_conv2_w[static_cast<size_t>(i)][static_cast<size_t>(j)],
+-                rc2_w_nb, "res_conv2_w[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
++            w_views.res_conv2_w[i].push_back(nullptr);
++            if (!stage_f32(res_conv2_w[static_cast<size_t>(i)][static_cast<size_t>(j)],
++                rc2_w_nb, &w_views.res_conv2_w[i][j],
++                "res_conv2_w[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
+ 
+             // res_conv2_b [out_ch_up] f32
+             size_t rc2_b_nb = static_cast<size_t>(out_ch_up) * 4;
+-            w_views.res_conv2_b[i].push_back(static_cast<const float*>(w_alloc(rc2_b_nb)));
+-            if (!add_w(&w_views.res_conv2_b[i][j],
+-                res_conv2_b[static_cast<size_t>(i)][static_cast<size_t>(j)],
+-                rc2_b_nb, "res_conv2_b[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
++            w_views.res_conv2_b[i].push_back(nullptr);
++            if (!stage_f32(res_conv2_b[static_cast<size_t>(i)][static_cast<size_t>(j)],
++                rc2_b_nb, &w_views.res_conv2_b[i][j],
++                "res_conv2_b[" + std::to_string(i) + "][" + std::to_string(j) + "]")) return false;
+         }
+ 
+         // up_filter [k] f32
+         size_t up_f_nb = static_cast<size_t>(k) * 4;
+-        w_views.up_filter.push_back(static_cast<const float*>(w_alloc(up_f_nb)));
+-        if (!add_w(&w_views.up_filter[i], up_filter[static_cast<size_t>(i)], up_f_nb,
++        w_views.up_filter.push_back(nullptr);
++        if (!stage_f32(up_filter[static_cast<size_t>(i)], up_f_nb, &w_views.up_filter[i],
+             "up_filter[" + std::to_string(i) + "]")) return false;
+ 
+         // down_filter [k] f32
+         size_t down_f_nb = static_cast<size_t>(k) * 4;
+-        w_views.down_filter.push_back(static_cast<const float*>(w_alloc(down_f_nb)));
+-        if (!add_w(&w_views.down_filter[i], down_filter[static_cast<size_t>(i)], down_f_nb,
++        w_views.down_filter.push_back(nullptr);
++        if (!stage_f32(down_filter[static_cast<size_t>(i)], down_f_nb, &w_views.down_filter[i],
+             "down_filter[" + std::to_string(i) + "]")) return false;
+     }
+ 
+-    // Copy all weights via pinned staging
+-    PinnedStaging stage;
+-    size_t max_tensor = 0;
+-    for (auto& we : weights) max_tensor = std::max(max_tensor, we.nbytes);
+-    if (!stage.init(q, max_tensor, err)) return false;
+-
+-    for (auto& we : weights) {
+-        if (!stage.h2d(q, we.dev_ptr, we.host_ptr, we.nbytes, we.name)) return false;
+-    }
+     q.wait();
+-
+-    stage.release(q);
+-
+     return true;
+ }
+ 
+@@ -743,31 +690,21 @@
+ 
+     if (!device_buffer || device_bytes == 0) return fail(err, "device_buffer null or zero");
+ 
+-    StageContext alloc(device_buffer, device_bytes);
+-
+-    struct WEntry {
+-        void** dev_ptr;
+-        const void* host_ptr;
+-        size_t nbytes;
+-        std::string name;
+-    };
+-    std::vector<WEntry> weights;
++    VmmStagingAllocator alloc;
++    VmmArenaConfig cfg_a;
++    cfg_a.alignment = 256;
++    if (!alloc.init(q, device_buffer, device_bytes, device_bytes, cfg_a, err))
++        return false;
+ 
+-    auto add_w = [&](void** dev_ptr, const void* host_ptr, size_t nbytes,
+-        const std::string& name) -> bool {
++    auto stage_f32 = [&](const float* host_ptr, size_t nbytes,
++                         const float** view_ptr, const std::string& name) -> bool {
+         if (!host_ptr) return fail(err, "null host pointer: " + name);
+-        *dev_ptr = alloc.alloc_weights(nbytes);
+-        if (!*dev_ptr) return fail(err, "alloc failed: " + name);
+-        weights.push_back({ dev_ptr, host_ptr, nbytes, name });
++        AllocResult r = alloc.alloc_and_stage(host_ptr, nbytes, 256, err);
++        if (!r.staged) return fail(err, "alloc_and_stage failed: " + name);
++        *view_ptr = static_cast<const float*>(r.dev_ptr);
+         return true;
+     };
+ 
+-    auto w_alloc = [&](size_t nbytes) -> void* {
+-        uint8_t* p = alloc.alloc_weights(nbytes);
+-        if (!p) return fail(err, "alloc failed: " + std::to_string(nbytes) + " bytes"), (void*)nullptr;
+-        return p;
+-    };
+-
+     int32_t hidden = cfg.decoder_dim;
+     int32_t z_ch = cfg.z_channels;
+     int32_t out_ch = cfg.out_channels;
+@@ -790,113 +727,84 @@
+ 
+     // post_quant_conv_w [z_ch, z_ch, 1, 1, 1] f32
+     size_t pq_w_nb = static_cast<size_t>(z_ch) * z_ch * 1 * 1 * 1 * 4;
+-    w_views.post_quant_conv_w = static_cast<const float*>(w_alloc(pq_w_nb));
+-    if (!add_w(&w_views.post_quant_conv_w, post_quant_conv_w, pq_w_nb, "post_quant_conv.w")) return false;
++    w_views.post_quant_conv_w = nullptr;
++    if (!stage_f32(post_quant_conv_w, pq_w_nb, &w_views.post_quant_conv_w, "post_quant_conv.w")) return false;
+ 
+     // post_quant_conv_b [z_ch] f32
+     size_t pq_b_nb = static_cast<size_t>(z_ch) * 4;
+-    w_views.post_quant_conv_b = static_cast<const float*>(w_alloc(pq_b_nb));
+-    if (!add_w(&w_views.post_quant_conv_b, post_quant_conv_b, pq_b_nb, "post_quant_conv.b")) return false;
++    w_views.post_quant_conv_b = nullptr;
++    if (!stage_f32(post_quant_conv_b, pq_b_nb, &w_views.post_quant_conv_b, "post_quant_conv.b")) return false;
+ 
+     // x_embedder_w [hidden, z_ch * patch_vol] f32
+     size_t x_emb_w_nb = static_cast<size_t>(hidden) * static_cast<size_t>(z_ch) *
+         patch_vol * 4;
+-    w_views.x_embedder_w = static_cast<const float*>(w_alloc(x_emb_w_nb));
+-    if (!add_w(&w_views.x_embedder_w, x_embedder_w, x_emb_w_nb, "x_embedder.w")) return false;
++    w_views.x_embedder_w = nullptr;
++    if (!stage_f32(x_embedder_w, x_emb_w_nb, &w_views.x_embedder_w, "x_embedder.w")) return false;
+ 
+     // x_embedder_b [hidden] f32
+     size_t x_emb_b_nb = static_cast<size_t>(hidden) * 4;
+-    w_views.x_embedder_b = static_cast<const float*>(w_alloc(x_emb_b_nb));
+-    if (!add_w(&w_views.x_embedder_b, x_embedder_b, x_emb_b_nb, "x_embedder.b")) return false;
++    w_views.x_embedder_b = nullptr;
++    if (!stage_f32(x_embedder_b, x_emb_b_nb, &w_views.x_embedder_b, "x_embedder.b")) return false;
+ 
+     // register_tokens [1, num_register_tokens, hidden] f32
+     size_t reg_tok_nb = static_cast<size_t>(cfg.num_register_tokens) * hidden * 4;
+-    w_views.register_tokens = static_cast<const float*>(w_alloc(reg_tok_nb));
+-    if (!add_w(&w_views.register_tokens, register_tokens, reg_tok_nb, "register_tokens")) return false;
++    w_views.register_tokens = nullptr;
++    if (!stage_f32(register_tokens, reg_tok_nb, &w_views.register_tokens, "register_tokens")) return false;
+ 
+     // Per layer
+     for (int32_t l = 0; l < layers; ++l) {
+-        // norm1_w [hidden], norm1_b [hidden]
+         size_t nw_nb = static_cast<size_t>(hidden) * 4;
+-        w_views.norm1_w[l] = static_cast<const float*>(w_alloc(nw_nb));
+-        if (!add_w(&w_views.norm1_w[l], norm1_w[l], nw_nb, "norm1.w[" + std::to_string(l) + "]")) return false;
+-
+-        w_views.norm1_b[l] = static_cast<const float*>(w_alloc(nw_nb));
+-        if (!add_w(&w_views.norm1_b[l], norm1_b[l], nw_nb, "norm1.b[" + std::to_string(l) + "]")) return false;
++        w_views.norm1_w[l] = nullptr;
++        if (!stage_f32(norm1_w[l], nw_nb, &w_views.norm1_w[l], "norm1.w[" + std::to_string(l) + "]")) return false;
+ 
+-        // qkv_w [3 * hidden, hidden] f32
+         size_t qkv_w_nb = static_cast<size_t>(3 * hidden) * hidden * 4;
+-        w_views.qkv_w[l] = static_cast<const float*>(w_alloc(qkv_w_nb));
+-        if (!add_w(&w_views.qkv_w[l], qkv_w[l], qkv_w_nb, "qkv.w[" + std::to_string(l) + "]")) return false;
+-
+-        // qkv_b [3 * hidden] f32
++        w_views.qkv_w[l] = nullptr;
++        if (!stage_f32(qkv_w[l], qkv_w_nb, &w_views.qkv_w[l], "qkv.w[" + std::to_string(l) + "]")) return false;
+         size_t qkv_b_nb = static_cast<size_t>(3 * hidden) * 4;
+-        w_views.qkv_b[l] = static_cast<const float*>(w_alloc(qkv_b_nb));
+-        if (!add_w(&w_views.qkv_b[l], qkv_b[l], qkv_b_nb, "qkv.b[" + std::to_string(l) + "]")) return false;
++        w_views.qkv_b[l] = nullptr;
++        if (!stage_f32(qkv_b[l], qkv_b_nb, &w_views.qkv_b[l], "qkv.b[" + std::to_string(l) + "]")) return false;
+ 
+-        // out_w [hidden, hidden] f32
+         size_t out_w_nb = static_cast<size_t>(hidden) * hidden * 4;
+-        w_views.out_w[l] = static_cast<const float*>(w_alloc(out_w_nb));
+-        if (!add_w(&w_views.out_w[l], out_w[l], out_w_nb, "out.w[" + std::to_string(l) + "]")) return false;
+-
+-        // out_b [hidden] f32
++        w_views.out_w[l] = nullptr;
++        if (!stage_f32(out_w[l], out_w_nb, &w_views.out_w[l], "out.w[" + std::to_string(l) + "]")) return false;
+         size_t out_b_nb = static_cast<size_t>(hidden) * 4;
+-        w_views.out_b[l] = static_cast<const float*>(w_alloc(out_b_nb));
+-        if (!add_w(&w_views.out_b[l], out_b[l], out_b_nb, "out.b[" + std::to_string(l) + "]")) return false;
++        w_views.out_b[l] = nullptr;
++        if (!stage_f32(out_b[l], out_b_nb, &w_views.out_b[l], "out.b[" + std::to_string(l) + "]")) return false;
+ 
+-        // ffn1_w [ffn_inner, hidden] f32
+         size_t ffn1_w_nb = static_cast<size_t>(cfg.decoder_ffn_inner) * hidden * 4;
+-        w_views.ffn1_w[l] = static_cast<const float*>(w_alloc(ffn1_w_nb));
+-        if (!add_w(&w_views.ffn1_w[l], ffn1_w[l], ffn1_w_nb, "ffn1.w[" + std::to_string(l) + "]")) return false;
+-
+-        // ffn1_b [ffn_inner] f32
++        w_views.ffn1_w[l] = nullptr;
++        if (!stage_f32(ffn1_w[l], ffn1_w_nb, &w_views.ffn1_w[l], "ffn1.w[" + std::to_string(l) + "]")) return false;
+         size_t ffn1_b_nb = static_cast<size_t>(cfg.decoder_ffn_inner) * 4;
+-        w_views.ffn1_b[l] = static_cast<const float*>(w_alloc(ffn1_b_nb));
+-        if (!add_w(&w_views.ffn1_b[l], ffn1_b[l], ffn1_b_nb, "ffn1.b[" + std::to_string(l) + "]")) return false;
++        w_views.ffn1_b[l] = nullptr;
++        if (!stage_f32(ffn1_b[l], ffn1_b_nb, &w_views.ffn1_b[l], "ffn1.b[" + std::to_string(l) + "]")) return false;
+ 
+-        // ffn2_w [hidden, ffn_inner] f32
+         size_t ffn2_w_nb = static_cast<size_t>(hidden) * cfg.decoder_ffn_inner * 4;
+-        w_views.ffn2_w[l] = static_cast<const float*>(w_alloc(ffn2_w_nb));
+-        if (!add_w(&w_views.ffn2_w[l], ffn2_w[l], ffn2_w_nb, "ffn2.w[" + std::to_string(l) + "]")) return false;
+-
+-        // ffn2_b [hidden] f32
++        w_views.ffn2_w[l] = nullptr;
++        if (!stage_f32(ffn2_w[l], ffn2_w_nb, &w_views.ffn2_w[l], "ffn2.w[" + std::to_string(l) + "]")) return false;
+         size_t ffn2_b_nb = static_cast<size_t>(hidden) * 4;
+-        w_views.ffn2_b[l] = static_cast<const float*>(w_alloc(ffn2_b_nb));
+-        if (!add_w(&w_views.ffn2_b[l], ffn2_b[l], ffn2_b_nb, "ffn2.b[" + std::to_string(l) + "]")) return false;
++        w_views.ffn2_b[l] = nullptr;
++        if (!stage_f32(ffn2_b[l], ffn2_b_nb, &w_views.ffn2_b[l], "ffn2.b[" + std::to_string(l) + "]")) return false;
+     }
+ 
+-    // final_norm_w [hidden], final_norm_b [hidden]
++    // final_norm_w/b [hidden] f32
+     size_t fn_w_nb = static_cast<size_t>(hidden) * 4;
+-    w_views.final_norm_w = static_cast<const float*>(w_alloc(fn_w_nb));
+-    if (!add_w(&w_views.final_norm_w, final_norm_w, fn_w_nb, "final_norm.w")) return false;
+-
++    w_views.final_norm_w = nullptr;
++    if (!stage_f32(final_norm_w, fn_w_nb, &w_views.final_norm_w, "final_norm.w")) return false;
+     size_t fn_b_nb = static_cast<size_t>(hidden) * 4;
+-    w_views.final_norm_b = static_cast<const float*>(w_alloc(fn_b_nb));
+-    if (!add_w(&w_views.final_norm_b, final_norm_b, fn_b_nb, "final_norm.b")) return false;
++    w_views.final_norm_b = nullptr;
++    if (!stage_f32(final_norm_b, fn_b_nb, &w_views.final_norm_b, "final_norm.b")) return false;
+ 
+     // proj_out_w [patch_vol * out_channels, hidden] f32
+     size_t proj_out_w_nb = patch_vol * static_cast<size_t>(out_ch) * hidden * 4;
+-    w_views.proj_out_w = static_cast<const float*>(w_alloc(proj_out_w_nb));
+-    if (!add_w(&w_views.proj_out_w, proj_out_w, proj_out_w_nb, "proj_out.w")) return false;
++    w_views.proj_out_w = nullptr;
++    if (!stage_f32(proj_out_w, proj_out_w_nb, &w_views.proj_out_w, "proj_out.w")) return false;
+ 
+     // proj_out_b [patch_vol * out_channels] f32
+     size_t proj_out_b_nb = patch_vol * static_cast<size_t>(out_ch) * 4;
+-    w_views.proj_out_b = static_cast<const float*>(w_alloc(proj_out_b_nb));
+-    if (!add_w(&w_views.proj_out_b, proj_out_b, proj_out_b_nb, "proj_out.b")) return false;
+-
+-    // Copy all weights via pinned staging
+-    PinnedStaging stage;
+-    size_t max_tensor = 0;
+-    for (auto& we : weights) max_tensor = std::max(max_tensor, we.nbytes);
+-    if (!stage.init(q, max_tensor, err)) return false;
++    w_views.proj_out_b = nullptr;
++    if (!stage_f32(proj_out_b, proj_out_b_nb, &w_views.proj_out_b, "proj_out.b")) return false;
+ 
+-    for (auto& we : weights) {
+-        if (!stage.h2d(q, we.dev_ptr, we.host_ptr, we.nbytes, we.name)) return false;
+-    }
+     q.wait();
+-
+-    stage.release(q);
+-
+     return true;
+ }
+ 
+diff -ruN a/xpu-te-vae-stage-runtime/tests/test_stage_runtime.cpp b/xpu-te-vae-stage-runtime/tests/test_stage_runtime.cpp
+--- a/xpu-te-vae-stage-runtime/tests/test_stage_runtime.cpp	2026-12-22 23:26:00.000000000 +0000
++++ b/xpu-te-vae-stage-runtime/tests/test_stage_runtime.cpp	2026-12-23 04:32:06.000000000 +0000
+@@ -97,9 +97,13 @@
+     uint8_t* p3 = ctx.alloc_weights(400);
+     CHECK(p3 == nullptr, "alloc_weights(400) returns null (OOM)");
+ 
+-    // alloc_activations is alias for alloc_weights
++    // alloc_activations is alias for alloc_weights (256-byte rounding).
++    // 768 used, 256 left: 50 -> rounded 256 fits exactly, 300 -> 512 does not.
+     uint8_t* p4 = ctx.alloc_activations(50);
+-    CHECK(p4 == nullptr, "alloc_activations OOM returns null");
++    CHECK(p4 == buf + 768 && ctx.used() == 1024,
++          "alloc_activations(50) fits exactly in the remaining 256");
++    uint8_t* p5 = ctx.alloc_activations(300);
++    CHECK(p5 == nullptr, "alloc_activations OOM returns null");
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -224,7 +228,7 @@
+     // Null device buffer
+     CHECK(!stage_qwen3vl_encoder(q, nullptr, 65536, cfg, embed, ln_w, ln_w, qn_w,
+                                  kn_w, qw, qs, qw, qs, qw, qs, qw, qs, qw, qs,
+-                                 qw, qs, wv, av, &err),
++                                 qw, qs, qw, qs, wv, av, &err),
+           "stage_qwen3vl null buffer fails");
+ 
+     // Invalid config (num_hidden_layers == 0)
+@@ -232,7 +236,7 @@
+     bad.num_hidden_layers = 0;
+     CHECK(!stage_qwen3vl_encoder(q, dev_buf, 65536, bad, embed, ln_w, ln_w, qn_w,
+                                  kn_w, qw, qs, qw, qs, qw, qs, qw, qs, qw, qs,
+-                                 qw, qs, wv, av, &err),
++                                 qw, qs, qw, qs, wv, av, &err),
+           "stage_qwen3vl invalid layers fails");
+ }
+ 
+@@ -272,7 +276,8 @@
+                                    nullptr, nullptr, n1w, n1b, n2w, n2b,
+                                    c1w, c1b, c2w, c2b, nw, nb,
+                                    nullptr, nullptr, nullptr, nullptr,
+-                                   nullptr, nullptr, wv, &err),
++                                   nullptr, nullptr, nullptr, nullptr,
++                                   wv, &err),
+           "stage_video_vae_enc null buffer fails");
+ 
+     // Null conv_in_w (required)
+@@ -280,7 +285,8 @@
+                                    nullptr, nullptr, n1w, n1b, n2w, n2b,
+                                    c1w, c1b, c2w, c2b, nw, nb,
+                                    nullptr, nullptr, nullptr, nullptr,
+-                                   nullptr, nullptr, wv, &err),
++                                   nullptr, nullptr, nullptr, nullptr,
++                                   wv, &err),
+           "stage_video_vae_enc null conv_in_w fails");
+ }
+ 

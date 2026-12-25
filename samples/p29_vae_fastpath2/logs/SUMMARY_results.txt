@@ -1,0 +1,38 @@
+# Phase 29 (item 103) — curated results (from the B70 runs in this dir)
+#
+# == 1. 124f 1344x768 fast-path real-weights decode (Phase-28 fast path; base = phase28 work tree) ==
+# smoke_vd_full (t_lat=37 h=84 w=48 mode=fast): probe 5.45 s, stage 0.78 s, ws=1,472,948,480 B,
+# weight_bytes=9,694,125,312 B; RESULT frames=124 fast_s=274.85 nonfinite=0 min=0.0000 max=1.0000 PASS
+# (xpu-smi peak observed during the run: ~17.6 GiB; reset 24->24; oops 0; zombie 0; healthy 3)
+smoke_vd_full (124f, fast):  274.85 s   (Phase 15: 2988.8 s -> 10.9x; gold CPU 2693.7 s -> 9.8x)
+  vs Phase-28 39f fast 33.15 s (18 tiles) ; 124f has 196 tiles -> 274.85 s / 196 = 1.40 s/tile (same as 39f tile 1.40 s)
+# == 2. 39f tile parity (re-measure after phase-29 tree sync; phase-28 code unchanged) ==
+# smoke_vd_real t=7 h=16 w=16 mode=both: base 2865 ms, fast 1533 ms, relL2=1.253423e-02, maxabs=6.039e-01,
+# nonfinite=0, PASS (fast vs f32 base; same relL2 as Phase 28 1.25e-2). fastpath TAKEN.
+# == 3. audio VAE fast path (xpu-av-vd; use_vae_fastpath) — real audio ckpt, small shapes ==
+# decode: t=2  base 33.1 ms  fast 57.9 ms  relL2 4.57e-3  maxabs 3.69e-3  nonfinite 0 PASS
+#         t=39 base 214.7 ms fast 246.1 ms relL2 6.11e-3  maxabs 8.35e-3  nonfinite 0 PASS
+#         t=124 base 603.8 ms fast 620.0 ms relL2 3.55e-3  maxabs 6.60e-3  nonfinite 0 PASS
+# encode: samples=1600 (T=2)   base 279.6 ms fast 83.1 ms  relL2 1.48e-2  maxabs 3.06e-2  nonfinite 0 PASS (3.4x)
+#         samples=99200 (T=124) base 805.7 ms fast 739.0 ms relL2 1.52e-2 maxabs 8.10e-2 nonfinite 0 PASS
+# NOTE: audio decode fast path is neutral-to-slower (conv1d coverage is limited: only dec_in_proj k=1 pad=0);
+#       audio encode is faster at T=2 (3.4x) / T=124 (1.09x).
+# == 4. conv_transpose1d bridge incident + bug ==
+# 4a. op_check (my new test driver) segfaulted on host: it dereferenced device USM pointer `tmp` from the
+#     host in the "no-crop" check -> SIGSEGV + 2 xe engine resets (ccs guc6 @Faulted Address 0xc001ffb90000,
+#     bcs guc10) -> reset_count 24 -> 26.  Root cause = test-driver bug (host deref of device pointer),
+#     same class as phase-15 encode incident; not a library bug.  Driver fixed (copy tmp to host first).
+# 4b. op_check then showed the perf-opt conv_transpose1d_bf16 bias convention: bias only on the k=0
+#     positions (i*2), not every output position.  pad=0 no-bias relL2=3.12e-3 (bf16 level, OK);
+#     pad=0 WITH bias 3.19e-1; padded (crop) 2.88e-1.  FIX in the bridge: pass bias=nullptr to perf-opt
+#     and add the f32 bias on the converted output -> audio decode relL2 back to 4.6e-3/6.1e-3/3.5e-3.
+#     padded crop math itself: crop [pad, pad+oL) matches scalar at bf16 level without bias.
+# == 5. host tests (B70 g++ 13.3, host stub) ==
+#  test_av_vd_fastpath_wiring 20/20 PASS; test_vae_perf_opt 127/127 PASS;
+#  test_av_vd_audio_fastpath_wiring (new) 19/19 PASS;
+#  xpu-audio-vae-encode test 24/24 PASS (fastpath define compile OK, no fastpath runtime driver);
+#  icpx -fsycl -O3 compile: av-vd (fastpath+oneDNN) OK, vae-perf-opt OK, audio-vae-encode fastpath OK,
+#  video-vae-encode fastpath OK; sycl_kernels (av-vd / audio encode) OK.
+# == 6. safety ==
+#  reset_count: 24 -> 26 (the 2 resets in 4a, one incident); oops 0; zombie 0; healthy 3; GPU idle after.
+#  B70 kept on; no reboot / poweroff; no owner venv/vendor modified; no commit.

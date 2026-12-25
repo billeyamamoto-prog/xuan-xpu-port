@@ -1,0 +1,12 @@
+=== p70 minimal-harness run 2026-12-25T16:57:23+08:00 ===
+bin=/tmp/xuan-xpu-p70/bin/xpu_p70_minharness_native md5=8d629b1d613c2f0690b0e8b4003d8708  /tmp/xuan-xpu-p70/bin/xpu_p70_minharness_native
+src md5=ee648d32a7dae9cd036d9b1ec30d69b0  /tmp/xuan-xpu-p70/src/xpu_p57_fused_small_test.cpp
+module md5=b1e3ed94aefb545e3f6b979f06c45e4d  /tmp/xuan-xpu-p70/src/dit_perf_opt.cpp
+hpp md5=3677dad657e1721e0115bb63016473aa  /tmp/xuan-xpu-p70/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=1 P66_PROFILE_VERBOSE=1 P66_PROFILE_MAIN=1 P68_OPT_FAST=1 P68_OPT_TILE=1 P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072 P66_SCALAR_GEMM=<unset> P67_F32_FC1_OUT=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --dump-rows
+ph70: p68c fast epilogue (P68_OPT_FAST default 1 here; bot-2 sw_temp global f32 + groupbuf ~1KB SLM; implies compact prologue) + p69 runtime SLM cap query + P69_KV_SLM_CAP=65536 (KV rt=32) / P69_MLP_SLM_CAP=131072 (MLP rt=64, 1 tile at R=64)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

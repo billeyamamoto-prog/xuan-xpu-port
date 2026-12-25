@@ -1,0 +1,7 @@
+=== p58 minimal-harness run 2026-12-25T11:28:02+08:00 ===
+bin=/tmp/xuan-xpu-p58/bin/xpu_p58_minharness_native md5=10a0884fb08deeb21e902100e4cfbcf2  /tmp/xuan-xpu-p58/bin/xpu_p58_minharness_native
+src md5=ab428fb10c740e91a04b21dfe9e95cf8  /tmp/xuan-xpu-p58/src/xpu_p57_fused_small_test.cpp
+module md5=601616a1dbe2533b621c5cd59898506c  /tmp/xuan-xpu-p58/src/dit_perf_opt.cpp
+hpp md5=3212ccb28f28671ac3e235ef2b6df0a0  /tmp/xuan-xpu-p58/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0

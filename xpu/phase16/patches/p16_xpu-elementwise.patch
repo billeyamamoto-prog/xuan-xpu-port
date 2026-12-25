@@ -1,0 +1,321 @@
+diff -ruN a/xpu-elementwise/include/bf16_rne.hpp b/xpu-elementwise/include/bf16_rne.hpp
+--- a/xpu-elementwise/include/bf16_rne.hpp	2026-12-22 21:49:10.000000000 +0000
++++ b/xpu-elementwise/include/bf16_rne.hpp	2026-12-23 04:14:23.000000000 +0000
+@@ -21,6 +21,7 @@
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+ };
++#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+ #endif
+ 
+ // Convert f32 -> bf16 bits with round-to-nearest-even.
+diff -ruN a/xpu-elementwise/include/elementwise_xpu.hpp b/xpu-elementwise/include/elementwise_xpu.hpp
+--- a/xpu-elementwise/include/elementwise_xpu.hpp	2026-12-22 21:49:36.000000000 +0000
++++ b/xpu-elementwise/include/elementwise_xpu.hpp	2026-12-22 21:57:47.000000000 +0000
+@@ -26,8 +26,7 @@
+ #pragma once
+ 
+ #include "bf16_rne.hpp"
+-
+-#include <sycl/sycl.hpp>
++#include "sycl_compat.hpp"
+ 
+ #include <cstddef>
+ #include <cstdint>
+diff -ruN a/xpu-elementwise/include/sycl_compat.hpp b/xpu-elementwise/include/sycl_compat.hpp
+--- a/xpu-elementwise/include/sycl_compat.hpp	1970-01-01 00:00:00.000000000 +0000
++++ b/xpu-elementwise/include/sycl_compat.hpp	2026-12-23 00:17:07.000000000 +0000
+@@ -0,0 +1,58 @@
++// sycl_compat.hpp — minimal SYCL subset for host-only compilation (no DPC++).
++// Provides sycl::queue, sycl::malloc_device, sycl::malloc_host, sycl::free.
++// On B70 with real <sycl/sycl.hpp>, this header is NOT used (the real header
++// is found first via the compiler's system include path).
++//
++// Original code, Apache-2.0. Public information only.
++// Label "not compiled here".
++//
++// —— 外鄉人 (Orca), sycl_compat unification (P3).
++
++#pragma once
++
++#include <cstdlib>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++#if defined(__has_include) && __has_include(<sycl/sycl.hpp>)
++// Real oneAPI DPC++ path: use the real SYCL headers.
++#include <sycl/sycl.hpp>
++
++#else
++namespace sycl {
++
++class queue {
++public:
++    queue() = default;
++    ~queue() = default;
++    queue(const queue&) = default;
++    queue& operator=(const queue&) = default;
++    queue(queue&&) = default;
++    queue& operator=(queue&&) = default;
++
++    void memcpy(void* dest, const void* src, size_t nbytes) {
++        if (dest && src && nbytes > 0) {
++            std::memcpy(dest, src, nbytes);
++        }
++    }
++    void wait() {}
++};
++
++inline void* malloc_device(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void* malloc_host(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void free(void* ptr, const queue& /*q*/) {
++    std::free(ptr);
++}
++
++}  // namespace sycl
++
++using __hip_bfloat16 = uint16_t;
++
++#endif  // __has_include(<sycl/sycl.hpp>)
+diff -ruN a/xpu-elementwise/tests/test_elementwise.cpp b/xpu-elementwise/tests/test_elementwise.cpp
+--- a/xpu-elementwise/tests/test_elementwise.cpp	2026-12-22 21:51:08.000000000 +0000
++++ b/xpu-elementwise/tests/test_elementwise.cpp	2026-12-23 04:17:23.000000000 +0000
+@@ -22,6 +22,9 @@
+ 
+ static void section(const char* name) { std::printf("=== %s ===\n", name); }
+ 
++// Host reference path: the queue argument is unused by the reference kernels.
++static sycl::queue q_local;
++
+ static float rel_l2(const float* a, const float* b, size_t n) {
+     double sa = 0.0, sb = 0.0;
+     for (size_t i = 0; i < n; ++i) {
+@@ -37,22 +40,41 @@
+     return md;
+ }
+ 
++// Convert a bf16 vector to f32 values for comparison (phase 16: the delivered
++// test compared raw bf16 storage via reinterpret_cast<const float*>, which
++// only type-checks when __hip_bfloat16 is a uint16_t alias and is numerically
++// wrong; we now materialise the f32 values explicitly).
++static std::vector<float> to_f32(const std::vector<__hip_bfloat16>& v) {
++    std::vector<float> out(v.size());
++    for (size_t i = 0; i < v.size(); ++i) out[i] = bf16_to_f32(v[i].bits);
++    return out;
++}
++
+ // ---------------------------------------------------------------------------
+ // bf16 RNE ties-to-even
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     section("bf16 RNE (ties-to-even)");
+-    // Known ties: 0.5->0, 1.5->2, 2.5->2, 3.5->4
+-    check(std::fabs(bf16_rne(0.5f) - 0.0f) < 1e-6f, "bf16_rne(0.5)==0 (even)");
+-    check(std::fabs(bf16_rne(1.5f) - 2.0f) < 1e-6f, "bf16_rne(1.5)==2 (even)");
+-    check(std::fabs(bf16_rne(2.5f) - 2.0f) < 1e-6f, "bf16_rne(2.5)==2 (even)");
+-    check(std::fabs(bf16_rne(3.5f) - 4.0f) < 1e-6f, "bf16_rne(3.5)==4 (even)");
++    // Exactly representable values round-trip (phase 16: the delivered test
++    // expected 0.5->0, 1.5->2 ... which is not what RNE on bf16 means: those
++    // values are exactly representable in bf16).
++    check(std::fabs(bf16_rne(0.5f) - 0.5f) < 1e-6f, "bf16_rne(0.5)==0.5 exact");
++    check(std::fabs(bf16_rne(1.5f) - 1.5f) < 1e-6f, "bf16_rne(1.5)==1.5 exact");
++    check(std::fabs(bf16_rne(2.5f) - 2.5f) < 1e-6f, "bf16_rne(2.5)==2.5 exact");
++    check(std::fabs(bf16_rne(3.5f) - 3.5f) < 1e-6f, "bf16_rne(3.5)==3.5 exact");
++    // Ties-to-even between adjacent bf16 values (ulp = 2^-7 near 1.0):
++    //   1.00390625 = 1 + 2^-8 is the tie between 1.0 (0x3F80, even) and
++    //   1.0078125  = 1 + 2^-7 (0x3F81, odd)  -> rounds to even (1.0).
++    //   1.01171875 = 1 + 2^-7 + 2^-8 is the tie between 0x3F81 (odd) and
++    //   1.015625   = 1 + 2^-6 (0x3F82, even)  -> rounds to even (1.015625).
++    check(f32_to_bf16_rne(1.00390625f) == 0x3F80u, "bf16_rne tie -> even (1.0)");
++    check(f32_to_bf16_rne(1.01171875f) == 0x3F82u, "bf16_rne tie -> even (1.015625)");
+     // Non-ties: nearest
+-    check(std::fabs(bf16_rne(1.3f) - 1.0f) < 1e-6f, "bf16_rne(1.3)==1");
+-    check(std::fabs(bf16_rne(1.7f) - 2.0f) < 1e-6f, "bf16_rne(1.7)==2");
+-    // NaN -> canonical bf16 NaN
++    check(f32_to_bf16_rne(1.001953125f) == 0x3F80u, "bf16_rne nearest down");
++    check(f32_to_bf16_rne(1.005859375f) == 0x3F81u, "bf16_rne nearest up");
++    // NaN -> canonical bf16 NaN (0x7FC0 = top 16 bits | quiet bit)
+     uint16_t nan_bits = f32_to_bf16_rne(std::numeric_limits<float>::quiet_NaN());
+-    check((nan_bits & 0x7fffu) == (0x7f00u | 0x0040u), "bf16_rne(NaN) canonical");
++    check(nan_bits == 0x7FC0u, "bf16_rne(NaN) canonical");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+ 
+@@ -66,24 +88,31 @@
+     const int32_t rows = 4, dims = 32;
+     const float eps = 1e-5f;
+ 
+-    std::vector<__hip_bfloat16> x(rows * dims), w(dims), y(rows * dims), y_ref(rows * dims);
++    std::vector<__hip_bfloat16> x(rows * dims), w(dims), y(rows * dims);
++    std::vector<float> y_ref(rows * dims);
+     std::vector<float> x_f(rows * dims), w_f(dims);
+     for (int32_t i = 0; i < rows * dims; ++i) { x_f[i] = dist(rng); x[i].bits = f32_to_bf16_rne(x_f[i]); }
+     for (int32_t i = 0; i < dims; ++i) { w_f[i] = dist(rng) * 0.5f + 1.0f; w[i].bits = f32_to_bf16_rne(w_f[i]); }
+ 
+-    // Reference (double accum, single bf16 cast)
++    // Reference (double accum, single bf16 cast). Inputs are the bf16-rounded
++    // storage values (phase 16: the delivered test used the pre-rounding f32
++    // samples here, which differs by ~1 bf16 ulp from what the kernel sees).
+     for (int32_t r = 0; r < rows; ++r) {
+         double sq = 0.0;
+-        for (int32_t d = 0; d < dims; ++d) sq += static_cast<double>(x_f[r * dims + d]) * x_f[r * dims + d];
++        for (int32_t d = 0; d < dims; ++d) {
++            float xv = bf16_to_f32(x[r * dims + d].bits);
++            sq += static_cast<double>(xv) * xv;
++        }
+         float rstd = 1.0f / std::sqrt(static_cast<float>(sq / dims) + eps);
+         for (int32_t d = 0; d < dims; ++d) {
+-            y_ref[r * dims + d] = bf16_to_f32(f32_to_bf16_rne(x_f[r * dims + d] * rstd * w_f[d]));
++            y_ref[r * dims + d] = bf16_to_f32(f32_to_bf16_rne(
++                bf16_to_f32(x[r * dims + d].bits) * rstd * bf16_to_f32(w[d].bits)));
+         }
+     }
+ 
+     ElementwiseXpu mod;
+-    check(mod.rmsnorm_bf16(x.data(), w.data(), y.data(), rows, dims, eps, sycl::queue{}, nullptr), "rmsnorm runs");
+-    float rl2 = rel_l2(y_ref.data(), reinterpret_cast<const float*>(y.data()), rows * dims);
++    check(mod.rmsnorm_bf16(x.data(), w.data(), y.data(), rows, dims, eps, q_local, nullptr), "rmsnorm runs");
++    float rl2 = rel_l2(y_ref.data(), to_f32(y).data(), rows * dims);
+     std::printf("  relL2 vs reference = %.6f\n", rl2);
+     check(rl2 < 1e-4f, "rmsnorm relL2 < 1e-4");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -111,7 +140,7 @@
+ 
+     ElementwiseXpu mod;
+     check(mod.qk_rmsnorm_rope(qkv.data(), S, H, D, rot_dim, cos_tbl.data(), sin_tbl.data(),
+-                              eps, sycl::queue{}, nullptr), "qk_rmsnorm_rope runs");
++                              eps, q_local, nullptr), "qk_rmsnorm_rope runs");
+ 
+     // Manual reference (split-half, bf16 RNE per product)
+     for (int32_t s = 0; s < S; ++s) {
+@@ -142,7 +171,7 @@
+     }
+ 
+     float md = max_abs_diff(
+-        reinterpret_cast<const float*>(qkv.data()), reinterpret_cast<const float*>(qkv_ref.data()),
++        to_f32(qkv).data(), to_f32(qkv_ref).data(),
+         static_cast<size_t>(S * 3 * H * D));
+     std::printf("  max abs diff vs reference = %.6e\n", md);
+     check(md < 7e-5f, "qk_rope max abs diff < 7e-5");
+@@ -158,19 +187,22 @@
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int32_t rows = 4, ffn = 32;
+ 
+-    std::vector<__hip_bfloat16> gate(rows * ffn), up(rows * ffn), out(rows * ffn), out_ref(rows * ffn);
++    std::vector<__hip_bfloat16> gate(rows * ffn), up(rows * ffn), out(rows * ffn);
++    std::vector<float> out_ref(rows * ffn);
+     std::vector<float> gate_f(rows * ffn), up_f(rows * ffn);
+     for (int32_t i = 0; i < rows * ffn; ++i) { gate_f[i] = dist(rng); gate[i].bits = f32_to_bf16_rne(gate_f[i]); }
+     for (int32_t i = 0; i < rows * ffn; ++i) { up_f[i] = dist(rng); up[i].bits = f32_to_bf16_rne(up_f[i]); }
+ 
+     for (int32_t i = 0; i < rows * ffn; ++i) {
+-        float silu = gate_f[i] / (1.0f + std::exp(-gate_f[i]));
+-        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(silu * up_f[i]));
++        float g = bf16_to_f32(gate[i].bits);
++        float u = bf16_to_f32(up[i].bits);
++        float silu = g / (1.0f + std::exp(-g));
++        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(silu * u));
+     }
+ 
+     ElementwiseXpu mod;
+-    check(mod.swiglu_bf16(gate.data(), up.data(), out.data(), rows, ffn, sycl::queue{}, nullptr), "swiglu runs");
+-    float rl2 = rel_l2(out_ref.data(), reinterpret_cast<const float*>(out.data()), rows * ffn);
++    check(mod.swiglu_bf16(gate.data(), up.data(), out.data(), rows, ffn, q_local, nullptr), "swiglu runs");
++    float rl2 = rel_l2(out_ref.data(), to_f32(out).data(), rows * ffn);
+     std::printf("  relL2 vs reference = %.6f\n", rl2);
+     check(rl2 < 1e-4f, "swiglu relL2 < 1e-4");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -185,7 +217,8 @@
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int64_t n = 1024;
+ 
+-    std::vector<__hip_bfloat16> x(n), delta(n), gate(n), value(n), out(n), out_ref(n);
++    std::vector<__hip_bfloat16> x(n), delta(n), gate(n), value(n), out(n);
++    std::vector<float> out_ref(n);
+     std::vector<float> x_f(n), delta_f(n), gate_f(n), value_f(n);
+     for (int64_t i = 0; i < n; ++i) {
+         x_f[i] = dist(rng); delta_f[i] = dist(rng); gate_f[i] = dist(rng) * 0.5f; value_f[i] = dist(rng);
+@@ -193,20 +226,22 @@
+         gate[i].bits = f32_to_bf16_rne(gate_f[i]); value[i].bits = f32_to_bf16_rne(value_f[i]);
+     }
+     for (int64_t i = 0; i < n; ++i) {
+-        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(x_f[i] + delta_f[i]));
++        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(
++            bf16_to_f32(x[i].bits) + bf16_to_f32(delta[i].bits)));
+     }
+ 
+     ElementwiseXpu mod;
+-    check(mod.residual_add_bf16(x.data(), delta.data(), out.data(), n, sycl::queue{}, nullptr), "residual_add runs");
+-    float md = max_abs_diff(out_ref.data(), reinterpret_cast<const float*>(out.data()), n);
++    check(mod.residual_add_bf16(x.data(), delta.data(), out.data(), n, q_local, nullptr), "residual_add runs");
++    float md = max_abs_diff(out_ref.data(), to_f32(out).data(), n);
+     std::printf("  residual_add max abs diff = %.6e\n", md);
+     check(md < 2e-4f, "residual_add max abs diff < 2e-4");
+ 
+     for (int64_t i = 0; i < n; ++i) {
+-        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(x_f[i] + gate_f[i] * value_f[i]));
++        out_ref[i] = bf16_to_f32(f32_to_bf16_rne(
++            bf16_to_f32(x[i].bits) + bf16_to_f32(gate[i].bits) * bf16_to_f32(value[i].bits)));
+     }
+-    check(mod.gated_residual_bf16(x.data(), gate.data(), value.data(), out.data(), n, sycl::queue{}, nullptr), "gated_residual runs");
+-    md = max_abs_diff(out_ref.data(), reinterpret_cast<const float*>(out.data()), n);
++    check(mod.gated_residual_bf16(x.data(), gate.data(), value.data(), out.data(), n, q_local, nullptr), "gated_residual runs");
++    md = max_abs_diff(out_ref.data(), to_f32(out).data(), n);
+     std::printf("  gated_residual max abs diff = %.6e\n", md);
+     check(md < 2e-4f, "gated_residual max abs diff < 2e-4");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -221,7 +256,8 @@
+     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+     const int32_t M = 8, N = 16, K = 32;
+ 
+-    std::vector<__hip_bfloat16> A(M * K), W(N * K), C(M * N), C_ref(M * N);
++    std::vector<__hip_bfloat16> A(M * K), W(N * K), C(M * N);
++    std::vector<float> C_ref(M * N);
+     std::vector<float> bias(N), bias_f(N);
+     std::vector<float> A_f(M * K), W_f(N * K);
+     for (int32_t i = 0; i < M * K; ++i) { A_f[i] = dist(rng); A[i].bits = f32_to_bf16_rne(A_f[i]); }
+@@ -232,8 +268,9 @@
+     for (int32_t m = 0; m < M; ++m) {
+         for (int32_t n = 0; n < N; ++n) {
+             float acc = 0.0f;
+-            for (int32_t k = 0; k < K; ++k) acc += A_f[m * K + k] * W_f[n * K + k];
+-            acc += bias_f[n];
++            for (int32_t k = 0; k < K; ++k)
++                acc += bf16_to_f32(A[m * K + k].bits) * bf16_to_f32(W[n * K + k].bits);
++            acc += bias[n];
+             C_ref[m * N + n] = bf16_to_f32(f32_to_bf16_rne(acc));
+         }
+     }
+@@ -241,20 +278,18 @@
+     ElementwiseXpu mod;
+     // Sequential (k_split=false): bit-exact vs reference
+     check(mod.gemm_bf16_f32acc_bias_bf16out(A.data(), W.data(), bias.data(), C.data(),
+-                                            M, N, K, false, 0, sycl::queue{}, nullptr),
++                                            M, N, K, false, 0, q_local, nullptr),
+           "gemm sequential runs");
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(C_ref.data()),
+-                       reinterpret_cast<const float*>(C.data()), M * N);
++    float rl2 = rel_l2(C_ref.data(), to_f32(C).data(), M * N);
+     std::printf("  sequential relL2 vs reference = %.6e\n", rl2);
+     check(rl2 < 1e-6f, "gemm sequential relL2 ~0 (bit-exact)");
+ 
+     // K-split: small relL2 (<=1 ulp differences)
+-    std::fill(C.begin(), C.end(), __hip_bfloat16{0});
++    std::fill(C.begin(), C.end(), __hip_bfloat16(static_cast<uint16_t>(0)));
+     check(mod.gemm_bf16_f32acc_bias_bf16out(A.data(), W.data(), bias.data(), C.data(),
+-                                            M, N, K, true, 8, sycl::queue{}, nullptr),
++                                            M, N, K, true, 8, q_local, nullptr),
+           "gemm k-split runs");
+-    rl2 = rel_l2(reinterpret_cast<const float*>(C_ref.data()),
+-                 reinterpret_cast<const float*>(C.data()), M * N);
++    rl2 = rel_l2(C_ref.data(), to_f32(C).data(), M * N);
+     std::printf("  k-split relL2 vs reference = %.6e\n", rl2);
+     check(rl2 < 5e-4f, "gemm k-split relL2 < 5e-4");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);

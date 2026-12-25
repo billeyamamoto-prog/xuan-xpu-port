@@ -1,0 +1,112 @@
+diff -ruN a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+--- a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-23 21:23:10.918291984 +0000
++++ b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-23 21:54:05.866621773 +0000
+@@ -554,6 +554,23 @@
+         for (float* p : bufs) device_free(q, p);
+         bufs.clear();
+     };
++    // phase 34 (item 112): per-layer lifetime free (the phase-14 verified TileCtx::free_ptr
++    // design).  The phase-29..33 tree keeps EVERY intermediate device buffer alive until the
++    // tile forward ends; for a 256x256 tile at T=17 that is ~18.5 GiB (phase 14 measured
++    // before-lifetime-free 18,512 MiB for 512x768), which leaves no headroom under the 24 GiB
++    // VRAM target for the larger shapes.  free_ptr drops one buffer from the owned list and
++    // frees it immediately (all kernels are on one in-order queue: no in-flight references).
++    auto free_ptr = [&](float* p) {
++        if (!p) return;
++        for (size_t i = 0; i < bufs.size(); ++i) {
++            if (bufs[i] == p) {
++                device_free(q, p);
++                bufs[i] = bufs.back();
++                bufs.pop_back();
++                return;
++            }
++        }
++    };
+ 
+     const int64_t in_numel = static_cast<int64_t>(s.in_channels) * in_t * in_h * in_w;
+     float* cur = device_alloc(q, in_numel, err);
+@@ -806,6 +823,10 @@
+                 }
+                 dbg_abs((bpre + ".nin").c_str(), sc, static_cast<int64_t>(cur_c) * cur_t * cur_h * cur_w);
+             }
++            // phase 34: t1 (norm1+silu of cur) was only read by conv1 -> dead now;
++            // the block's input `cur` is still needed as the residual when there is no
++            // nin_shortcut (sc == nullptr), so it stays alive until after res_add.
++            free_ptr(t1);
+             // norm2 + silu on t2 (in-place)
+             if (!gn_silu(t2, cur_c, cur_t, cur_h, cur_w,
+                          bpre + ".norm2.weight", bpre + ".norm2.bias", t2)) {
+@@ -830,7 +851,12 @@
+             // t3 = conv2_out + (sc or cur) ; cur = t3
+             int64_t out_numel = static_cast<int64_t>(cur_c) * cur_t * cur_h * cur_w;
+             res_add(t3, sc ? sc : cur, out_numel);
+-            // free nothing here (all freed at end); just repoint cur
++            // phase 34: t2 (input of conv2) is dead after conv2; the block's input
++            // `cur` (residual) and the separately allocated nin_shortcut `sc` are dead
++            // after the add.
++            free_ptr(t2);
++            free_ptr(cur);
++            if (sc) free_ptr(sc);
+             cur = t3;
+             dbg_abs(bpre.c_str(), cur, out_numel);
+             // cur_t/h/w already updated by run_conv (conv2 out dims == cur_t/h/w for 3x3 stride1 pad)
+@@ -862,6 +888,7 @@
+                     free_all();
+                     return false;
+                 }
++                free_ptr(cur);  // phase 34: downsample input is dead
+                 cur = nxt;
+                 cur_t = ot;
+                 cur_h = oh;
+@@ -873,11 +900,13 @@
+ 
+     // norm_out + conv_out
+     {
++        float* norm_in = cur;
+         if (!gn_silu(cur, cur_c, cur_t, cur_h, cur_w,
+                      "encoder.norm_out.weight", "encoder.norm_out.bias", cur)) {
+             free_all();
+             return false;
+         }
++        free_ptr(norm_in);  // phase 34: norm_out input is dead
+         const HostTensor& hw = host_weights.at("encoder.conv_out.weight");
+         int32_t kt = static_cast<int32_t>(hw.shape[2]);
+         int32_t sp = static_cast<int32_t>(hw.shape[3]) / 2;
+@@ -890,6 +919,7 @@
+             free_all();
+             return false;
+         }
++        free_ptr(cur);  // phase 34: conv_out input is dead
+         cur = nxt;
+         cur_t = ot;
+         cur_h = oh;
+@@ -907,6 +937,7 @@
+             free_all();
+             return false;
+         }
++        free_ptr(cur);  // phase 34: quant_conv input is dead
+         cur = nxt;
+         cur_t = ot;
+         cur_h = oh;
+@@ -1168,8 +1199,19 @@
+         }
+         std::vector<float> chunk_moments;
+         int32_t cc = 0, ct = 0, ch = 0, cw = 0;
+-        if (!impl_->encode_tile_moments_device(clip_norm.data(), clip_len, height, width,
+-                                               chunk_moments, cc, ct, ch, cw, err)) {
++        // phase 34 (item 112): the multi-frame path must use the SAME spatial tiling
++        // + feathered blend as the reference MiniMaxH3VideoVAE.tiled_encode() and the
++        // phase-14 verified encode_video_f32: `encode_normalized_impl(..., tiling=true)`
++        // -> per chunk encode each tile then blend.  The phase-29..33 tree called
++        // encode_tile_moments_device() directly here (NO tiling): for 512x768 that is
++        // one untiled 512x768x17 forward (6x the 256x256 tile activations -> >50 GiB
++        // device memory, far above the 24 GiB target).  encode_fcn3d_direct_f32 with
++        // input_is_neg1_1=false (already normalized clip) + use_spatial_tiling=true
++        // + apply_latent_norm=false returns the raw 48-ch moments via the tiled path.
++        if (!encode_fcn3d_direct_f32(clip_norm.data(), clip_len, height, width,
++                                     /*input_is_neg1_1=*/false, /*use_spatial_tiling=*/true,
++                                     /*apply_latent_norm=*/false, chunk_moments, cc, ct, ch,
++                                     cw, err)) {
+             return false;
+         }
+         // Mean half -> normalize per chunk.

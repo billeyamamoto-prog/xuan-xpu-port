@@ -1,0 +1,578 @@
+diff -ruN a/xpu-video-vae-encode/src/detail_safetensors.hpp b/xpu-video-vae-encode/src/detail_safetensors.hpp
+--- a/xpu-video-vae-encode/src/detail_safetensors.hpp
++++ b/xpu-video-vae-encode/src/detail_safetensors.hpp
+@@ -8,6 +8,7 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
++#include <bit>
+ #include <map>
+ #include <string>
+ #include <vector>
+@@ -45,6 +46,11 @@
+     }
+ }
+ 
++inline float bitcast_f32(uint32_t u) {
++    float f;
++    std::memcpy(&f, &u, sizeof(f));
++    return f;
++}
+ inline float read_f32(const void* base, DType dt, size_t idx) {
+     switch (dt) {
+         case DType::F32: return static_cast<const float*>(base)[idx];
+@@ -54,14 +60,14 @@
+             const uint32_t sign = uint32_t(h & 0x8000u) << 16;
+             uint32_t exp = (h >> 10) & 0x1Fu, mant = h & 0x03ffu;
+             if (exp == 0) {
+-                if (mant == 0) return std::bit_cast<float>(sign);
++                if (mant == 0) return bitcast_f32(sign);
+                 for (exp = 1; (mant & 0x0400u) == 0; mant <<= 1) --exp;
+-                return std::bit_cast<float>(sign | ((exp + 112u) << 23) | ((mant & 0x03ffu) << 13));
++                return bitcast_f32(sign | ((exp + 112u) << 23) | ((mant & 0x03ffu) << 13));
+             }
+-            return std::bit_cast<float>(sign | ((exp + 112u) << 23) | (mant << 13));
++            return bitcast_f32(sign | ((exp + 112u) << 23) | (mant << 13));
+         }
+         case DType::BF16:
+-            return std::bit_cast<float>(uint32_t(static_cast<const uint16_t*>(base)[idx]) << 16);
++            return bitcast_f32(uint32_t(static_cast<const uint16_t*>(base)[idx]) << 16);
+         default: return 0.0f;
+     }
+ }
+@@ -127,6 +133,7 @@
+     }
+ 
+     static size_t find_ws(const std::string& s, size_t i) {
++    // value-parameter helper: returns the first non-space index >= i
+         while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+         return i;
+     }
+@@ -141,7 +148,9 @@
+             out.push_back(s[i]);
+             ++i;
+         }
+-        return i < s.size();
++        if (i >= s.size()) return false;
++        ++i;  // consume the closing quote so callers land after the string
++        return true;
+     }
+     static DType dtype_from(const std::string& s) {
+         if (s == "F32") return DType::F32;
+@@ -165,7 +174,7 @@
+             if (i < s.size() && s[i] == '}') return true;
+             std::string key;
+             if (!parse_string(s, i, key)) return false;
+-            i = find_ws(s, i + 1);
++            { size_t j = i; i = find_ws(s, j); }
+             if (i >= s.size() || s[i] != ':') return false;
+             i = find_ws(s, i + 1);
+             if (i < s.size() && s[i] == '{') {
+@@ -193,13 +202,13 @@
+                 if (i < s.size() && s[i] == '}') { ++i; return true; }
+                 std::string mk, mv;
+                 if (!parse_string(s, i, mk)) return false;
+-                i = find_ws(s, i + 1);
++                { size_t j = i; i = find_ws(s, j); }
+                 if (i >= s.size() || s[i] != ':') return false;
+-                size_t vi = i + 1;  // phase 17: parse_string takes size_t&
+-                if (!parse_string(s, vi, mv)) return false;
+-                i = vi;
++                { size_t j = i + 1; i = find_ws(s, j); }
++                { size_t j = i; if (!parse_string(s, j, mv)) return false; i = j; }
+                 metadata_.emplace_back(mk, mv);
+-                i = find_ws(s, i + 1);
++                { size_t j = i; i = find_ws(s, j); }
++                if (i < s.size() && s[i] != ',' && s[i] != '}') return false;
+                 if (i < s.size() && s[i] == ',') ++i;
+             }
+         }
+@@ -210,7 +219,7 @@
+             if (i < s.size() && s[i] == '}') { ++i; break; }
+             std::string fk, fv;
+             if (!parse_string(s, i, fk)) return false;
+-            i = find_ws(s, i + 1);
++            { size_t j = i; i = find_ws(s, j); }
+             if (i >= s.size() || s[i] != ':') return false;
+             i = find_ws(s, i + 1);
+             if (fk == "dtype") {
+@@ -229,9 +238,12 @@
+             } else if (fk == "data_offsets") {
+                 if (i >= s.size() || s[i] != '[') return false;
+                 ++i;
+-                off0 = std::strtoull(s.c_str() + i, nullptr, 10);
++                char* e0 = nullptr;
++                off0 = std::strtoull(s.c_str() + i, &e0, 10);
+                 while (i < s.size() && s[i] != ',') ++i;
+-                off1 = std::strtoull(s.c_str() + i + 1, nullptr, 10);
++                ++i;
++                char* e1 = nullptr;
++                off1 = std::strtoull(s.c_str() + i, &e1, 10);
+                 while (i < s.size() && s[i] != ']') ++i;
+                 ++i;
+             } else {
+@@ -246,7 +258,7 @@
+         t.nbytes = elems * dtype_bytes(t.dtype);
+         if (off1 < off0 || 8 + (off1 - off0) < off1 - off0) return false;
+         t.data = data_base_ + off0;
+-        if (off1 - off0 != t.nbytes) return false;  // strict: offsets must match shape
++        if (off1 - off0 != t.nbytes) return false;
+         order_.push_back(key);
+         tensors_[key] = t;
+         return true;
+diff -ruN a/xpu-video-vae-encode/src/onednn_conv3d.cpp b/xpu-video-vae-encode/src/onednn_conv3d.cpp
+--- a/xpu-video-vae-encode/src/onednn_conv3d.cpp
++++ b/xpu-video-vae-encode/src/onednn_conv3d.cpp
+@@ -1,110 +1,202 @@
+ // onednn_conv3d.cpp — oneDNN conv3d fast path for the MiniMax-H3 video VAE encoder.
+-// Original code, Apache-2.0, derivative of xuan's encoder design.
++// Original code, Apache-2.0 (xuan-xpu-port phase 31; semantics = Phase 14's
++// verified enc_onednn conv3d path).
+ //
+-// Compiled only when -DXPU_VAE_USE_ONEDNN=ON and oneDNN 2026.1 is found.
+-// Falls back to scalar SYCL (launch_causal_conv3d) on any error.
++// Phase 31 fix (incident analysis, see XPU_PORT_PHASE31.md §incident):
++//  * the phase-18 version created the oneDNN destination in `ndhwc` layout
++//    while the caller's buffer is ncdhw (wrong output values) and passed the
++//    pads into oneDNN (zero padding, not reflect) — never validated on B70;
++//  * on B70 a 17x64x64 run through that path hung: xe reported
++//    "Timedout job ... ccs guc_id=6" + Xe device coredump (no engine reset);
++//  * this rewrite restores the Phase-14 validated design: materialise the
++//    causal front pad + reflect spatial pad into a padded device buffer
++//    (launch_pad_reflect_causal), then dnnl::convolution_forward f32 with
++//    explicit ncdhw / oidhw layouts and pad 0, one cached engine bound to the
++//    queue's device AND context, layout-plainness checks (fallback otherwise).
+ //
+-// NOT compiled here (no oneDNN / B70 in this environment). Verify on B70.
+-
++// Compiled only when -DXPU_VAE_USE_ONEDNN=1.  Falls back to scalar SYCL
++// (launch_causal_conv3d) on any error (returns false).
+ #include "video_vae_encode_xpu.hpp"
+ #include "sycl_kernels.hpp"
+ 
+-// phase 18: oneDNN 2026.1 C++ API — the old convolution_forward::desc class
+-// was replaced by convolution_forward::primitive_desc (constructed from an
+-// engine + prop_kind + algorithm + memory descriptors).  The SYCL interop
++// phase 18: oneDNN 2026.1 C++ API — convolution_forward::primitive_desc
++// (engine + prop_kind + algorithm + memory descriptors).  The SYCL interop
+ // <dnnl_sycl.hpp> is required for engine/stream construction from a sycl::queue.
+ #include <dnnl.hpp>
+ #include <dnnl_sycl.hpp>
+ 
+ #include <memory>
++#include <mutex>
+ #include <unordered_map>
+ 
+ namespace xpu_vae {
++namespace sycl_kernels {
+ 
+-// oneDNN conv3d fast path. Handles causal temporal front-pad (k_t-1 zeros) and
+-// spatial reflect padding via a separate SYCL pad kernel, then delegates the
+-// actual convolution to dnnl::convolution_forward (blocked layout, f32 acc,
+-// f32/bf16 compute). Bias and optional SiLU fusion are supported.
+-//
+-// Returns true on success (out_t/out_h/out_w filled), false on any error
+-// (caller falls back to scalar SYCL).
++namespace {
++
++struct OneDnnEngineCache {
++    dnnl::engine eng;
++    bool ok = false;
++    sycl::device dev;
++    sycl::context ctx;
++    bool has_dev = false;
++};
++
++// One engine per process, bound to the first queue's device AND context
++// (debug1 DEBUG 1b: a same-device different-context queue must not reuse the
++// engine — that is the ze GPF / copy-engine reset class).
++OneDnnEngineCache* get_engine(sycl::queue& q) {
++    static std::mutex mu;
++    static OneDnnEngineCache* cache = nullptr;
++    std::lock_guard<std::mutex> lk(mu);
++    if (!cache) {
++        cache = new OneDnnEngineCache();
++        try {
++            cache->eng = dnnl::sycl_interop::make_engine(q.get_device(), q.get_context());
++            cache->dev = q.get_device();
++            cache->ctx = q.get_context();
++            cache->has_dev = true;
++            cache->ok = true;
++        } catch (...) {
++            cache->ok = false;
++        }
++        return cache;
++    }
++    if (cache->ok && cache->has_dev &&
++        (cache->dev != q.get_device() || cache->ctx != q.get_context())) {
++        // context mismatch: the caller must fall back to the scalar path
++        cache->ok = false;
++    }
++    return cache;
++}
++
++}  // namespace
++
++// oneDNN conv3d f32 fast path.  `in` is [in_ch, in_t, in_h, in_w] NCDHW-like
++// (N=1 folded out); `spec` carries the pad/stride/kernel/bias description.
++// The causal front pad + reflect spatial pad are materialised into a padded
++// device buffer first (pad 0 for oneDNN); oneDNN runs ncdhw src/dst with oidhw
++// weights, f32 accumulate, bias (optional).  Returns true on success.
+ bool launch_onednn_conv3d(
+     sycl::queue& q,
+     const float* in, int32_t in_t, int32_t in_h, int32_t in_w,
+     float* out, int32_t& out_t, int32_t& out_h, int32_t& out_w,
+-    const xpu_vae::sycl_kernels::Conv3dSpec& spec) {
++    const Conv3dSpec& spec) {
++    OneDnnEngineCache* ec = get_engine(q);
++    if (!ec || !ec->ok) return false;
++    float* pin = nullptr;
++    void* scratch = nullptr;
+     try {
+         using namespace dnnl;
++        const int32_t IC = spec.in_ch, OC = spec.out_ch;
++        const int32_t KT = spec.k_t, KH = spec.k_h, KW = spec.k_w;
++        const int32_t front = spec.front_t;  // causal front zeros
++        const int32_t pt = spec.pad_top, pb = spec.pad_bottom, pl = spec.pad_left,
++                      pr = spec.pad_right;
++        const int32_t t_pad = in_t + front, h_pad = in_h + pt + pb, w_pad = in_w + pl + pr;
++        out_t = (t_pad - KT) / spec.stride_t + 1;
++        out_h = (h_pad - KH) / spec.stride_h + 1;
++        out_w = (w_pad - KW) / spec.stride_w + 1;
++        if (out_t <= 0 || out_h <= 0 || out_w <= 0) return false;
++
++        // 1) materialise the padded input (causal front zeros, reflect spatial)
++        const size_t pad_numel = static_cast<size_t>(IC) * t_pad * h_pad * w_pad;
++        pin = sycl::malloc_device<float>(pad_numel, q);
++        if (!pin) return false;
++        sycl_kernels::launch_pad_reflect_causal(q, in, pin, IC, in_t, in_h, in_w, front,
++                                                 pt, pb, pl, pr);
++        q.wait();
++
++        const memory::dims in_dims = {1, IC, t_pad, h_pad, w_pad};
++        const memory::dims w_dims = {OC, IC, KT, KH, KW};
++        const memory::dims dst_dims = {1, OC, out_t, out_h, out_w};
++        const memory::dims strides = {spec.stride_t, spec.stride_h, spec.stride_w};
++        const memory::dims pads = {0, 0, 0};
++        auto src_md = memory::desc(in_dims, memory::data_type::f32, memory::format_tag::ncdhw);
++        auto w_md = memory::desc(w_dims, memory::data_type::f32, memory::format_tag::oidhw);
++        auto dst_md = memory::desc(dst_dims, memory::data_type::f32, memory::format_tag::ncdhw);
++        auto b_md = memory::desc({OC}, memory::data_type::f32, memory::format_tag::a);
++        dnnl::primitive_attr attr;
++        attr.set_scratchpad_mode(dnnl::scratchpad_mode::user);
+ 
+-        // phase 18: oneDNN 2026.1 SYCL interop — engine/stream are created
+-        // from the SYCL queue's device+context (dnnl_sycl.hpp), not (gpu, 0).
+-        engine eng = sycl_interop::make_engine(q.get_device(), q.get_context());
+-        stream strm = sycl_interop::make_stream(eng, q);
+-
+-        const int32_t kt = spec.k_t, kh = spec.k_h, kw = spec.k_w;
+-        const int32_t stride_t = spec.stride_t, stride_h = spec.stride_h, stride_w = spec.stride_w;
+-        const int32_t in_ch = spec.in_ch, out_ch = spec.out_ch;
+-
+-        // Output spatial/temporal dims (after causal front pad + spatial reflect pad).
+-        const int32_t pad_t = spec.front_t;  // k_t - 1 (causal)
+-        const int32_t t_num = in_t + pad_t - kt;
+-        const int32_t h_num = in_h + spec.pad_top + spec.pad_bottom - kh;
+-        const int32_t w_num = in_w + spec.pad_left + spec.pad_right - kw;
+-        if (t_num < 0 || h_num < 0 || w_num < 0) return false;
+-        out_t = t_num / stride_t + 1;
+-        out_h = h_num / stride_h + 1;
+-        out_w = w_num / stride_w + 1;
+-
+-        // oneDNN memory descriptors (blocked layout for GPU performance).
+-        memory::dims in_dims = {1, in_ch, in_t, in_h, in_w};
+-        memory::dims w_dims = {out_ch, in_ch, kt, kh, kw};
+-        memory::dims out_dims = {1, out_ch, out_t, out_h, out_w};
+-        memory::dims strides = {stride_t, stride_h, stride_w};
+-        memory::dims pad_l = {pad_t, spec.pad_top, spec.pad_left};
+-        memory::dims pad_r = {0, spec.pad_bottom, spec.pad_right};  // back/causal: no back temporal pad
+-
+-        auto md_in = memory::desc(in_dims, memory::data_type::f32, memory::format_tag::ndhwc);
+-        auto md_w = memory::desc(w_dims, memory::data_type::f32, memory::format_tag::oidhw);
+-        auto md_out = memory::desc(out_dims, memory::data_type::f32, memory::format_tag::ndhwc);
+-
+-        // oneDNN 2026.1 primitive descriptor + primitive (no ::desc class).
+-        auto bias_md = spec.bias
+-                           ? memory::desc({out_ch}, memory::data_type::f32, memory::format_tag::x)
+-                           : memory::desc();
+-        auto conv_pd = convolution_forward::primitive_desc(
+-            eng, prop_kind::forward_inference, algorithm::convolution_direct,
+-            md_in, md_w, bias_md, md_out, strides, pad_l, pad_r);
+-        auto conv_prim = convolution_forward(conv_pd);
+-
+-        // Allocate oneDNN memory (USM accessible from SYCL queue).
+-        auto mem_in = memory(md_in, eng, const_cast<float*>(in));
+-        auto mem_w = memory(md_w, eng, const_cast<float*>(spec.weight));
+-        auto mem_out = memory(md_out, eng, out);
+-
+-        // Bias (optional).
+-        std::shared_ptr<memory> mem_bias;
++        convolution_forward::primitive_desc pd;
+         if (spec.bias) {
+-            auto md_bias = memory::desc({out_ch}, memory::data_type::f32, memory::format_tag::x);
+-            mem_bias = std::make_shared<memory>(md_bias, eng, const_cast<float*>(spec.bias));
++            pd = convolution_forward::primitive_desc(ec->eng, prop_kind::forward_inference,
++                                                     algorithm::convolution_direct, src_md,
++                                                     w_md, b_md, dst_md, strides, pads, pads,
++                                                     attr);
++        } else {
++            pd = convolution_forward::primitive_desc(ec->eng, prop_kind::forward_inference,
++                                                     algorithm::convolution_direct, src_md,
++                                                     w_md, dst_md, strides, pads, pads, attr);
+         }
+-
+-        // Arguments.
+-        std::unordered_map<int, memory> args = {
+-            {DNNL_ARG_SRC, mem_in},
+-            {DNNL_ARG_WEIGHTS, mem_w},
+-            {DNNL_ARG_DST, mem_out},
+-        };
+-        if (mem_bias) args[DNNL_ARG_BIAS] = *mem_bias;
+-
+-        // Execute (2026 API: primitive::execute(stream, args)).
+-        conv_prim.execute(strm, args);
++        // oneDNN may pick a blocked layout for src/dst/weights; we bind plain
++        // USM pointers directly, so require plain (non-blocked) descriptors
++        // with the ncdhw / oidhw strides we passed in (else fall back).
++        auto plain = [](const memory::desc& d) { return d.get_inner_nblks() == 0; };
++        const auto src_ud = pd.src_desc(), dst_ud = pd.dst_desc(), w_ud = pd.weights_desc();
++        if (!plain(src_ud) || !plain(dst_ud) || !plain(w_ud)) {
++            sycl::free(pin, q);
++            return false;
++        }
++        {
++            const auto ss = src_ud.get_strides(), ds = dst_ud.get_strides(),
++                       ws = w_ud.get_strides();
++            const int64_t esrc = static_cast<int64_t>(w_pad) * h_pad;
++            const int64_t edst = static_cast<int64_t>(out_w) * out_h;
++            const int64_t ew = static_cast<int64_t>(KW) * KH;
++            if (ss[4] != 1 || ss[3] != w_pad || ss[2] != esrc ||
++                ss[1] != static_cast<int64_t>(t_pad) * esrc) { sycl::free(pin, q); return false; }
++            if (ds[4] != 1 || ds[3] != out_w || ds[2] != edst ||
++                ds[1] != static_cast<int64_t>(out_t) * edst) { sycl::free(pin, q); return false; }
++            if (ws[4] != 1 || ws[3] != KW || ws[2] != ew ||
++                ws[1] != static_cast<int64_t>(KT) * ew) { sycl::free(pin, q); return false; }
++        }
++        // scratchpad is required because of scratchpad_mode(user); allocate it
++        // for this op (freed before return).
++        size_t sp_bytes = pd.scratchpad_desc().get_size();
++        if (sp_bytes) {
++            scratch = sycl::malloc_device(sp_bytes, q);
++            if (!scratch) { sycl::free(pin, q); return false; }
++        }
++        auto src_mem = sycl_interop::make_memory(src_ud, ec->eng, sycl_interop::memory_kind::usm,
++                                                 pin);
++        auto w_mem = sycl_interop::make_memory(w_ud, ec->eng, sycl_interop::memory_kind::usm,
++                                               const_cast<float*>(spec.weight));
++        auto dst_mem = sycl_interop::make_memory(dst_ud, ec->eng, sycl_interop::memory_kind::usm,
++                                                 out);
++        dnnl::stream strm = sycl_interop::make_stream(ec->eng, q);
++        convolution_forward prim(pd);
++        std::unordered_map<int, memory> args = {{DNNL_ARG_SRC, src_mem},
++                                                {DNNL_ARG_WEIGHTS, w_mem},
++                                                {DNNL_ARG_DST, dst_mem}};
++        if (spec.bias) {
++            auto b_ud = pd.bias_desc();
++            auto b_mem = sycl_interop::make_memory(b_ud, ec->eng, sycl_interop::memory_kind::usm,
++                                                   const_cast<float*>(spec.bias));
++            args.emplace(DNNL_ARG_BIAS, b_mem);
++        }
++        if (sp_bytes) {
++            auto sp_md = pd.scratchpad_desc();
++            auto sp_mem = sycl_interop::make_memory(sp_md, ec->eng,
++                                                    sycl_interop::memory_kind::usm, scratch);
++            args.emplace(DNNL_ARG_SCRATCHPAD, sp_mem);
++        }
++        prim.execute(strm, args);
+         strm.wait();
+-
++        if (scratch) sycl::free(scratch, q);
++        sycl::free(pin, q);
+         return true;
+     } catch (const std::exception& e) {
+-        // oneDNN not available or error: fall back to scalar SYCL.
++        if (scratch) sycl::free(scratch, q);
++        if (pin) sycl::free(pin, q);
++        return false;
++    } catch (...) {
++        if (scratch) sycl::free(scratch, q);
++        if (pin) sycl::free(pin, q);
+         return false;
+     }
+ }
+ 
++}  // namespace sycl_kernels
+ }  // namespace xpu_vae
+diff -ruN a/xpu-video-vae-encode/src/sycl_kernels.cpp b/xpu-video-vae-encode/src/sycl_kernels.cpp
+--- a/xpu-video-vae-encode/src/sycl_kernels.cpp
++++ b/xpu-video-vae-encode/src/sycl_kernels.cpp
+@@ -93,6 +93,36 @@
+ }
+ 
+ // ===========================================================================
++// Phase 31: pad kernel (causal front zeros, reflect spatial) for fast paths
++// ===========================================================================
++void launch_pad_reflect_causal(queue& q, const float* in, float* out, int32_t c, int32_t t,
++                               int32_t h, int32_t w, int32_t front_t, int32_t pt, int32_t pb,
++                               int32_t pl, int32_t pr, size_t local_size) {
++    const int32_t ot = t + front_t, oh = h + pt + pb, ow = w + pl + pr;
++    const int64_t onum = static_cast<int64_t>(c) * ot * oh * ow;
++    const int64_t in_thw = static_cast<int64_t>(t) * h * w;
++    const int64_t in_hw = static_cast<int64_t>(h) * w;
++    const int64_t o_hw = static_cast<int64_t>(oh) * ow;
++    const int64_t o_thw = static_cast<int64_t>(ot) * o_hw;
++    for_each_1d(q, onum, local_size, [=](int64_t g, int64_t /*total*/) {
++        const int64_t ch = g / o_thw;
++        const int64_t r1 = g - ch * o_thw;
++        const int64_t tt = r1 / o_hw;
++        const int64_t r2 = r1 - tt * o_hw;
++        const int64_t oy = r2 / ow;
++        const int64_t ox = r2 - oy * ow;
++        const int64_t it = tt - front_t;
++        float v = 0.0f;
++        if (it >= 0 && it < t) {
++            const int32_t iy = reflect_coord(static_cast<int32_t>(oy - pt), h);
++            const int32_t ix = reflect_coord(static_cast<int32_t>(ox - pl), w);
++            v = in[ch * in_thw + it * in_hw + static_cast<int64_t>(iy) * w + ix];
++        }
++        out[g] = v;
++    });
++}
++
++// ===========================================================================
+ // GroupNorm stats: per (t, group) mean + rstd
+ // ===========================================================================
+ void launch_groupnorm_stats(queue& q, const float* in, float* mean_out, float* rstd_out,
+@@ -108,7 +138,10 @@
+         const int32_t tt = static_cast<int32_t>(j / num_groups);
+         const int32_t g = static_cast<int32_t>(j - tt * num_groups);
+         const int32_t cb = g * cpg;
+-        const int64_t base = static_cast<int64_t>(tt) * thw;
++        // phase 31 fix: the per-frame offset is tt*hw (frame size h*w inside a
++        // channel plane), NOT tt*thw; the old tt*thw read far OOB for t > 1
++        // (causal 17x64x64 run: ccs faults / job timeout / bcs+ccs resets).
++        const int64_t base = static_cast<int64_t>(tt) * hw;
+         double sum = 0.0, sq = 0.0;
+         for (int32_t c = 0; c < cpg; ++c) {
+             const int64_t ch = cb + c;
+diff -ruN a/xpu-video-vae-encode/src/sycl_kernels.hpp b/xpu-video-vae-encode/src/sycl_kernels.hpp
+--- a/xpu-video-vae-encode/src/sycl_kernels.hpp
++++ b/xpu-video-vae-encode/src/sycl_kernels.hpp
+@@ -87,9 +87,18 @@
+                           int32_t in_w, float* out, int32_t& out_t, int32_t& out_h,
+                           int32_t& out_w, const Conv3dSpec& spec, size_t local_size = 256);
+ 
++// Phase 31: materialise the causal front zero pad + reflect spatial pad of
++// [C,T,H,W] into a contiguous padded buffer (for the oneDNN/bf16 fast paths
++// which take pad 0).  out dims: [c, t+front_t, h+pt+pb, w+pl+pr].
++void launch_pad_reflect_causal(queue& q, const float* in, float* out, int32_t c, int32_t t,
++                               int32_t h, int32_t w, int32_t front_t, int32_t pt, int32_t pb,
++                               int32_t pl, int32_t pr, size_t local_size = 256);
++
+ #ifdef XPU_VAE_USE_ONEDNN
+-// oneDNN conv3d fast path (f32, blocked layout). Returns false on any error
+-// (caller falls back to scalar SYCL).
++// oneDNN conv3d f32 path (ncdhw, phase-14 verified semantics): materialises the
++// causal front pad + reflect spatial pad, then dnnl::convolution_forward with
++// pad 0 on the padded input.  Returns false on any error (caller falls back to
++// scalar SYCL).
+ bool launch_onednn_conv3d(queue& q, const float* in, int32_t in_t, int32_t in_h,
+                           int32_t in_w, float* out, int32_t& out_t, int32_t& out_h,
+                           int32_t& out_w, const Conv3dSpec& spec);
+diff -ruN a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+--- a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
++++ b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+@@ -27,6 +27,9 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstdlib>
+ #include <cstring>
+ #include <memory>
+ #include <numeric>
+@@ -272,6 +275,10 @@
+     if (!load_vec1d("latents_mean") || !load_vec1d("latents_std")) {
+         return fail(err, "missing latents_mean/std");
+     }
++    // phase 31: the schema vectors were never populated from host_weights (load
++    // copy) so the check below could never pass.  Copy the loaded values.
++    impl_->schema.latents_mean = impl_->host_weights.at("latents_mean").data;
++    impl_->schema.latents_std = impl_->host_weights.at("latents_std").data;
+     if (static_cast<int32_t>(impl_->schema.latents_mean.size()) != impl_->schema.z_channels ||
+         static_cast<int32_t>(impl_->schema.latents_std.size()) != impl_->schema.z_channels) {
+         return fail(err, "latents_mean/std size mismatch");
+@@ -316,9 +323,12 @@
+             std::memcpy(impl_->pinned_staging,
+                         reinterpret_cast<const char*>(data.data()) + offset,
+                         chunk);
+-            // pinned staging -> device, ordered after the previous upload.
+-            // phase 18: oneAPI queue::memcpy takes an event (not a vector<event>)
+-            // dependency — the queue is in-order, so a single dependency is enough.
++            // pinned staging -> device.  phase 31 fix: the pinned buffer is
++            // reused for the next chunk, so the async memcpy MUST complete
++            // before the host overwrites it (the old event-chained version
++            // raced: weights could be uploaded from a partially-overwritten
++            // staging buffer -> nondeterministic weights; phase 14 waited per
++            // chunk).  The queue is in-order anyway.
+             if (have_upload) {
+                 upload_event = q.memcpy(reinterpret_cast<char*>(dev) + offset,
+                                         impl_->pinned_staging, chunk, upload_event);
+@@ -326,6 +336,7 @@
+                 upload_event = q.memcpy(reinterpret_cast<char*>(dev) + offset,
+                                         impl_->pinned_staging, chunk);
+             }
++            upload_event.wait();  // chunk copy landed before the host reuses pinned
+             have_upload = true;
+             offset += chunk;
+         }
+@@ -462,7 +473,12 @@
+     // front-pad/reflect pad and calls oneDNN bf16 conv3d (stride 1, pad 0).
+     vpo::VaePerfOptXpu fp_vpo;
+     bool fp_ready = false;
+-    if (s.use_vae_fastpath) {
++    bool want_fp = s.use_vae_fastpath;
++    if (!want_fp) {
++        const char* e = std::getenv("P31_VIDEO_FAST");
++        if (e && e[0] && e[0] != '0') want_fp = true;
++    }
++    if (want_fp) {
+         std::string ferr;
+         vpo::VaePerfOptConfig vc;
+         fp_ready = fp_vpo.configure(vc, &ferr);
+@@ -513,7 +529,9 @@
+     auto fp_conv3d = [](auto&&... ) -> bool { return false; };
+ #endif  // XPU_VO_USE_VAE_FASTPATH
+ 
++#if defined(XPU_USE_XMX_KERNELS) || defined(XPU_VO_USE_VAE_FASTPATH)
+     // FP32 <-> bf16 conversion helpers (elementwise, <= 98,304 work-items).
++    // Only used by the XMX / perf-opt BF16 fast paths (both take bf16 buffers).
+     auto f32_to_bf16_dev = [&](const float* src, __hip_bfloat16* dst, int64_t n) {
+         xpu_vae::sycl_kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+             uint32_t u;
+@@ -528,6 +546,7 @@
+             std::memcpy(&dst[g], &u, sizeof(dst[g]));
+         });
+     };
++#endif
+ 
+     std::vector<float*> bufs;  // all device allocs made here; freed at the end
+     auto add_buf = [&](float* p) { if (p) bufs.push_back(p); };
+@@ -547,6 +566,7 @@
+     auto gn_silu = [&](float* in_ptr, int32_t c_, int32_t t_, int32_t h_, int32_t w_,
+                        const std::string& nwk, const std::string& nbk,
+                        float*& out_ptr) -> bool {
++        if (std::getenv("P31_VDBG")) std::fprintf(stderr, "[gn] %s c=%d t=%d h=%d w=%d\n", nwk.c_str(), c_, t_, h_, w_);
+         const float* gamma = dev_weights.at(nwk);
+         const float* beta = dev_weights.at(nbk);
+         const int64_t ng = static_cast<int64_t>(t_) * 32;
+@@ -596,6 +616,7 @@
+         oh = h_num / stride_h + 1;
+         ow = w_num / stride_w + 1;
+         int64_t onum = static_cast<int64_t>(och) * ot * oh * ow;
++        if (std::getenv("P31_VDBG")) std::fprintf(stderr, "[conv] %s in[%d,%d,%d,%d] -> k[%d,%d,%d] st[%d,%d,%d] pad[%d|%d,%d,%d,%d] out[%d,%d,%d,%d]\n", wkey.c_str(), cur_c, in_t_, in_h_, in_w_, kt, kh, kw, stride_t, stride_h, stride_w, pad_t, pad_top, pad_bottom, pad_left, pad_right, ot, oh, ow, 0);
+         float* out_dev = device_alloc(q, onum, err);
+         if (!out_dev) return false;
+         add_buf(out_dev);

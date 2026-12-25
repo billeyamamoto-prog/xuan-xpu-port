@@ -1,0 +1,20 @@
+/tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Deployment/xpu_vae_perf_opt_test
+/tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Development/xpu_vae_perf_opt_test
+/tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Development/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Release/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Release/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Debug/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Debug/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/MinSizeRel/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/MinSizeRel/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/RelWithDebInfo/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/RelWithDebInfo/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Deployment/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Deployment/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Development/xpu_vae_perf_opt_test
+tmp/xuan-xpu-p27/snapshot/xpu-superbuild/build/b70/xpu_vae_perf_opt/Development/xpu_vae_perf_opt_test
+  Test #16: xpu_vae_perf_opt_test
+
+Total Tests: 16

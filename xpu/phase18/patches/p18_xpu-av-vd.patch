@@ -1,0 +1,155 @@
+diff -ruN p17/xpu-av-vd/CMakeLists.txt p18/xpu-av-vd/CMakeLists.txt
+--- a/xpu-av-vd/CMakeLists.txt	2026-12-23 06:02:56.184807535 +0000
++++ b/xpu-av-vd/CMakeLists.txt	2026-12-23 08:50:40.627223460 +0000
+@@ -32,7 +32,7 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_av_vd PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
++target_compile_options(xpu_av_vd PRIVATE $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
+ 
+ install(TARGETS xpu_av_vd ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_av_vd)
+diff -ruN p17/xpu-av-vd/src/av_vd_xpu.cpp p18/xpu-av-vd/src/av_vd_xpu.cpp
+--- a/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 06:16:28.219445363 +0000
++++ b/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 08:42:32.921320193 +0000
+@@ -1144,13 +1144,15 @@
+         f32_to_bf16_dev(q, buf_tokens, buf_tokens_bf16,
+                         static_cast<int64_t>(batch) * seq_len * D);
+ 
+-        // SwiGLU FFN on bf16 → bf16 output, convert back to f32
++        // SwiGLU FFN on bf16 → bf16 output (residual added in kernel), convert back to f32.
++        // phase 18: ViT3D FFN uses ff_w1 (stacked gate+up [2F, D]) + ff_w2 ([D, F]);
++        // there is no third FFN matrix (xuan run_vit3d_block_gpu: norm2 -> ff_w1 ->
++        // swiglu -> ff_w2 -> residual).
+         kernels::launch_ffn_swiglu(q,
+                                    buf_tokens_bf16,
+                                    buf_attn_bf16,  // reuse as FFN output temp
+                                    bw.ff_w1.weight, bw.ff_w1.bias,
+                                    bw.ff_w2.weight, bw.ff_w2.bias,
+-                                   bw.out_w.weight, bw.out_w.bias,
+                                    static_cast<int64_t>(batch) * seq_len,
+                                    D, ffn_inner, c.rms_norm_eps ? c.rms_norm_eps : 1e-6f);
+ 
+diff -ruN p17/xpu-av-vd/src/sycl_kernels.cpp p18/xpu-av-vd/src/sycl_kernels.cpp
+--- a/xpu-av-vd/src/sycl_kernels.cpp	2026-12-23 06:14:08.866051036 +0000
++++ b/xpu-av-vd/src/sycl_kernels.cpp	2026-12-23 08:42:32.930320254 +0000
+@@ -224,8 +224,12 @@
+ // RoPE is applied elementwise after rmsnorm in launch_apply_rope.
+ 
+ // RMSNorm per head over head_dim (bf16 storage, f32 acc), in place.
+-void launch_rmsnorm_head(queue& q,
+-    __hip_bfloat16* io, const __hip_bfloat16* w,
++// phase 18: the decoder stages norm weights as FP32 (host weight views are
++// const float*), and xuan's ViT3D RMSNorm keeps the weight in FP32; the bf16
++// overload is kept for bf16-staged callers.
++template <typename W>
++void launch_rmsnorm_head_t(queue& q,
++    __hip_bfloat16* io, const W* w,
+     int64_t seq, int32_t num_heads, int32_t head_dim, float eps) {
+     const int64_t jobs = seq * num_heads;
+     for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+@@ -245,6 +249,16 @@
+         }
+     });
+ }
++void launch_rmsnorm_head(queue& q,
++    __hip_bfloat16* io, const __hip_bfloat16* w,
++    int64_t seq, int32_t num_heads, int32_t head_dim, float eps) {
++    launch_rmsnorm_head_t(q, io, w, seq, num_heads, head_dim, eps);
++}
++void launch_rmsnorm_head(queue& q,
++    __hip_bfloat16* io, const float* w,
++    int64_t seq, int32_t num_heads, int32_t head_dim, float eps) {
++    launch_rmsnorm_head_t(q, io, w, seq, num_heads, head_dim, eps);
++}
+ 
+ // Apply split-half 3D RoPE to q,k in place (bf16, f32 acc).
+ // cos/sin [seq, rot_dim/2]; rot_dim interleaved pairs over the first rot_dim
+@@ -281,6 +295,14 @@
+ // Fused: RMSNorm(q,k) then RoPE, per head.
+ void launch_rmsnorm_qk_rope(queue& q,
+     __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
++    const float* norm_w, const float* cos_f32, const float* sin_f32,
++    int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
++    launch_rmsnorm_head(q, qbuf, norm_w, seq, num_heads, head_dim, eps);
++    launch_rmsnorm_head(q, kbuf, norm_w, seq, num_heads, head_dim, eps);
++    launch_apply_rope(q, qbuf, kbuf, cos_f32, sin_f32, seq, num_heads, head_dim, rot_dim);
++}
++void launch_rmsnorm_qk_rope(queue& q,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
+     launch_rmsnorm_head(q, qbuf, norm_w, seq, num_heads, head_dim, eps);
+@@ -377,6 +399,40 @@
+     (void)eps;
+ }
+ 
++// phase 18: ViT3D FFN as used by xuan run_vit3d_block_gpu: h = silu(x@w1+b1) *
++// (x@w2+b2); out = x + h@w3 ... xuan's non-i8 path is norm2 -> ff_w1 (-> 2F,
++// gate+up) -> swiglu -> ff_w2 (-> D) -> residual.  The prototype's
++// launch_ffn_swiglu computed gate = x@w1 (F), up = x@w2 (F), both then a
++// third matrix w3 (F -> D); the decoder has ff_w1/ff_w2 only, where ff_w1 is
++// the stacked gate+up projection.  This overload implements that mapping:
++//   mid[f] = silu(x@w1[f] + b1[f]) * (x@w1[F + f] + b1[F + f])
++//   out[d] = x[d] + sum_f mid[f] * w2[d*F + f] + b2[d]
++// (w1 shape [2F, D], b1 [2F], w2 [D, F], b2 [D]).
++void launch_ffn_swiglu(queue& q,
++    const __hip_bfloat16* x, __hip_bfloat16* out,
++    const float* w1, const float* b1, const float* w2, const float* b2,
++    int64_t seq, int32_t dim, int32_t ffn_inner, float eps) {
++    (void)eps;
++    for_each_1d(q, seq * dim, [=](int64_t g, int64_t /*total*/) {
++        const int64_t s = g / dim;
++        const int32_t d = static_cast<int32_t>(g - s * dim);
++        const __hip_bfloat16* xrow = x + static_cast<size_t>(s) * dim;
++        // Recompute gate/up per output dim (correct-first; see note above).
++        float sum = 0.0f;
++        for (int32_t f = 0; f < ffn_inner; ++f) {
++            float gv = b1[f], uv = b1[ffn_inner + f];
++            for (int32_t i = 0; i < dim; ++i) {
++                const float xv = static_cast<float>(xrow[i]);
++                gv += xv * w1[static_cast<size_t>(f) * dim + i];
++                uv += xv * w1[static_cast<size_t>(ffn_inner + f) * dim + i];
++            }
++            const float gate = gv / (1.0f + std::exp(-gv));
++            sum += gate * uv * w2[static_cast<size_t>(d) * ffn_inner + f];
++        }
++        out[g] = static_cast<__hip_bfloat16>(static_cast<float>(xrow[d]) + sum + b2[d]);
++    });
++}
++
+ // LayerNorm (bf16 storage, f32 acc), in place.
+ void launch_layer_norm(queue& q, const __hip_bfloat16* x, __hip_bfloat16* out,
+                        const float* weight, const float* bias,
+diff -ruN p17/xpu-av-vd/src/sycl_kernels.hpp p18/xpu-av-vd/src/sycl_kernels.hpp
+--- a/xpu-av-vd/src/sycl_kernels.hpp	2026-12-23 06:11:24.568539050 +0000
++++ b/xpu-av-vd/src/sycl_kernels.hpp	2026-12-23 08:42:32.911320125 +0000
+@@ -104,6 +104,13 @@
+ 
+ // RMSNorm + QK split-half RoPE in place on q,k [B*seq, num_heads, head_dim] (bf16 storage, f32 acc)
+ // cos/sin [seq, rot_dim/2] f32; rot_dim split across sections handled by caller via cos/sin tables.
++// phase 18: norm_w is FP32 on the decoder (host weight views are const float*,
++// xuan's ViT3D RMSNorm weight is FP32 in the residual stream design); the bf16
++// overload is kept for callers that stage bf16 norm weights.
++void launch_rmsnorm_qk_rope(queue& q,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
++    const float* norm_w, const float* cos_f32, const float* sin_f32,
++    int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps);
+ void launch_rmsnorm_qk_rope(queue& q,
+     __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
+@@ -120,6 +127,13 @@
+     const int32_t* cu_seqlens, int32_t num_seqs);
+ 
+ // RMSNorm + SwiGLU FFN: h = silu(x@w1+b1) * (x@w2+b2) -> @w3+b3, residual
++// phase 18: ViT3D FFN is norm2(rmsnorm) -> ff_w1 (gate, up) -> silu*up ->
++// ff_w2 (down) -> residual (no separate out_w/bias; see xuan video_vae.hpp
++// run_vit3d_block_gpu).  The old 3-matrix signature is kept as an overload.
++void launch_ffn_swiglu(queue& q,
++    const __hip_bfloat16* x, __hip_bfloat16* out,
++    const float* w1, const float* b1, const float* w2, const float* b2,
++    int64_t seq, int32_t dim, int32_t ffn_inner, float eps);
+ void launch_ffn_swiglu(queue& q,
+     const __hip_bfloat16* x, __hip_bfloat16* out,
+     const float* w1, const float* b1, const float* w2, const float* b2,

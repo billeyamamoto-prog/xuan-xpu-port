@@ -1,0 +1,26 @@
+##### xpu-dit-lora
+cmake_rc=0
+ninja_rc=1
+##### xpu-model-compat
+cmake_rc=0
+ninja_rc=0
+running /tmp/xuan-xpu-p53/build_host/xpu-model-compat/xpu_model_compat_test
+run_rc=1
+========================================
+xpu-model-compat host tests: 8 run, 6 passed, 2 failed
+RESULT: FAILED
+##### xpu-stage-c-upscale
+cmake_rc=0
+ninja_rc=1
+##### xpu-stage-e-detailx2
+cmake_rc=0
+ninja_rc=1
+##### xpu-vae-perf-opt
+cmake_rc=0
+ninja_rc=1
+##### xpu-video-vae-encode
+cmake_rc=1
+ninja_rc=1
+##### xpu-h3-ckpt-loader
+cmake_rc=0
+ninja_rc=1

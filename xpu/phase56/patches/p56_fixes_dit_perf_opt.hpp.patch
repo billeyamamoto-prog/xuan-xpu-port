@@ -1,0 +1,11 @@
+--- a/include/dit_perf_opt.hpp
++++ b/include/dit_perf_opt.hpp
+@@ -488,7 +488,7 @@
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+     const __hip_bfloat16* qn, const __hip_bfloat16* kn,
+-    __hip_half* k_out, __hip_half* v_out, float vscale,
++    __hip_half* q_out, __hip_half* k_out, __hip_half* v_out, float vscale,
+     int32_t R, int32_t S, int32_t Sp, int32_t row_offset, int32_t inner);
+ 
+ // Fused SwiGLU: gate/up GEMM (shared act) -> silo(gate)*up -> ConvRot+quant

@@ -1,0 +1,12 @@
+=== p73 minimal-harness run 2026-12-25T18:40:14+08:00 ===
+bin=/tmp/xuan-xpu-p73/bin/xpu_p73_minharness_native md5=88e8d1e5276636f237a932e79fe38ad9  /tmp/xuan-xpu-p73/bin/xpu_p73_minharness_native
+src md5=3a9c688eb0bc7312e72926c0bcaa9085  /tmp/xuan-xpu-p73/src/xpu_p57_fused_small_test.cpp
+module md5=fe32db169cfb27d5542a76a73d1e52f1  /tmp/xuan-xpu-p73/src/dit_perf_opt.cpp
+hpp md5=3677dad657e1721e0115bb63016473aa  /tmp/xuan-xpu-p73/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=1 P66_PROFILE_VERBOSE=1 P66_PROFILE_MAIN=1 P68_OPT_FAST=1 P68_OPT_TILE=1 P71_OPT_PAR=1 P68_OPT_WARMUP=1 P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072 P66_SCALAR_GEMM=<unset> P67_F32_FC1_OUT=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --repeat 2 --dump-rows
+ph73: warm-vs-warm A/B (serial vs WG-parallel) with the --repeat harness: P71_OPT_PAR=1 (0=serial lane0 ConvRot/rowmax + RoPE serial + warm-up; 1=WG-parallel p71 path) + warm-vs-cold harness --repeat 2 (1st call = cold, extra calls = warm; timing only, parity from 1st call); p73 tree = p72 tree (kernel/wrapper md5 unchanged)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

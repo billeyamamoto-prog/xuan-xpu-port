@@ -1,0 +1,42 @@
+=== P3 real adapters host smoke (XPU_PIPELINE_USE_REAL_MODULES) ===
+  PASS TE adapter: not staged initially
+  PASS TE adapter: hidden 0 before probe
+  PASS TE adapter: plan 0 before probe
+  PASS TE adapter: probe of missing file fails
+  PASS TE adapter: probe error message set
+  PASS TE adapter: not staged after failed probe
+  PASS TE adapter: encode before stage fails
+  PASS TE adapter: release resets
+  PASS TE adapter: probe without queue fails
+  PASS TE adapter: unbound-queue error message
+  PASS audio adapter: not staged initially
+  PASS audio adapter: plan 0 before probe
+  PASS audio adapter: probe of missing file fails
+  PASS audio adapter: probe error message set
+  PASS audio adapter: encode fails without queue
+  PASS audio adapter: unbound-queue error message
+  PASS audio adapter: encode before stage fails closed
+  PASS video adapter: not staged initially
+  PASS video adapter: plan_device_bytes callable before probe
+  PASS video adapter: probe of missing file fails
+  PASS video adapter: probe error message set
+  PASS video adapter: decode reports encoder-only
+  PASS video adapter: decode error says encoder-only
+  PASS video adapter: stage without queue fails
+  PASS video decoder adapter: plan 0 before probe
+  PASS video decoder adapter: ws plan 0 before probe
+  PASS video decoder adapter: probe without queue fails
+  PASS video decoder adapter: probe of missing file fails cleanly
+  PASS video decoder adapter: probe error message set
+  PASS video decoder adapter: not staged after failed probe
+  PASS video decoder adapter: decode before stage fails closed
+  PASS video decoder adapter: release resets
+  PASS video decoder adapter: probe without queue fails
+  PASS video decoder adapter: unbound-queue error message
+  PASS video decoder adapter: output_frames before probe (t=1 => 1)
+  PASS build_and_inject_real_modules_ex: fails on missing tokenizer (host)
+  PASS build_and_inject_real_modules_ex: host build fails closed on real DiT
+  PASS build_and_inject_real_modules_ex: error names the failing path
+  PASS build_and_inject_real_modules: fails on missing tokenizer
+
+=== Results: passed=39 failed=0 ===

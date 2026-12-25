@@ -1,0 +1,161 @@
+diff -ruN a/xpu-controlnet/include/bf16_rne.hpp b/xpu-controlnet/include/bf16_rne.hpp
+--- a/xpu-controlnet/include/bf16_rne.hpp	2026-12-22 22:39:46.000000000 +0000
++++ b/xpu-controlnet/include/bf16_rne.hpp	2026-12-23 04:14:23.000000000 +0000
+@@ -15,6 +15,7 @@
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+ };
++#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+ #endif
+ 
+ inline uint16_t f32_to_bf16_rne(float v) noexcept {
+diff -ruN a/xpu-controlnet/include/controlnet_kernels.hpp b/xpu-controlnet/include/controlnet_kernels.hpp
+--- a/xpu-controlnet/include/controlnet_kernels.hpp	2026-12-22 22:41:22.000000000 +0000
++++ b/xpu-controlnet/include/controlnet_kernels.hpp	2026-12-23 04:59:00.000000000 +0000
+@@ -179,7 +179,7 @@
+     // Adds a cond segment (kind=CondVideo, img_update=0) with position_ids
+     // grid for the hint latent spatial/temporal shape.
+     bool inject_into_packed_layout(PackedLayout& layout,
+-                                   const ControlHintResolved& resolved,
++                                   ControlHintResolved& resolved,
+                                    std::string* err = nullptr);
+ 
+     void release();
+diff -ruN a/xpu-controlnet/include/sycl_compat.hpp b/xpu-controlnet/include/sycl_compat.hpp
+--- a/xpu-controlnet/include/sycl_compat.hpp	2026-12-22 22:39:46.000000000 +0000
++++ b/xpu-controlnet/include/sycl_compat.hpp	2026-12-23 00:17:01.000000000 +0000
+@@ -1,15 +1,58 @@
+-// sycl_compat.hpp — minimal sycl::queue forward declaration for host compilation.
+-// On B70 with DPC++, include <sycl/sycl.hpp> instead.
++// sycl_compat.hpp — minimal SYCL subset for host-only compilation (no DPC++).
++// Provides sycl::queue, sycl::malloc_device, sycl::malloc_host, sycl::free.
++// On B70 with real <sycl/sycl.hpp>, this header is NOT used (the real header
++// is found first via the compiler's system include path).
++//
++// Original code, Apache-2.0. Public information only.
++// Label "not compiled here".
++//
++// —— 外鄉人 (Orca), sycl_compat unification (P3).
++
+ #pragma once
+ 
+-#if !defined(__has_include) || !__has_include(<sycl/sycl.hpp>)
++#include <cstdlib>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++#if defined(__has_include) && __has_include(<sycl/sycl.hpp>)
++// Real oneAPI DPC++ path: use the real SYCL headers.
++#include <sycl/sycl.hpp>
++
++#else
+ namespace sycl {
++
+ class queue {
+ public:
+     queue() = default;
+     ~queue() = default;
+     queue(const queue&) = default;
+     queue& operator=(const queue&) = default;
++    queue(queue&&) = default;
++    queue& operator=(queue&&) = default;
++
++    void memcpy(void* dest, const void* src, size_t nbytes) {
++        if (dest && src && nbytes > 0) {
++            std::memcpy(dest, src, nbytes);
++        }
++    }
++    void wait() {}
+ };
++
++inline void* malloc_device(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void* malloc_host(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void free(void* ptr, const queue& /*q*/) {
++    std::free(ptr);
++}
++
+ }  // namespace sycl
+-#endif
++
++using __hip_bfloat16 = uint16_t;
++
++#endif  // __has_include(<sycl/sycl.hpp>)
+diff -ruN a/xpu-controlnet/src/controlnet_kernels.cpp b/xpu-controlnet/src/controlnet_kernels.cpp
+--- a/xpu-controlnet/src/controlnet_kernels.cpp	2026-12-22 22:41:26.000000000 +0000
++++ b/xpu-controlnet/src/controlnet_kernels.cpp	2026-12-23 04:59:00.000000000 +0000
+@@ -210,7 +210,7 @@
+ 
+ bool ControlNetModule::inject_into_packed_layout(
+     PackedLayout& layout,
+-    const ControlHintResolved& resolved,
++    ControlHintResolved& resolved,
+     std::string* err) {
+     if (resolved.cond_segment_index >= 0) {
+         return fail(err, "controlnet: cond segment already injected");
+@@ -254,7 +254,7 @@
+ 
+     int32_t s0 = static_cast<int32_t>(layout.position_ids.size() / 3);
+     for (int32_t t = 0; t < resolved.latent_t; ++t) {
+-        double tc = cur_t + static_cast<double>(t) * pcfg.frame_rescale;
++        double tc = cur_t + static_cast<double>(t) * pcfg_.frame_rescale;
+         for (double yc : ha) {
+             for (double xc : wa) {
+                 layout.position_ids.push_back(tc);
+diff -ruN a/xpu-controlnet/tests/test_controlnet.cpp b/xpu-controlnet/tests/test_controlnet.cpp
+--- a/xpu-controlnet/tests/test_controlnet.cpp	2026-12-22 22:42:06.000000000 +0000
++++ b/xpu-controlnet/tests/test_controlnet.cpp	2026-12-23 05:00:41.000000000 +0000
+@@ -6,6 +6,7 @@
+ // Safety rules: single kernel launch <= 98,304 work-items.
+ #include "../include/controlnet_kernels.hpp"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -197,7 +198,9 @@
+ 
+     // Small image -> no upscale
+     auto [sw2, sh2] = compute_hint_video_size(100, 100, 32);
+-    check(sw2 == 100 && sh2 == 100, "small image not upscaled");
++    // never upscales (scale 1), then x32 nearest align: 100 -> 96 (same
++    // align_h3_canvas_dim convention as xpu-preprocess / xuan).
++    check(sw2 == 96 && sh2 == 96, "small image not upscaled (x32 nearest -> 96)");
+     check(sw2 % 32 == 0 && sh2 % 32 == 0, "small image x32 align");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+@@ -220,12 +223,15 @@
+ 
+     PreprocessConfig pcfg;
+     ControlHintResolved resolved;
++    ok = mod.resolve_hint(spec, pcfg, resolved, &err);
++    check(ok && err.empty(), "resolve_hint");
++    // Per the resolver contract: the caller sets the hint latent shape after
++    // the call returns (the resolver only records mode/strength/sigmas and the
++    // frame-sampling latent_t; it resets the rest).
+     resolved.latent_t = 25;
+     resolved.latent_h = 24;   // 384/16
+     resolved.latent_w = 48;   // 768/16
+     resolved.ref_audio_t = 0;
+-    ok = mod.resolve_hint(spec, pcfg, resolved, &err);
+-    check(ok && err.empty(), "resolve_hint");
+ 
+     PackedLayout layout;
+     layout.text_len = 128;
+@@ -243,7 +249,9 @@
+     check(layout.segments.size() == 8, "segments size = 8");
+     // kind_code of control segment = 1 (CondVideo)
+     int32_t seg_count = layout.segments.size() / 4;
+-    int32_t last_kind = layout.segments[seg_count * 4 - 3];  // kind_code field
++    // segment record = [start, stop, kind_code, sub_index]; kind_code is the
++    // 3rd field of the last block -> index seg_count*4 - 2.
++    int32_t last_kind = layout.segments[seg_count * 4 - 2];  // kind_code field
+     check(last_kind == 1, "control segment kind_code=1(CondVideo)");
+     // img_update all 0 (cond/ref)
+     bool all_cond = true;

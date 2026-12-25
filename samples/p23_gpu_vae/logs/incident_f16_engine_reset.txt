@@ -1,0 +1,65 @@
+Phase 23 incident: conv3d_f16 (VaePrecision::F16) engine reset + driver GPF
+=========================================================================
+Time: 2026-12-23 20:22 CST (B70 uptime 99707–99714 s; boot was 2026-12-22)
+Stop condition triggered: new xe Engine reset — GPU work stopped immediately.
+
+Sequence
+--------
+1. 20:21:28  run_smoke_op.sh conv3d_f16 (first run; same module with the phase-23
+   fixes; F16 mode via VaePrecision::F16):
+     RESULT op=conv3d_f16 relL2=2.5468e+03 maxabs=1.9712e+04 finite=NO FAIL 23.788 ms note=f16_mode
+   dmesg Engine reset count stayed 21 (no reset on this run).
+   The module's f16_output_check did NOT reject the non-finite output — it
+   returned true (ok) with garbage in the output buffer.
+
+2. 20:22:02  smoke_vpo rebuilt (only the report line gained the fastpath=TAKEN
+   field).  20:22:04 direct run `/tmp/p23bins/smoke_vpo conv3d_f16`:
+     dmesg [99707.425997] traps: smoke_vpo[239902] general protection fault
+            ip:79c51073fb6a ... in libze_intel_gpu.so.1.18.40196
+     dmesg [99708.497306] xe ... Engine reset: engine_class=bcs (guc_id=10)
+            Faulted Address: 0x0000c001ff8e0000  ASID 371616
+     dmesg [99714.501346] xe ... Engine reset: engine_class=bcs (guc_id=9)
+            Faulted Address: 0x0000c001ffd40000  ASID 371640
+   The next attempt printed `munmap_chunk(): invalid pointer` and dumped core
+   (host heap corruption in the same binary).
+   Engine reset count: 21 -> 23 (TWO new resets).
+
+Total after incident: reset count 23 (was 21 = phase-20/21 legacy resets).
+
+What was happening at the time
+------------------------------
+- conv3d fast path in F16 mode: same descriptors as BF16 but dt=f16 for src /
+  weight / dst / bias; then the module's f16_output_check kernel (single_task
+  zero flag + for_each_1d isfinite scan + queue.memcpy flag->host).
+- oneDNN 2026.1 GPU conv f16 primitive descriptor: impl=jit:ir, scratchpad
+  1344 B (same as bf16) — pd creation alone (host side) did not reset.
+- Everything BF16 (conv3d, conv1d, convT1d, linear, attention, swiglu, rvq,
+  attnp) ran fine before and after (all PASS, 0 resets).
+
+Static analysis notes (post-incident)
+-------------------------------------
+- No host-side mistake found in the smoke: the half staging is a proper
+  malloc_host + queue.memcpy (sizeof(sycl::half)==2, IEEE bits confirmed).
+- The fault addresses 0xc001ff8e0000 / 0xc001ffd40000 are the SAME addresses
+  the phase-20/21 legacy resets reported (bcs engine) — this is the
+  "engine memory CAT error" class; the panic came from the L0 driver
+  (libze_intel_gpu.so) with a general protection fault.
+- The f16 path is opt-in (cfg.precision = F16); the default BF16 path is the
+  one verified in this phase.
+- Hypothesis (not confirmed, Phase 24 work): oneDNN 2026.1 GPU jit:ir f16
+  convolution on B70 is not safe for this shape/layout (ncdhw/oidhw user
+  layout); could be a oneDNN bug, a driver bug, or a missing fpmath_mode.
+  Requires a dedicated, gated re-test (e.g. single tiny shape in a fresh
+  process with dmesg watch; try fpmath_mode, blocked layouts, or fall back to
+  BF16 storage with f16 conversion in the caller).
+
+Safety after the incident
+-------------------------
+- GPU idle 0%, xpu-smi normal (Power 59 W, 415 MiB), 0 zombies,
+  3 owner containers healthy, B70 up (no reboot), SSH responsive.
+- reset count = 23 (2 new, both from this incident).
+- Decision: STOP GPU work for phase 23.  No further kernels were launched.
+  The sparse-attn XMX fused kernel (64 KiB SLM) was NOT launched — it is
+  deferred to Phase 24 together with the f16 path.
+- F16 mode recommendation: keep cfg.precision = BF16 (default); do not
+  enable F16 in callers until Phase 24 re-verifies it.

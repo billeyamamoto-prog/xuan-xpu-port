@@ -1,0 +1,15 @@
+12:40:48 mem_mib=228               GPU Utilization (%)          Tile 0: 0                                                     
+12:40:50 mem_mib=25654                       GPU Utilization (%)          Tile 0: 100                                                                   
+12:40:52 mem_mib=25975                       GPU Utilization (%)          Tile 0: 100                                                   
+12:40:54 mem_mib=26093       GPU Utilization (%)          Tile 0: 100                                                           
+12:40:56 mem_mib=26093                       GPU Utilization (%)          Tile 0: 100                                                   
+12:40:58 mem_mib=25907       GPU Utilization (%)          Tile 0: 100                                                       
+12:41:00 mem_mib=25907                       GPU Utilization (%)          Tile 0: 100                                                           
+12:41:02 mem_mib=25907                       GPU Utilization (%)          Tile 0: 100                                                   
+12:41:03 mem_mib=26093       GPU Utilization (%)          Tile 0: 100                                                           
+12:41:05 mem_mib=26093                       GPU Utilization (%)          Tile 0: 100                                                   
+12:41:07 mem_mib=26093                       GPU Utilization (%)          Tile 0: 100                                                   
+12:41:09 mem_mib=26093       GPU Utilization (%)          Tile 0: 100                                                       
+12:41:11 mem_mib=25907                       GPU Utilization (%)          Tile 0: 100                                                   
+12:41:13 mem_mib=25907                       GPU Utilization (%)          Tile 0: 100                                                   
+12:41:15 mem_mib=25907       GPU Utilization (%)          Tile 0: 100                                                       

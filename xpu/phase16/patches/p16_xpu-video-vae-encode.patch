@@ -1,0 +1,21 @@
+diff -ruN a/xpu-video-vae-encode/CMakeLists.txt b/xpu-video-vae-encode/CMakeLists.txt
+--- a/xpu-video-vae-encode/CMakeLists.txt	2026-12-23 03:34:19.000000000 +0000
++++ b/xpu-video-vae-encode/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
+@@ -35,7 +35,7 @@
+ # xpu-xmx-kernels include dir and compile its host reference source so the
+ # video VAE encoder can delegate conv3d to XmxKernels::conv3d_bf16. Scalar SYCL
+ # remains the default fallback.
+-// ---------------------------------------------------------------------------
++# ---------------------------------------------------------------------------
+ option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" OFF)
+ 
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")
+@@ -70,7 +70,7 @@
+ 
+ # DPC++ needs -fsycl for the translation units that use SYCL. With icpx/dpcpp the
+ # flag is inferred from <sycl/sycl.hpp> usage in some toolchains; be explicit here.
+-target_compile_options(xpu_video_vae_encode PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_video_vae_encode PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+ 
+ if(XPU_VAE_USE_ONEDNN)
+     target_include_directories(xpu_video_vae_encode PRIVATE ${dnnl_INCLUDE_DIRS})

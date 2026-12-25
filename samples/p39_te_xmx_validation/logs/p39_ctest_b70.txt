@@ -1,0 +1,8 @@
+Internal ctest changing into directory: /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/b70
+Test project /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/b70
+    Start 1: xpu_xmx_kernels_test
+1/1 Test #1: xpu_xmx_kernels_test .............   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.00 sec

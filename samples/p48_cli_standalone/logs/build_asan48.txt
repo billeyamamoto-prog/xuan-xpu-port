@@ -1,0 +1,98 @@
+make: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[1]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 14%] Built target xpu_vmm_staging_allocator_host
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 21%] Built target xpu_conditioning_host
+[ 28%] Built target xpu_elementwise_host
+[ 50%] Built target xpu_missing_modules_host
+[ 57%] Built target xpu_preprocess_host
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 64%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/module_stubs.cpp.o
+[ 71%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/dit_adapter.cpp.o
+[ 71%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/xpu_pipeline.cpp.o
+[ 71%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/pipeline_stages.cpp.o
+[ 78%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/stage_plan_manager.cpp.o
+[ 78%] Linking CXX static library libxpu_pipeline.a
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 78%] Built target xpu_pipeline
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 85%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/host_modules.cpp.o
+[ 85%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/pipeline_integration_main.cpp.o
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoder::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:210:48: warning: unused parameter ‘path’ [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                             ~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:210:67: warning: unused parameter ‘err’ [-Wunused-parameter]
+  210 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                      ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoder::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:215:57: warning: unused parameter ‘err’ [-Wunused-parameter]
+  215 | bool HostTextEncoder::stage(void*, size_t, std::string* err) {
+      |                                            ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVae::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:245:59: warning: unused parameter ‘err’ [-Wunused-parameter]
+  245 | bool HostVideoVae::probe(const std::string&, std::string* err) {
+      |                                              ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVae::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:254:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  254 | bool HostVideoVae::stage(void*, size_t, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVae::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:277:59: warning: unused parameter ‘err’ [-Wunused-parameter]
+  277 | bool HostAudioVae::probe(const std::string&, std::string* err) {
+      |                                              ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVae::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:286:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  286 | bool HostAudioVae::stage(void*, size_t, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostDiT::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:308:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  308 | bool HostDiT::probe(const std::string&, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostDiT::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:317:49: warning: unused parameter ‘err’ [-Wunused-parameter]
+  317 | bool HostDiT::stage(void*, size_t, std::string* err) {
+      |                                    ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAttention::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:340:60: warning: unused parameter ‘err’ [-Wunused-parameter]
+  340 | bool HostAttention::probe(const std::string&, std::string* err) { return true; }
+      |                                               ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAttention::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:341:55: warning: unused parameter ‘err’ [-Wunused-parameter]
+  341 | bool HostAttention::stage(void*, size_t, std::string* err) {
+      |                                          ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostFusion::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/host_modules.cpp:357:52: warning: unused parameter ‘err’ [-Wunused-parameter]
+  357 | bool HostFusion::stage(void*, size_t, std::string* err) {
+      |                                       ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/pipeline_integration_main.cpp: In function ‘bool xpu_pipeline_integration::build_and_inject_host_modules(xpu_pipeline::Pipeline&, const SyntheticModelSpec&, bool, std::string*)’:
+/tmp/xuan-xpu-p48/xpu-pipeline-integration/src/pipeline_integration_main.cpp:115:42: warning: unused parameter ‘use_stubs_for_device’ [-Wunused-parameter]
+  115 |                                     bool use_stubs_for_device,
+      |                                     ~~~~~^~~~~~~~~~~~~~~~~~~~
+[ 92%] Linking CXX static library libxpu_pipeline_integration_host.a
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 92%] Built target xpu_pipeline_integration_host
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[ 92%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_p43_dit_adapter_test.dir/tests/test_p43_dit_adapter.cpp.o
+[100%] Linking CXX executable xpu_p43_dit_adapter_test
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+[100%] Built target xpu_p43_dit_adapter_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make[1]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'
+make: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_asan48'

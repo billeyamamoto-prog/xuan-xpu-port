@@ -1,0 +1,79 @@
+--- a/xpu-cross-attn-grounding/src/cross_attn_grounding_xpu.cpp
++++ b/xpu-cross-attn-grounding/src/cross_attn_grounding_xpu.cpp
+@@ -68,19 +68,22 @@
+ size_t CrossAttnGroundingXpu::plan_device_bytes(int32_t S, int32_t S_ref) const {
+     if (!configured_) return 0;
+     const CrossAttnConfig& c = cfg_;
+-    size_t bytes = 0;
+-    // Cross-attention output: [S, hidden] FP32
+-    bytes += align_up_sz(static_cast<size_t>(S) * c.hidden_size * sizeof(float), 256);
+-    out_bytes_ = static_cast<size_t>(S) * c.hidden_size * sizeof(float);
+-    // Cached K: [S_ref, ref_hidden] FP32 (for self-attn sharing)
+-    bytes += align_up_sz(static_cast<size_t>(S_ref) * c.ref_hidden_size * sizeof(float), 256);
+-    cached_kv_bytes_ += static_cast<size_t>(S_ref) * c.ref_hidden_size * sizeof(float);
+-    // Cached V: [S_ref, ref_hidden] FP32
+-    bytes += align_up_sz(static_cast<size_t>(S_ref) * c.ref_hidden_size * sizeof(float), 256);
+-    cached_kv_bytes_ += static_cast<size_t>(S_ref) * c.ref_hidden_size * sizeof(float);
++    // phase 19: plan_device_bytes()/stage() use ONE layout convention: the
++    // caller passes the seq lengths it will actually stage (stage() clamps to
++    // max_seq_len / max_ref_len and sizes the buffer for the configured maxima).
++    // Keep the member scratch-size fields in sync with the plan so stage() no
++    // longer depends on a previous plan_device_bytes() call (the old code mixed
++    // plan(S, S_ref) sizes with stage()'s plan(max_seq_len, max_ref_len) and
++    // incremented cached_kv_bytes_ without resetting -> wrong offsets/need).
++    const int32_t s_len = (S > 0) ? std::min(S, c.max_seq_len) : c.max_seq_len;
++    const int32_t s_ref_len = (S_ref > 0) ? std::min(S_ref, c.max_ref_len) : c.max_ref_len;
++    // Cross-attention output: [S, hidden] FP32, 256-byte aligned slice.
++    out_bytes_ = static_cast<size_t>(s_len) * c.hidden_size * sizeof(float);
++    // Cached K and V: [S_ref, ref_hidden] FP32 each.
++    cached_kv_bytes_ = 2 * static_cast<size_t>(s_ref_len) * c.ref_hidden_size * sizeof(float);
+     // QK scratch not needed (two-pass online softmax recomputes QK).
+     qk_scratch_bytes_ = 0;
+-    return bytes;
++    return align_up_sz(out_bytes_, 256) + align_up_sz(cached_kv_bytes_ / 2, 256) * 2;
+ }
+ 
+ // ===========================================================================
+@@ -90,7 +93,21 @@
+                                   std::string* err) {
+     if (!configured_) return fail(err, "CrossAttnGroundingXpu: not configured");
+     if (!device_buffer) return fail(err, "CrossAttnGroundingXpu: null device_buffer");
+-    size_t need = plan_device_bytes(cfg_.max_seq_len, cfg_.max_ref_len);
++    // phase 19: the sub-allocation is sized for the seq lengths of the last
++    // plan_device_bytes(S, S_ref) call (or, if the caller never planned for a
++    // concrete shape, the configured maxima).  The old code always re-planned
++    // for (max_seq_len, max_ref_len) inside stage(), so a caller that staged a
++    // buffer planned for (S=16, S_ref=8) was rejected with "device buffer too
++    // small" even though cross_attend(S=16, S_ref=8) only touches that range.
++    // The sizes member fields already hold are the last plan's sizes (clamped
++    // to the configured maxima), so stage() reuses them and only re-plans if
++    // no plan was made yet.
++    if (out_bytes_ == 0 && cached_kv_bytes_ == 0) {
++        (void)plan_device_bytes(cfg_.max_seq_len, cfg_.max_ref_len);
++    }
++    const size_t out_slice = align_up_sz(out_bytes_, 256);
++    const size_t kv_slice = align_up_sz(cached_kv_bytes_ / 2, 256);
++    const size_t need = out_slice + kv_slice * 2;
+     if (device_bytes < need) {
+         return fail(err, "CrossAttnGroundingXpu: device buffer too small: need " +
+                          std::to_string(need) + " bytes, have " +
+@@ -99,15 +116,15 @@
+     q_ = &q;
+     uint8_t* base = static_cast<uint8_t*>(device_buffer);
+     size_t offset = 0;
+-    // Output buffer: [S_max, hidden]
++    // Output buffer: [S_max, hidden], 256-byte aligned slice
+     out_dev_ = reinterpret_cast<float*>(base + offset);
+-    offset += out_bytes_;
++    offset += out_slice;
+     // Cached K: [S_ref_max, ref_hidden]
+     cached_k_dev_ = reinterpret_cast<float*>(base + offset);
+-    offset += cached_kv_bytes_ / 2;
++    offset += kv_slice;
+     // Cached V: [S_ref_max, ref_hidden]
+     cached_v_dev_ = reinterpret_cast<float*>(base + offset);
+-    offset += cached_kv_bytes_ / 2;
++    offset += kv_slice;
+     staged_ = true;
+     return true;
+ }

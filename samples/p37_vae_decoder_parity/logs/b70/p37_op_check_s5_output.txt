@@ -1,0 +1,60 @@
+stride=2 kw=8 pad=3 L=5 ok=1 oL2=16 (expect 16) err=
+bridge vs scalar (bf16 boundary) relL2=3.0966e-03 maxabs=1.353e-02
+  j=0 ref=1.015306 fast=1.018975
+  j=1 ref=0.136659 fast=0.138115
+  j=2 ref=-0.205567 fast=-0.204536
+  j=3 ref=-0.525566 fast=-0.523994
+  j=4 ref=-0.616979 fast=-0.623603
+  j=5 ref=-0.520511 fast=-0.522041
+  j=6 ref=-0.923633 fast=-0.922432
+  j=7 ref=-0.246335 fast=-0.244514
+stride=5 kw=9 pad=2 L=20 ok=1 oL2=104 (expect 104) err=
+bridge vs scalar (bf16 boundary) relL2=2.8603e-03 maxabs=4.786e-02
+  j=0 ref=-0.889143 fast=-0.887789
+  j=1 ref=-1.269628 fast=-1.266696
+  j=2 ref=-2.852239 fast=-2.860446
+  j=3 ref=2.173423 fast=2.170804
+  j=4 ref=-1.490747 fast=-1.485446
+  j=5 ref=-1.479728 fast=-1.485446
+  j=6 ref=-5.308022 fast=-5.297946
+  j=7 ref=-3.284866 fast=-3.282321
+stride=5 kw=9 pad=2 L=13 ok=1 oL2=69 (expect 69) err=
+bridge vs scalar (bf16 boundary) relL2=2.7445e-03 maxabs=1.158e-02
+  j=0 ref=-0.445669 fast=-0.446897
+  j=1 ref=0.446154 fast=0.445681
+  j=2 ref=0.338003 fast=0.337282
+  j=3 ref=-0.046428 fast=-0.047483
+  j=4 ref=0.351337 fast=0.354861
+  j=5 ref=0.483127 fast=0.482790
+  j=6 ref=0.734013 fast=0.732790
+  j=7 ref=-0.750613 fast=-0.751585
+stride=5 kw=9 pad=2 L=50 ok=1 oL2=254 (expect 254) err=
+bridge vs scalar (bf16 boundary) relL2=2.8758e-03 maxabs=4.336e-02
+  j=0 ref=-0.615199 fast=-0.619286
+  j=1 ref=2.678563 fast=2.677589
+  j=2 ref=2.888526 fast=2.880714
+  j=3 ref=2.183882 fast=2.185401
+  j=4 ref=-5.022738 fast=-5.025536
+  j=5 ref=-1.156741 fast=-1.158349
+  j=6 ref=1.318010 fast=1.310401
+  j=7 ref=1.002405 fast=0.997901
+stride=5 kw=9 pad=2 L=620 ok=1 oL2=3104 (expect 3104) err=
+bridge vs scalar (bf16 boundary) relL2=2.8683e-03 maxabs=5.535e-02
+  j=0 ref=1.480569 fast=1.485668
+  j=1 ref=-4.695938 fast=-4.686207
+  j=2 ref=-5.337072 fast=-5.342457
+  j=3 ref=-0.666762 fast=-0.665699
+  j=4 ref=0.211031 fast=0.212231
+  j=5 ref=1.852825 fast=1.845043
+  j=6 ref=1.236687 fast=1.227856
+  j=7 ref=1.504114 fast=1.501293
+stride=5 kw=9 pad=2 L=124 ok=1 oL2=624 (expect 624) err=
+bridge vs scalar (bf16 boundary) relL2=2.8800e-03 maxabs=8.065e-02
+  j=0 ref=-5.017474 fast=-5.003127
+  j=1 ref=-0.315859 fast=-0.315381
+  j=2 ref=1.061318 fast=1.059373
+  j=3 ref=1.815046 fast=1.809373
+  j=4 ref=0.569110 fast=0.555467
+  j=5 ref=0.410135 fast=0.399217
+  j=6 ref=-1.658405 fast=-1.659377
+  j=7 ref=-2.003920 fast=-2.003127

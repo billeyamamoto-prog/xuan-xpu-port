@@ -1,0 +1,33 @@
+diff -ruN xpu/phase27/snapshot/xpu-vae-perf-opt/src/vae_perf_opt.cpp xpu/phase28/work/xpu-vae-perf-opt/src/vae_perf_opt.cpp
+--- xpu/phase27/snapshot/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 14:39:19.940783550 +0000
++++ xpu/phase28/work/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 16:04:39.243141419 +0000
+@@ -184,6 +184,7 @@
+     std::mutex mu;
+     dnnl::engine eng;
+     sycl::device dev;
++    sycl::context ctx;   // phase 28: engine is bound to device AND context
+     bool ready = false;
+     // Shape-keyed primitive cache: type-erased executor + scratchpad factory.
+     // (The scratchpad memory::desc is captured in the factory lambda so no
+@@ -212,6 +213,7 @@
+             rt.eng = dnnl::sycl_interop::make_engine(q.get_device(),
+                                                      q.get_context());
+             rt.dev = q.get_device();
++            rt.ctx = q.get_context();
+             rt.ready = true;
+         } catch (const std::exception& e) {
+             return fail(err, std::string("oneDNN engine creation failed: ") + e.what());
+@@ -219,9 +221,10 @@
+             return fail(err, "oneDNN engine creation failed (unknown error)");
+         }
+     }
+-    if (rt.dev != q.get_device()) {
+-        return fail(err, "oneDNN engine already bound to a different device "
+-                         "(one engine per process; scalar fallback applies)");
++    if (rt.dev != q.get_device() || rt.ctx != q.get_context()) {
++        return fail(err, "oneDNN engine already bound to a different device or "
++                         "SYCL context (one engine per process; cross-context "
++                         "USM faults the driver, so scalar fallback applies)");
+     }
+     out = rt.eng;
+     return true;

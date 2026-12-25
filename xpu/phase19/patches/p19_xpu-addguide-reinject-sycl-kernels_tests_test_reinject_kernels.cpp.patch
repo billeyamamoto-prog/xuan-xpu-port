@@ -1,0 +1,38 @@
+--- a/xpu-addguide-reinject-sycl-kernels/tests/test_reinject_kernels.cpp
++++ b/xpu-addguide-reinject-sycl-kernels/tests/test_reinject_kernels.cpp
+@@ -33,9 +33,12 @@
+ // ---------------------------------------------------------------------------
+ static void test_sample_ref_video() {
+     section("sample_ref_video (17k+5 family)");
++    // phase 19: 17k+5 family — k=(cf-5)/17; cf=5 -> k=0 -> latent_t = 2+5k = 2
++    // (only raw_frame_count < 5 is the "still" case, latent_t=1; see the
++    // 3 -> 1 still check below and xpu-preprocess sample_ref_video).
+     auto s = sample_ref_video(5, 124);
+-    check(s.sampled_frames == 5 && s.latent_t == 1,
+-          "5 frames -> still, latent_t=1");
++    check(s.sampled_frames == 5 && s.latent_t == 2,
++          "5 frames -> latent_t=2 (k=0)");
+ 
+     s = sample_ref_video(124, 124);
+     check(s.sampled_frames == 124 && s.latent_t == 37,
+@@ -99,7 +102,10 @@
+     std::vector<float> video_clean(T * vp * C, 1.0f);
+     std::vector<float> video_noise(T * vp * C, 0.0f);
+     std::vector<float> io_video(T * vp * C, 2.0f);  // model output
+-    std::vector<float> grid_mask(T * vp, 0.0f);     // all anchored
++    // phase 19: compact grid mask [T, vp] (per-token row stride = vp, the same
++    // value the caller passes as `n`); the old test only had one row of vp
++    // zeros, so tokens t=1..T-1 read past the vector.
++    std::vector<float> grid_mask(static_cast<size_t>(T) * vp, 0.0f);  // all anchored
+ 
+     sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     ReinjectConfig cfg;
+@@ -144,7 +150,7 @@
+     std::vector<float> video_clean(T * vp * C, 1.0f);
+     std::vector<float> video_noise(T * vp * C, 0.0f);
+     std::vector<float> io_video(T * vp * C, 2.0f);  // model output
+-    std::vector<float> grid_mask(T * vp, 1.0f);     // all keep (generated)
++    std::vector<float> grid_mask(static_cast<size_t>(T) * vp, 1.0f);  // all keep (generated), [T, vp]
+ 
+     float sve = std::max(0.5f, 1.0f - 0.999f);
+     ref_reinject_step_video(io_video.data(), video_clean.data(),

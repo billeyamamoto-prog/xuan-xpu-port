@@ -1,0 +1,10 @@
+--- /tmp/xuan-xpu-p48/xpu-cli-runner/include/cli_runner.hpp	2026-12-24 18:18:04.071207304 +0800
++++ /tmp/xuan-xpu-p49/xpu-cli-runner/include/cli_runner.hpp	2026-12-24 20:05:36.546206651 +0800
+@@ -108,6 +108,7 @@
+     std::string dump_audio_path;
+     std::string dump_summary_path;
+     std::string dump_text_embed_path;   // phase 48: Stage A TE hidden f32 dump
++    std::string dump_latent_path;       // phase 49: final latents f32 dump (video then audio)
+     // Deterministic seeded initial latent (the pipeline's seed_initial_latent
+     // pattern: a small deterministic pattern so the velocity/state is not
+     // trivially zero; the same seed reproduces the same output).

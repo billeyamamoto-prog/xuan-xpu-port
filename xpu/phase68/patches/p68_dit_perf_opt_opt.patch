@@ -1,0 +1,516 @@
+--- a/src/dit_perf_opt.cpp (p68 profiling tree)
++++ b/src/dit_perf_opt.cpp (p68b opt tree)
+@@ -101,6 +101,49 @@
+     }();
+     return on;
+ }
++// PHASE68 static optimizations (compile/link + ASan --no-gpu only in Phase 68;
++// NOT run on the GPU — default OFF => p67 behaviour when unset).  Read once.
++//
++//   P68_OPT_TILE=1   bigger row tile (P68 profile: 81% of fused MLP and 86% of
++//                    fused KV wall is the SYCL prologue/RoPE/epilogue kernels
++//                    at 1 WG/row, not the oneDNN GEMM):
++//       * KV prologue + MLP prologue -> launch_fused_prologue_tile_compact:
++//         SLM (wg 256 + g 256)*4 = 2,048 B/WG (p67: (256+5376+256)*4 = 23,552 B)
++//         => KV R_t = min(98304/256, 98304/56, 131072/2048) = 64 = the whole
++//         R=64 KV chunk in ONE tile (1 prologue, 1 qkv GEMM, 1 RoPE instead of
++//         13 each).  Row values are recomputed per group from x instead of a
++//         hidden-sized rowbuf; rowwise max uses atomic_ref<float> fetch_max.
++//       * MLP epilogue -> *_compact: in-place ConvRot, SLM (ffn+g)*4 = 58,368 B
++//         per WG (p67: (2*ffn+g)*4 = 115,712 B) => R_t = 2 (2 rows/tile: 32
++//         tiles, 64 GEMM calls, 32 epilogue launches instead of 64/128/64).
++//       WI caps: KV 64*256 = 16,384 WI prologue, 64*56 = 3,584 WI RoPE;
++//       MLP 2*256 = 512 WI per prologue/epilogue launch; all <= 98,304.
++//       SLM: 2*58,368 = 116,736 B <= 131,072 B (MLP) / 64*2,048 = 131,072 B
++//       exactly (KV prologue; if the device reports a lower WG SLM limit the
++//       wrapper still computes R_t from 131,072 and the launch would fail
++//       closed -> Phase 69 must confirm the runtime SLM cap on B70).
++//
++//   P68_OPT_CACHE=1  oneDNN primitive cache key uses the ACTUAL GEMM M of the
++//                    current call (= rows, the p67 behaviour already keys by
++//                    rows; this option is a NO-OP kept for the Phase 69
++//                    plan where the wrapper passes the full R).  The p68
++//                    profile shows: oneDNN cache hits for every call after the
++//                    first per M (KV: 2 misses of 13 calls = 28.8 ms of 31.3 ms
++//                    GEMM time; MLP: 2 misses of 128 = 32.7 ms of 60.8 ms) —
++//                    the JIT/primitive creation is paid twice (M=5, M=4 KV;
++//                    M=1,2 MLP if R_t=2).  A smarter key (one M for all) would
++//                    need oneDNN dynamic shapes; deferred to Phase 69.
++//
++//   NO scratch reuse / oneDNN stream reuse in Phase 68: profile shows
++//   alloc+free = 0.12 ms KV / 0.50 ms MLP total, final q.wait 0.003 ms, i.e.
++//   not worth the risk in this phase.
++static bool p68_opt_tile() {
++    static const bool on = [] {
++        const char* p = std::getenv("P68_OPT_TILE");
++        return p && p[0] != '\0' && p[0] != '0';
++    }();
++    return on;
++}
+ 
+ namespace xpu_dit_perf_opt {
+ namespace {
+@@ -906,8 +949,15 @@
+     const int32_t group = (cfg.convrot_group > 0) ? cfg.convrot_group : kConvrotGroup;
+     const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+     const int64_t slm_cap = kMaxSlmBytes;
+-    const int64_t slm_prologue_per_wg = (256 + static_cast<int64_t>(hidden) +
+-                                         static_cast<int64_t>(group)) * 4;
++    // PHASE68 (P68_OPT_TILE, default off): the compact prologue kernel
++    // (launch_fused_prologue_tile_compact) drops the rowbuf[hidden] f32 SLM and
++    // needs only (wg_size + g) f32 = 2,048 B/WG => KV R_t = min(98304/256,
++    // 98304/56, 131072/2048) = 64 at default dims.  Without the option the p67
++    // prologue SLM formula ((256 + hidden + g)*4 = 23,552 B) stays in force.
++    const bool opt_tile = p68_opt_tile();
++    const int64_t slm_prologue_per_wg = opt_tile
++        ? (256 + static_cast<int64_t>(group)) * 4
++        : (256 + static_cast<int64_t>(hidden) + static_cast<int64_t>(group)) * 4;
+     if (slm_prologue_per_wg > slm_cap) {
+         if (result)
+             result->err = "kv: prologue SLM " + std::to_string(slm_prologue_per_wg) +
+@@ -943,9 +993,9 @@
+     double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
+     if (p68_profile_main())
+         std::printf("[P68PROF] kv tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+-                    "prologue_wi=%lld rope_wi=%lld\n", (int)R, (long long)rt,
++                    "prologue_wi=%lld rope_wi=%lld opt_tile=%d\n", (int)R, (long long)rt,
+                     (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
+-                    (long long)(rt * 256), (long long)(rt * H));
++                    (long long)(rt * 256), (long long)(rt * H), (int)opt_tile);
+     if (static_cast<int64_t>(row_offset) + R > Sp) {
+         if (result) result->err = "kv: row_offset + R exceeds Sp";
+         return false;
+@@ -975,12 +1025,21 @@
+         // 1) prologue: RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant
+         //    WI = rows (1 WG/row); SLM = per-WG.
+         const double tp0 = prof ? p66_now_ms() : 0.0;
+-        sycl::event ev_prologue = detail_kernels::launch_fused_prologue_tile(
+-            q, x_chunk + static_cast<size_t>(r0) * hidden,
+-            d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
+-            w.n1, shift_table, scale_table, mod_row,
+-            row_offset + static_cast<int32_t>(r0), nullptr,
+-            static_cast<int32_t>(rows), hidden, group, kRmsEps);
++        // PHASE68 (P68_OPT_TILE, default off): compact prologue (SLM (wg+g)*4 =
++        // 2,048 B/WG) => R_t up to 64 at default dims; else the p67 kernel.
++        sycl::event ev_prologue = opt_tile
++            ? detail_kernels::launch_fused_prologue_tile_compact(
++                  q, x_chunk + static_cast<size_t>(r0) * hidden,
++                  d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
++                  w.n1, shift_table, scale_table, mod_row,
++                  row_offset + static_cast<int32_t>(r0), nullptr,
++                  static_cast<int32_t>(rows), hidden, group, kRmsEps)
++            : detail_kernels::launch_fused_prologue_tile(
++                  q, x_chunk + static_cast<size_t>(r0) * hidden,
++                  d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
++                  w.n1, shift_table, scale_table, mod_row,
++                  row_offset + static_cast<int32_t>(r0), nullptr,
++                  static_cast<int32_t>(rows), hidden, group, kRmsEps);
+         ++launches;
+         ev_prologue.wait();
+         if (prof && result) result->prof_prologue_ms += p66_now_ms() - tp0;
+@@ -1122,11 +1181,20 @@
+     const int32_t group = (cfg.convrot_group > 0) ? cfg.convrot_group : kConvrotGroup;
+     const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+     const int64_t slm_cap = kMaxSlmBytes;
+-    const int64_t slm_prologue_per_wg = (256 + static_cast<int64_t>(hidden) +
+-                                         static_cast<int64_t>(group)) * 4;
+-    // epilogue per-WG SLM: swbuf[ffn] + swq8[ffn] + groupbuf[g] f32/i8
+-    const int64_t slm_epilogue_per_wg = (static_cast<int64_t>(ffn) * 2 +
+-                                         static_cast<int64_t>(group)) * 4;
++    // PHASE68 (P68_OPT_TILE, default off): compact prologue (SLM (wg+g)*4 =
++    // 2,048 B/WG) and in-place-convrot epilogue (SLM (ffn+g)*4 = 58,368 B/WG,
++    // no second ffn-sized buffer) => MLP R_t = min(98304/256, 131072/58368) = 2
++    // (p67: 23,552 / 115,712 B => R_t = 1).  Without the option both p67
++    // formulas are unchanged.
++    const bool opt_tile = p68_opt_tile();
++    const int64_t slm_prologue_per_wg = opt_tile
++        ? (256 + static_cast<int64_t>(group)) * 4
++        : (256 + static_cast<int64_t>(hidden) + static_cast<int64_t>(group)) * 4;
++    // epilogue per-WG SLM: p67 swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
++    // (p68 opt: swbuf[ffn] f32 + groupbuf[g] f32 only = 58,368 B/WG)
++    const int64_t slm_epilogue_per_wg = opt_tile
++        ? (static_cast<int64_t>(ffn) + static_cast<int64_t>(group)) * 4
++        : (static_cast<int64_t>(ffn) * 2 + static_cast<int64_t>(group)) * 4;
+ 
+     if (slm_prologue_per_wg > slm_cap || slm_epilogue_per_wg > slm_cap) {
+         if (result)
+@@ -1183,9 +1251,9 @@
+     double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
+     if (p68_profile_main())
+         std::printf("[P68PROF] mlp tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+-                    "epilogue_slm=%lld B/row fc1_f32=%d\n", (int)R, (long long)rt,
++                    "epilogue_slm=%lld B/row fc1_f32=%d opt_tile=%d\n", (int)R, (long long)rt,
+                     (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
+-                    (long long)slm_epilogue_per_wg, (int)fc1_f32);
++                    (long long)slm_epilogue_per_wg, (int)fc1_f32, (int)opt_tile);
+     int64_t p68_g_hits0 = 0, p68_g_misses0 = 0, p68_g_entries0 = 0;
+     if (p68v) xpu_i8_gemm_stats(&p68_g_hits0, &p68_g_misses0, &p68_g_entries0);
+ 
+@@ -1216,12 +1284,20 @@
+         const int64_t rows = (r0 + rt <= R) ? rt : (R - r0);
+         // 1) prologue: RMSNorm + per-row AdaLN + ConvRot + rowwise int8 quant
+         const double tp0 = prof ? p66_now_ms() : 0.0;
+-        sycl::event ev_prologue = detail_kernels::launch_fused_prologue_tile(
+-            q, x_chunk + static_cast<size_t>(r0) * hidden,
+-            d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
+-            w.n2, shift_table, scale_table, mod_row,
+-            row_offset + static_cast<int32_t>(r0), nullptr,
+-            static_cast<int32_t>(rows), hidden, group, kRmsEps);
++        // PHASE68 (P68_OPT_TILE, default off): compact prologue; else p67 kernel.
++        sycl::event ev_prologue = opt_tile
++            ? detail_kernels::launch_fused_prologue_tile_compact(
++                  q, x_chunk + static_cast<size_t>(r0) * hidden,
++                  d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
++                  w.n2, shift_table, scale_table, mod_row,
++                  row_offset + static_cast<int32_t>(r0), nullptr,
++                  static_cast<int32_t>(rows), hidden, group, kRmsEps)
++            : detail_kernels::launch_fused_prologue_tile(
++                  q, x_chunk + static_cast<size_t>(r0) * hidden,
++                  d_qi8 + static_cast<size_t>(r0) * hidden, d_qscale + r0,
++                  w.n2, shift_table, scale_table, mod_row,
++                  row_offset + static_cast<int32_t>(r0), nullptr,
++                  static_cast<int32_t>(rows), hidden, group, kRmsEps);
+         ++launches;
+         ev_prologue.wait();
+         if (prof && result) result->prof_prologue_ms += p66_now_ms() - tp0;
+@@ -1299,15 +1375,27 @@
+         // 3) MLP epilogue: SwiGLU + ConvRot + rowwise int8 quant -> sq8[rows,ffn]
+         //    WI = rows (1 WG/row); SLM = per-WG.
+         const double te0 = prof ? p66_now_ms() : 0.0;
+-        sycl::event ev_epi = fc1_f32
+-            ? detail_kernels::launch_fused_mlp_epilogue_tile_f32in(
+-                  q, d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
+-                  d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
+-                  static_cast<int32_t>(rows), hidden, ffn, group)
+-            : detail_kernels::launch_fused_mlp_epilogue_tile(
+-                  q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
+-                  d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
+-                  static_cast<int32_t>(rows), hidden, ffn, group);
++        // PHASE68 (P68_OPT_TILE, default off): in-place ConvRot epilogue
++        // (SLM (ffn+g)*4 = 58,368 B/WG => R_t = 2, 32 tiles instead of 64).
++        sycl::event ev_epi = opt_tile
++            ? (fc1_f32
++                   ? detail_kernels::launch_fused_mlp_epilogue_tile_f32in_compact(
++                         q, d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
++                         d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                         static_cast<int32_t>(rows), hidden, ffn, group)
++                   : detail_kernels::launch_fused_mlp_epilogue_tile_bf16in_compact(
++                         q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
++                         d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                         static_cast<int32_t>(rows), hidden, ffn, group))
++            : (fc1_f32
++                   ? detail_kernels::launch_fused_mlp_epilogue_tile_f32in(
++                         q, d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
++                         d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                         static_cast<int32_t>(rows), hidden, ffn, group)
++                   : detail_kernels::launch_fused_mlp_epilogue_tile(
++                         q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
++                         d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                         static_cast<int32_t>(rows), hidden, ffn, group));
+         ++launches;
+         ev_epi.wait();
+         if (result) { result->epilogue_launches += 1; if (prof) result->prof_epilogue_ms += p66_now_ms() - te0; }
+@@ -2031,6 +2119,303 @@
+         q, fc1_out, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
+ }
+ 
++// ---------------------------------------------------------------------------
++// PHASE68 (P68_OPT_TILE=1, default OFF):
++//   (a) compact MLP epilogue (in-place ConvRot): SLM (ffn+g)*4 = 58,368 B/WG
++//       (p67: (2*ffn+g)*4 = 115,712 B/WG) => R_t = 2 at default dims -> 2 rows
++//       per tile (32 tiles / 64 GEMM calls / 32 epilogue launches instead of
++//       64 / 128 / 64).  Same arithmetic and SLM layout as the p67 template,
++//       except that the ConvRot output is written back into sw[] in place (the
++//       group-wise butterfly only touches [g0, g0+gn)) and the quant pass reads
++//       sw[] directly.  The rowwise max is stored in gbuf[0] (g >= 1; the
++//       ConvRot scratch is dead at that point).
++//   (b) compact prologue (KV + MLP): SLM (wg 256 + g 256)*4 = 2,048 B per WG
++//       (p67: (wg + hidden + g)*4 = 23,552 B) => KV R_t = min(98304/256,
++//       98304/56, 131072/2048) = 64 = whole R=64 KV (1 tile: 1 prologue +
++//       1 qkv GEMM + 1 RoPE instead of 13 each); MLP prologue R_t = 2 only
++//       (epilogue SLM dominates) so the prologue kernel itself stays small.
++//       RMSNorm + AdaLN + ConvRot are recomputed group-by-group into gbuf[g]
++//       (the row re-read from x bf16, so no hidden-sized SLM); the rowwise max
++//       uses a relaxed atomic_ref<float>::fetch_max on a device slot.
++//   Both paths are compile/link + ASan --no-gpu (host) validated in Phase 68
++//   only; they are NOT enabled by default (P68_OPT_TILE unset = p67 behaviour).
++// ---------------------------------------------------------------------------
++namespace {
++template <typename TIn>
++sycl::event launch_fused_mlp_epilogue_tile_compact_impl(
++    queue& q, const TIn* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    using T = TIn;
++    const int32_t g = (group_size > 0) ? group_size : ffn;
++    const size_t wg_size = 256;
++    // SLM per WG: swbuf[ffn] f32 + groupbuf[g] f32  = (ffn+g)*4 = 58,368 B
++    const size_t slm_per_wg = static_cast<size_t>(ffn) + static_cast<size_t>(g);
++    return q.submit([&](handler& h) {
++        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * slm_per_wg), h);
++        h.parallel_for(
++            nd_range<1>(range<1>(static_cast<size_t>(rows) * wg_size), range<1>(wg_size)),
++            [=](nd_item<1> item) {
++                auto wg = item.get_group();
++                const size_t lid = wg.get_local_id()[0];
++                const size_t wid = wg.get_group_id()[0];  // row index [0,rows)
++                if (wid >= static_cast<size_t>(rows)) return;
++                const T* fc1r = fc1_out + static_cast<size_t>(wid) * static_cast<size_t>(2 * ffn);
++                float* base = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * slm_per_wg;
++                float* sw = base;                              // [ffn] f32 (SwiGLU)
++                float* gbuf = sw + static_cast<size_t>(ffn);   // [g] f32 (ConvRot scratch)
++                int8_t* sq8r = sq8_out + static_cast<size_t>(wid) * static_cast<size_t>(ffn);
++
++                // ---- 1) SwiGLU: silu(gate[k]) * up[k] -> sw[k] ----
++                const int32_t ffn_per_wi = (ffn + static_cast<int32_t>(wg_size) - 1) / static_cast<int32_t>(wg_size);
++                const int32_t ffn_start = static_cast<int32_t>(lid) * ffn_per_wi;
++                const int32_t ffn_end = std::min(ffn_start + ffn_per_wi, ffn);
++                for (int32_t k = ffn_start; k < ffn_end; ++k) {
++                    float gv = static_cast<float>(fc1r[k]);
++                    float uv = static_cast<float>(fc1r[static_cast<size_t>(ffn) + k]);
++                    sw[k] = (gv / (1.0f + std::exp(-gv))) * uv;
++                }
++                sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                // ---- 2) ConvRot per group on sw, IN PLACE ----
++                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                for (int32_t g0 = 0; g0 < ffn; g0 += g) {
++                    int32_t gn = std::min(g, ffn - g0);
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        gbuf[j] = sw[g0 + j];
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    if (lid == 0) {
++                        for (int32_t len = 1; len < gn; len *= 2) {
++                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                                for (int32_t j = 0; j < len; ++j) {
++                                    float a = gbuf[i + j], b = gbuf[i + j + len];
++                                    gbuf[i + j] = a + b;
++                                    gbuf[i + j + len] = a - b;
++                                }
++                            }
++                        }
++                        for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                }
++                // ---- 3) rowwise max |sw| (lane 0 serial scan) -> gbuf[0] ----
++                if (lid == 0) {
++                    float mmax = 0.0f;
++                    for (int32_t k = 0; k < ffn; ++k) {
++                        float m = std::fabs(sw[k]);
++                        if (m > mmax) mmax = m;
++                    }
++                    gbuf[0] = mmax;
++                }
++                sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                float row_max = gbuf[0];
++                // ---- 4) rowwise int8 quant from sw -> sq8_out ----
++                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                sq_scale_out[static_cast<size_t>(wid)] = sc;
++                for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
++                    float qv = std::nearbyint(sw[k] / sc);
++                    if (qv > 127.0f) qv = 127.0f;
++                    if (qv < -127.0f) qv = -127.0f;
++                    sq8r[k] = static_cast<int8_t>(qv);
++                }
++            });
++    });
++}
++}  // namespace (PHASE68 epilogue compact)
++
++// PHASE68 entry points (P68_OPT_TILE=1; default off).
++sycl::event launch_fused_mlp_epilogue_tile_f32in_compact(
++    queue& q, const float* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    return launch_fused_mlp_epilogue_tile_compact_impl<float>(
++        q, fc1_out, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
++}
++sycl::event launch_fused_mlp_epilogue_tile_bf16in_compact(
++    queue& q, const __hip_bfloat16* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    return launch_fused_mlp_epilogue_tile_compact_impl<__hip_bfloat16>(
++        q, fc1_out, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
++}
++
++// ---------------------------------------------------------------------------
++// PHASE68 compact prologue (P68_OPT_TILE=1; default off): SLM = (wg_size + g)
++// floats per WG = 2,048 B at default dims (no hidden-sized rowbuf).  Arithmetic
++// is the p67 prologue's: RMSNorm (double accum, wg reduction) + per-row AdaLN
++// mod -> ConvRot per group (in gbuf[g]) -> rowwise max |convrot| -> int8 quant
++// (nearbyint, clamp +-127).  The row values after AdaLN are recomputed from x
++// (bf16) + norm_w + shift/scale per group pass instead of living in SLM.
++// rowwise max: atomic_ref<float, relaxed, device, global>::fetch_max on a
++// device slot (no fp atomic support macro needed for a plain max; the
++// standard atomic_ref<float> is used as in the p68 trivial probe).
++// ---------------------------------------------------------------------------
++namespace {
++static inline float p68_g_maxf(float a, float b) { return a > b ? a : b; }
++}  // namespace
++sycl::event launch_fused_prologue_tile_compact(
++    queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
++    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift_table,
++    const __hip_bfloat16* scale_table, const int32_t* mod_row,
++    int32_t row_offset, const __hip_bfloat16* /*gate*/,
++    int32_t R, int32_t K, int32_t group_size, float eps) {
++    using T = __hip_bfloat16;
++    const int32_t g = (group_size > 0) ? group_size : K;
++    const size_t wg_size = 256;
++    // SLM per WG: reduce[wg_size] + gbuf[g] (f32) = (256 + g) * 4 = 2,048 B
++    const size_t slm_per_wg = wg_size + static_cast<size_t>(g);
++    // rowwise max slot(s): one float per row, caller-provided?  No: use a
++    // local device scratch allocated per launch via malloc_device (tiny: R
++    // floats) and freed after the submit; R*4 B = 256 B at R=64.
++    // NOTE: malloc_device/free are host calls around the submit (event wait is
++    // done by the wrapper after the kernel).
++    float* d_rmax = sycl::malloc_device<float>(static_cast<size_t>(R), q);
++    if (!d_rmax) {
++        // fall back to a no-op failure event (the wrapper treats a null slot as
++        // no-op; allocations in the wrapper already succeeded so this is rare)
++        return q.submit([&](handler&) {});
++    }
++    sycl::event ev = q.submit([&](handler& h) {
++        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(R) * slm_per_wg), h);
++        h.parallel_for(
++            nd_range<1>(range<1>(static_cast<size_t>(R) * wg_size), range<1>(wg_size)),
++            [=](nd_item<1> item) {
++                auto wg = item.get_group();
++                const size_t lid = wg.get_local_id()[0];
++                const size_t wid = wg.get_group_id()[0];  // row index [0,R)
++                if (wid >= static_cast<size_t>(R)) return;
++                const T* xr = x + static_cast<size_t>(wid) * K;
++                float* base = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * slm_per_wg;
++                float* reduce = base;                          // [wg_size]
++                float* gbuf = reduce + wg_size;                // [g]
++
++                // ---- pass 1: RMSNorm sum-of-squares (double accum), wg reduce ----
++                double sq_partial = 0.0;
++                for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
++                    float v = static_cast<float>(xr[c]);
++                    sq_partial += static_cast<double>(v) * v;
++                }
++                float sq_total = wg_sum_reduce(item, reduce, static_cast<float>(sq_partial));
++                float inv_std = 0.0f;
++                if (lid == 0) {
++                    inv_std = static_cast<float>(1.0 / std::sqrt(static_cast<double>(sq_total) / K + eps));
++                    reduce[0] = inv_std;
++                    // init the rowwise max slot for this row (relaxed store)
++                    auto am = atomic_ref<float, memory_order::relaxed,
++                                          memory_scope::device,
++                                          access::address_space::global_space>(d_rmax[wid]);
++                    am.store(0.0f);
++                }
++                sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                inv_std = reduce[0];
++
++                const int32_t mr = mod_row[row_offset + static_cast<int32_t>(wid)];
++                const bool use_zero_row = (mr < 0);
++                const size_t tab = use_zero_row ? 0 : static_cast<size_t>(mr) * static_cast<size_t>(K);
++                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                // ---- pass 2+3: per group: AdaLN mod (recomputed from x) + ConvRot ----
++                for (int32_t g0 = 0; g0 < K; g0 += g) {
++                    int32_t gn = std::min(g, K - g0);
++                    // each WI loads its chunk of modded values into gbuf
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        const int32_t c = g0 + j;
++                        float rb;
++                        if (use_zero_row) {
++                            rb = 0.0f;
++                        } else {
++                            float v = static_cast<float>(xr[c]);
++                            float nrm = (v * inv_std) * static_cast<float>(norm_w[c]);
++                            float s = static_cast<float>(scale_table[tab + c]);
++                            float sh = static_cast<float>(shift_table[tab + c]);
++                            rb = nrm * (1.0f + s) + sh;
++                        }
++                        gbuf[j] = rb;
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    if (lid == 0) {
++                        for (int32_t len = 1; len < gn; len *= 2) {
++                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                                for (int32_t j = 0; j < len; ++j) {
++                                    float a = gbuf[i + j], b = gbuf[i + j + len];
++                                    gbuf[i + j] = a + b;
++                                    gbuf[i + j + len] = a - b;
++                                }
++                            }
++                        }
++                        for (int32_t j = 0; j < gn; ++j) gbuf[j] *= inv_sqrt_g;
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    // per-group max |convrot| -> global atomic max (relaxed)
++                    float lmax = 0.0f;
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
++                        lmax = p68_g_maxf(lmax, std::fabs(gbuf[j]));
++                    if (lmax > 0.0f) {
++                        auto am = atomic_ref<float, memory_order::relaxed,
++                                              memory_scope::device,
++                                              access::address_space::global_space>(d_rmax[wid]);
++                        am.fetch_max(lmax);
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                }
++                sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                float row_max = 0.0f;
++                {
++                    auto am = atomic_ref<float, memory_order::relaxed,
++                                          memory_scope::device,
++                                          access::address_space::global_space>(d_rmax[wid]);
++                    row_max = am.load();
++                }
++                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                if (lid == 0) qscale[static_cast<size_t>(wid)] = sc;
++                // ---- pass 4: re-run ConvRot group-by-group and quantize ----
++                int8_t* qr = qi8 + static_cast<size_t>(wid) * K;
++                for (int32_t g0 = 0; g0 < K; g0 += g) {
++                    int32_t gn = std::min(g, K - g0);
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        const int32_t c = g0 + j;
++                        float rb;
++                        if (use_zero_row) {
++                            rb = 0.0f;
++                        } else {
++                            float v = static_cast<float>(xr[c]);
++                            float nrm = (v * inv_std) * static_cast<float>(norm_w[c]);
++                            float s = static_cast<float>(scale_table[tab + c]);
++                            float sh = static_cast<float>(shift_table[tab + c]);
++                            rb = nrm * (1.0f + s) + sh;
++                        }
++                        gbuf[j] = rb;
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    if (lid == 0) {
++                        for (int32_t len = 1; len < gn; len *= 2) {
++                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                                for (int32_t j = 0; j < len; ++j) {
++                                    float a = gbuf[i + j], b = gbuf[i + j + len];
++                                    gbuf[i + j] = a + b;
++                                    gbuf[i + j + len] = a - b;
++                                }
++                            }
++                        }
++                        for (int32_t j = 0; j < gn; ++j) gbuf[j] *= inv_sqrt_g;
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        float qv = std::nearbyint(gbuf[j] / sc);
++                        if (qv > 127.0f) qv = 127.0f;
++                        if (qv < -127.0f) qv = -127.0f;
++                        qr[g0 + j] = static_cast<int8_t>(qv);
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                }
++            });
++    });
++    // free the tiny max slot after the kernel completes (the wrapper waits on
++    // the event via ev.wait() before returning, so this is safe).
++    ev.wait();
++    sycl::free(d_rmax, q);
++    return ev;
++}
++
+ // 5) Fused final tile: modulate(fp32) + linear proj [R,hidden]x[out_dim,hidden]
+ //    -> f32 out [R,out_dim]. One work-item per output element.
+ //

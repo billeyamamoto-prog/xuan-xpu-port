@@ -1,0 +1,20 @@
+--- a/xpu-pipeline/src/pipeline_stages.cpp	2026-12-24 13:47:21.617787129 +0800
++++ b/xpu-pipeline/src/pipeline_stages.cpp	2026-12-24 15:06:08.667581045 +0800
+@@ -31,6 +31,8 @@
+     return true;
+ }
+ 
++}  // namespace
++
+ const char* stage_name(StageKind k) {
+     switch (k) {
+         case StageKind::StageA_Encode: return "stage_a_encode";
+@@ -42,8 +44,6 @@
+     return "unknown";
+ }
+ 
+-}  // namespace
+-
+ // ===========================================================================
+ // 0. Device resource config
+ // ===========================================================================

@@ -1,0 +1,21 @@
+--- a/src/xpu_p57_fused_small_test.cpp
++++ b/src/xpu_p57_fused_small_test.cpp
+@@ -700,11 +700,18 @@
+         else if (!std::strcmp(argv[i], "--bf16-fc1")) cc.f32_fc1 = false;                                 // PHASE67 (p66 bf16 fc1 output)
+     }
+     { const char* p = std::getenv("P66_PROFILE"); cc.profile = (p && p[0] != '\0' && p[0] != '0'); }
++    { const char* p = std::getenv("P66_PROFILE_VERBOSE"); if (p && p[0] != '\0' && p[0] != '0') cc.profile = true; }  // PHASE68
+     { const char* x = std::getenv("P66_SCALAR_GEMM"); if (x && x[0] == '1') cc.xmx_gemm = false; }
+     { const char* x = std::getenv("P67_F32_FC1_OUT"); if (x && x[0] == '0') cc.f32_fc1 = false; }
+     cc.no_gpu = no_gpu;
+     std::printf("[harness] asan_build=%d no_gpu=%d run_mlp=%d suite=%d R=%d\n",
+                 (int)g_asan_build, (int)no_gpu, (int)cc.run_mlp, (int)suite, cc.R);
++    // PHASE68 (profiling only): report the profile env switches (default off = p67 behaviour).
++    {
++        auto envon = [](const char* n) { const char* p = std::getenv(n); return (p && p[0] != '\0' && p[0] != '0') ? 1 : 0; };
++        std::printf("[harness] profile p66_profile=%d p66_profile_verbose=%d p66_profile_main=%d\n",
++                    (int)cc.profile, envon("P66_PROFILE_VERBOSE"), envon("P66_PROFILE_MAIN"));
++    }
+     if (!no_gpu) {
+         // Fail-closed (redesign A): never run the device path under ASan.
+         // The 240 s incident ran the ASan/-O0 binary on the GPU; DeviceSanitizer

@@ -1,0 +1,16 @@
+diff -ruN a/xpu-qwen3vl-encoder/CMakeLists.txt b/xpu-qwen3vl-encoder/CMakeLists.txt
+--- a/xpu-qwen3vl-encoder/CMakeLists.txt	2026-12-23 02:37:41.000000000 +0000
++++ b/xpu-qwen3vl-encoder/CMakeLists.txt	2026-12-23 04:05:19.000000000 +0000
+@@ -7,9 +7,9 @@
+ # ---------------------------------------------------------------------------
+ # Optional XMX fast-path dependency. When XPU_USE_XMX_KERNELS=ON, add the
+ # xpu-xmx-kernels include dir and compile its host reference source so TE can
+-// delegate QKV/gate/up/down/o_proj GEMMs and RMSNorm+RoPE to XmxKernels
+-// joint_matrix/oneDNN. Scalar SYCL remains the default fallback.
+-// ---------------------------------------------------------------------------
++# delegate QKV/gate/up/down/o_proj GEMMs and RMSNorm+RoPE to XmxKernels
++# joint_matrix/oneDNN. Scalar SYCL remains the default fallback.
++# ---------------------------------------------------------------------------
+ option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" OFF)
+ 
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")

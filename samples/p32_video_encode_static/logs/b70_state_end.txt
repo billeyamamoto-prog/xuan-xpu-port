@@ -1,0 +1,10 @@
+Phase 32 (item 110) end state (UTC 2026-12-24 04:55):
+ 04:55:47 up 1 day, 12:15,  2 users,  load average: 0.32, 0.38, 0.46
+zombie=0
+healthy=3
+reset=26
+oops=0
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+/tmp/xuan-xpu-p32

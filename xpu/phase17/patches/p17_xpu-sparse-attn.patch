@@ -1,0 +1,99 @@
+diff -ruN '--exclude=*.tar.gz' xpu-sparse-attn/src/attn_sparse_xpu.cpp /tmp/p17snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp
+--- a/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-22 16:12:00.000000000 +0000
++++ b/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 06:56:11.771711117 +0000
+@@ -23,10 +23,18 @@
+ #include "attn_sparse_xpu.hpp"
+ 
+ #include <algorithm>
++#include <bit>
+ #include <cmath>
+ 
++using bf16 = __hip_bfloat16;  // phase 17: kernel source spells the storage type bf16
++
+ namespace xpu_sparse_attn {
+ 
++using std::bit_cast;  // phase 17: kernel source calls bit_cast unqualified
++using std::min;
++using std::max;  // phase 17: kernel source calls unqualified min/max
++
++
+ using namespace sycl;
+ 
+ // ===========================================================================
+@@ -141,17 +149,17 @@
+     int32_t S_q, int32_t S_kv, int32_t H, int32_t D, float attn_scale,
+     float topk_ratio, int32_t topk_min, int32_t topk_cap,
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal,
+-    int32_t NQ, int32_t NK, nd_item<1> it) {
++    int32_t NQ, int32_t NK, nd_item<1> it, handler& cgh) {  // phase 17: handler for local_accessor
+     const int32_t slot = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_slots = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+     const int32_t sub = tid / 32, lane = tid % 32;
+     const auto sg = it.get_sub_group();
+ 
+-    local_accessor<bf16, 2> smem_q{range<2>(64, D), no_init};
+-    local_accessor<bf16, 2> smem_k{range<2>(kBlockTokens, D), no_init};
++    local_accessor<bf16, 2> smem_q{range<2>(64, D), cgh};  // phase 17: SYCL 2020 ctor
++    local_accessor<bf16, 2> smem_k{range<2>(kBlockTokens, D), cgh};
+     // candidate buffer: [topk_cap] value (f32) + [topk_cap] index (f32 as bits)
+-    local_accessor<float, 1> smem_cand{range<1>(kTopkCap * 2), no_init};
++    local_accessor<float, 1> smem_cand{range<1>(kTopkCap * 2), cgh};
+ 
+     for (int32_t idx = slot; idx < H * NQ; idx += num_slots) {
+         const int32_t h = idx / NQ;
+@@ -223,7 +231,7 @@
+         if (sub == 0) {
+             for (int32_t i = lane; i < cand_cnt; i += 32) {
+                 smem_cand[i * 2] = cand_val[i];
+-                smem_cand[i * 2 + 1] = bit_cast<float>(cand_idx[i]);
++                smem_cand[i * 2 + 1] = static_cast<float>(cand_idx[i]);  // phase 17: bit_cast<float>(uint16_t) is ill-formed (size mismatch)
+             }
+         }
+         it.barrier();
+@@ -234,7 +242,7 @@
+         for (int32_t d = 0; d < D; ++d) acc[d] = 0.0f;
+ 
+         for (int32_t i = 0; i < cand_cnt; ++i) {
+-            int32_t kb = static_cast<int32_t>(bit_cast<uint16_t>(smem_cand[i * 2 + 1]));
++            int32_t kb = static_cast<int32_t>(static_cast<uint16_t>(smem_cand[i * 2 + 1]));
+             const int32_t k0 = kb * kBlockTokens;
+             const int32_t klen = max(0, min(kBlockTokens, S_kv - k0));
+             if (klen <= 0) continue;
+@@ -424,20 +432,22 @@
+     const int32_t num_wgs = min(kMaxWorkgroups, max(1, H * NQ));
+     range<1> gws(static_cast<size_t>(num_wgs) * kThreadsPerWG);
+     range<1> lws(kThreadsPerWG);
+-    return q.parallel_for(
+-        nd_range<1>(gws, lws),
+-        [=](nd_item<1> it) {
+-            attn_sparse_fused_kernel(static_cast<const bf16*>(q_bf16), q_stride,
+-                                     static_cast<const bf16*>(k_bf16), k_stride,
+-                                     static_cast<const bf16*>(v_bf16), v_stride,
+-                                     static_cast<bf16*>(out_bf16),
+-                                     static_cast<int64_t>(H) * D,
+-                                     q_blk_mean, k_blk_mean, proxy,
+-                                     S_q, S_kv, H, D, attn_scale,
+-                                     cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
+-                                     cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal,
+-                                     NQ, NK, it);
+-        });
++    return q.submit([&](handler& cgh) {
++        cgh.parallel_for(
++            nd_range<1>(gws, lws),
++            [=, &cgh](nd_item<1> it) {
++                attn_sparse_fused_kernel(static_cast<const bf16*>(q_bf16), q_stride,
++                                         static_cast<const bf16*>(k_bf16), k_stride,
++                                         static_cast<const bf16*>(v_bf16), v_stride,
++                                         static_cast<bf16*>(out_bf16),
++                                         static_cast<int64_t>(H) * D,
++                                         q_blk_mean, k_blk_mean, proxy,
++                                         S_q, S_kv, H, D, attn_scale,
++                                         cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
++                                         cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal,
++                                         NQ, NK, it, cgh);
++            });
++    });
+ }
+ 
+ }  // namespace xpu_sparse_attn

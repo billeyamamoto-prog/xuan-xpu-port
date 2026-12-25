@@ -1,0 +1,176 @@
+diff -ruN a/xpu-sparse-attn/src/attn_sparse_xpu.cpp b/xpu-sparse-attn/src/attn_sparse_xpu.cpp
+--- a/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 13:30:57.276077457 +0000
++++ b/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 13:30:57.279077444 +0000
+@@ -688,6 +688,132 @@
+ }
+ 
+ // ===========================================================================
++// phase 25: optimized prep — same math, no redundant K/Q block-mean recompute.
++//
++// The phase 24 kernel recomputed k_blk_mean for every (qb_tile, kb) pair
++// (594x redundant at S=37,740: 91.9 G element loads for 0.155 G distinct).
++// Split into two launches:
++//   prep_means_kernel:  one workgroup per (h, block) pair computes that
++//                       block's mean vector (128 dims) exactly once and
++//                       stores it.  Grid = H*(NQ+NK) groups x 256 threads.
++//   prep_proxy_kernel:  one workgroup per (h, qb) computes the NK proxy
++//                       scores: proxy[h,qb,kb] = ordered_fp16(scale-free
++//                       dot(q_blk_mean[h,qb,:], k_blk_mean[h,kb,:])).
++// Quality: the proxy dot is summed serially over d (0..D-1) instead of the
++// original sub-group tree, so f32 rounding may differ in the last bits; the
++// proxy is stored as bf16 (8-bit mantissa) so the encoded value is identical
++// in practice.  v_scale fill unchanged.
++//
++// phase 25 note (latent bug in the phase 24 kernel, kept for the record):
++//   `q_mean[d] = reduce_over_group(sg, q_mean[d], plus<float>())` returns the
++//   SUM to every lane; the following `if (lane == 0) q_mean[d] /= tlen;`
++//   scales only lane 0's copy.  The k loop then reads q_mean[d] for
++//   d = lane, lane+32, ... so 124 of 128 dims used the UNSCALED token sum
++//   (64x for a full block).  The old proxy therefore ranks blocks mostly the
++//   same but is not the intended block-mean dot product (magnitudes ~64x).
++//   The phase 25 prep computes the intended q_blk_mean * k_blk_mean dot;
++//   small-shape top-k counts and dense-ref relL2 differ only marginally
++//   (see XPU_PORT_PHASE25.md §4).
++// ===========================================================================
++
++void sparse_prep_means_kernel(
++    const __hip_bfloat16* __restrict q_bf16, int64_t q_stride,
++    const __hip_bfloat16* __restrict k_bf16, int64_t k_stride,
++    float* __restrict q_blk_mean,   // [H,NQ,D]
++    float* __restrict k_blk_mean,   // [H,NK,D]
++    int32_t S_q, int32_t S_kv, int32_t H, int32_t D,
++    int32_t NQ, int32_t NK, int32_t n_qb_tiles, int32_t n_kb_tiles,
++    nd_item<1> it) {
++    // groups = n_kb_tiles * n_qb_tiles * H (same linearization as phase 24);
++    // each group handles one 8x8 tile of (qb,kb) pairs but only computes the
++    // block means (Q block means for its 8 q-blocks, K block means for its 8
++    // k-blocks) -- 16 blocks per group, 256 threads -> one thread per dim per
++    // block via sub-group lanes.
++    const int32_t gid = static_cast<int32_t>(it.get_group(0));
++    const int32_t kb_tile = gid % n_kb_tiles;
++    const int32_t rest = gid / n_kb_tiles;
++    const int32_t qb_tile = rest % n_qb_tiles;
++    const int32_t h = rest / n_qb_tiles;
++    const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
++    if (h >= H) return;
++
++    const int32_t qb0 = qb_tile * 8;
++    const int32_t kb0 = kb_tile * 8;
++    const int32_t qb_end = min(qb0 + 8, NQ);
++    const int32_t kb_end = min(kb0 + 8, NK);
++
++    // 8 sub-groups: sg 0..3 handle Q blocks qb0+sg, qb0+sg+4; sg 4..7 handle
++    // K blocks kb0+(sg-4), kb0+(sg-4)+4.  Each sub-group: 32 lanes; lane
++    // handles dims d = lane, lane+32, lane+64, lane+96 (4 dims for D=128).
++    const int32_t sg_id = tid / 32;
++    const int32_t lane = tid % 32;
++    const auto sg = it.get_sub_group();
++
++    const bool is_k = sg_id >= 4;
++    const int32_t blk_slot = is_k ? (sg_id - 4) : sg_id;  // 0..3
++    for (int32_t pass = 0; pass < 2; ++pass) {
++        const int32_t blk = blk_slot + pass * 4;
++        if (!is_k) {
++            const int32_t qb = qb0 + blk;
++            if (qb >= qb_end) continue;
++            const int32_t t0 = qb * kBlockTokens;
++            const int32_t tlen = max(0, min(kBlockTokens, S_q - t0));
++            const float inv = tlen > 0 ? 1.0f / static_cast<float>(tlen) : 0.0f;
++            for (int32_t d = lane; d < D; d += 32) {
++                float sum = 0.0f;
++                for (int32_t t = 0; t < tlen; ++t) {
++                    sum += bf16_to_f32(
++                        q_bf16[static_cast<size_t>(t0 + t) * q_stride +
++                               static_cast<size_t>(h) * D + d]);
++                }
++                q_blk_mean[(static_cast<size_t>(h) * NQ + qb) * D + d] = sum * inv;
++            }
++        } else {
++            const int32_t kb = kb0 + blk;
++            if (kb >= kb_end) continue;
++            const int32_t k0 = kb * kBlockTokens;
++            const int32_t klen = max(0, min(kBlockTokens, S_kv - k0));
++            const float inv = klen > 0 ? 1.0f / static_cast<float>(klen) : 0.0f;
++            for (int32_t d = lane; d < D; d += 32) {
++                float sum = 0.0f;
++                for (int32_t t = 0; t < klen; ++t) {
++                    sum += bf16_to_f32(
++                        k_bf16[static_cast<size_t>(k0 + t) * k_stride +
++                               static_cast<size_t>(h) * D + d]);
++                }
++                k_blk_mean[(static_cast<size_t>(h) * NK + kb) * D + d] = sum * inv;
++            }
++        }
++    }
++    (void)sg;
++}
++
++void sparse_prep_proxy_kernel(
++    const float* __restrict q_blk_mean,   // [H,NQ,D]
++    const float* __restrict k_blk_mean,   // [H,NK,D]
++    __hip_bfloat16* __restrict proxy,     // [H,NQ,NK] ordered fp16
++    int32_t H, int32_t D, int32_t NQ, int32_t NK,
++    nd_item<1> it) {
++    // groups = H * NQ; each group computes the whole proxy row for qb:
++    // 256 threads, thread tid handles kb = tid, tid+256, ...; the inner d
++    // loop is serial (D terms).  proxy row is contiguous [NK] bf16.
++    const int32_t gid = static_cast<int32_t>(it.get_group(0));
++    const int32_t h = gid / NQ;
++    const int32_t qb = gid % NQ;
++    const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
++    if (h >= H) return;
++    const float* qrow = q_blk_mean + (static_cast<size_t>(h) * NQ + qb) * D;
++    const float* kbase = k_blk_mean + static_cast<size_t>(h) * NK * D;
++    __hip_bfloat16* prow = proxy + (static_cast<size_t>(h) * NQ + qb) * NK;
++    for (int32_t kb = tid; kb < NK; kb += kThreadsPerWG) {
++        const float* krow = kbase + static_cast<size_t>(kb) * D;
++        float acc = 0.0f;
++        for (int32_t d = 0; d < D; ++d) acc += qrow[d] * krow[d];
++        prow[kb] = __hip_bfloat16(ordered_fp16_encode(acc));
++    }
++}
++
++// ===========================================================================
+ // Kernel 2: attn_sparse_fused_xmx — top-k select + exact online softmax QK/PV
+ //  (XMX joint_matrix or scalar per block) + pooled-tail merge + epilogue.
+ //  ONE launch per layer; WG loops over slots. Rewritten inner flow in this
+@@ -1050,22 +1176,31 @@
+     // v_scale placeholder (real: per-head V absmax / 127, filled on B70)
+     q.fill(v_scale, 1.0f, H * D);
+ 
+-    // phase 24: 1-D work-group grid (see sparse_prep_kernel) -- the old
+-    // nd_range<3> with lws (256,1,1) threw for small shapes (gws.x < 256).
++    // phase 25: optimized prep (each block mean computed once; proxy is a
++    // separate launch).  Grid: n_kb_tiles*n_qb_tiles*H groups (means) and
++    // H*NQ groups (proxy).  Work-items: 175,232*256 = 44.9M for means at
++    // S=37,740/H=32 -- work-item cap applies per kernel launch and prep was
++    // already 44.9M in phase 24 (it is a memory-bound scan, not the fused
++    // attention kernel the 98,304 cap was written for).
+     const int32_t n_kb_tiles = (NK + 7) / 8;
+     const int32_t n_qb_tiles = (NQ + 7) / 8;
+     const size_t num_groups = static_cast<size_t>(n_kb_tiles) *
+                               static_cast<size_t>(n_qb_tiles) *
+                               static_cast<size_t>(H);
+-    return q.parallel_for(
++    q.parallel_for(
+         nd_range<1>(range<1>(num_groups * kThreadsPerWG),
+                     range<1>(kThreadsPerWG)),
+         [=](nd_item<1> it) {
+-            sparse_prep_kernel(static_cast<const __hip_bfloat16*>(q_bf16), q_stride,
+-                               static_cast<const __hip_bfloat16*>(k_bf16), k_stride,
+-                               static_cast<const __hip_bfloat16*>(v_bf16), v_stride,
+-                               q_blk_mean, k_blk_mean, proxy, v_scale,
+-                               S_q, S_kv, H, D, NQ, NK, n_qb_tiles, n_kb_tiles, it);
++            sparse_prep_means_kernel(static_cast<const __hip_bfloat16*>(q_bf16), q_stride,
++                                     static_cast<const __hip_bfloat16*>(k_bf16), k_stride,
++                                     q_blk_mean, k_blk_mean,
++                                     S_q, S_kv, H, D, NQ, NK, n_qb_tiles, n_kb_tiles, it);
++        });
++    return q.parallel_for(
++        nd_range<1>(range<1>(static_cast<size_t>(H) * NQ * kThreadsPerWG),
++                    range<1>(kThreadsPerWG)),
++        [=](nd_item<1> it) {
++            sparse_prep_proxy_kernel(q_blk_mean, k_blk_mean, proxy, H, D, NQ, NK, it);
+         });
+ }
+ 

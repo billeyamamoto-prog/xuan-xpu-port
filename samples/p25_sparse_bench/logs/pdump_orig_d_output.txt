@@ -1,0 +1,2 @@
+proxy n=4 nz=4 hash=ea5a56711eb7a3b0 first8=3fb7 bee0 bf84 c040 
+means hash=4ddef4b027d0194b first=-0.115816

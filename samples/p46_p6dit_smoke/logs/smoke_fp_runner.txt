@@ -1,0 +1,58 @@
+--- preflight ---
+== 2026-12-24T06:33:04Z ==
+-- uptime:
+ 14:33:04 up 1 day, 21:52,  3 users,  load average: 0.88, 0.68, 0.61
+-- engine resets:
+0
+-- Oops:
+0
+-- zombies:
+0
+-- owner containers:
+open-webui Up 46 hours (healthy)
+artex-artex-gateway-1 Up 46 hours
+artex-artex-1 Up 46 hours
+artex-postgres-1 Up 46 hours (healthy)
+artex-docker-socket-proxy-1 Up 46 hours (healthy)
+juice-shop Up 46 hours
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Temperature       Tile 0: avg: 46, min: 46, max: 46, current: 46                
+  GPU Memory Read (kB/s)       Tile 0: avg: 519, min: 519, max: 519, current: 519            
+  GPU Memory Write (kB/s)      Tile 0: avg: 5261, min: 5261, max: 5261, current: 5261        
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+--- smoke rc=0 elapsed=18.309623724 s ---
+[smoke] runtime available=1
+[smoke] probe ok (plan_device_bytes=21541945344, 20.06 GiB)
+[smoke] stage/open ok in 14125.7 ms (rope_inv_freq_ok=1)
+[smoke] forward ok in 4049.9 ms: video[512] finite=1 maxabs=3.2604e+01 rms=7.9490e+00; audio[128] finite=1 maxabs=1.1718e+01 rms=2.3574e+00
+[smoke] aout[0..3]=0.371606 0.47835 0.391904 3.40215 out[0..3]=-12.8958 2.46658 -16.6614 1.73702
+[smoke] rope tables: cos[528] sin[528] text_cos[144] text_rope_uploaded=1
+[smoke] done (rc 0)
+--- postflight ---
+== 2026-12-24T06:33:22Z ==
+-- uptime:
+ 14:33:22 up 1 day, 21:53,  3 users,  load average: 0.91, 0.70, 0.61
+-- engine resets:
+0
+-- Oops:
+0
+-- zombies:
+0
+-- owner containers:
+open-webui Up 46 hours (healthy)
+artex-artex-gateway-1 Up 46 hours
+artex-artex-1 Up 46 hours
+artex-postgres-1 Up 46 hours (healthy)
+artex-docker-socket-proxy-1 Up 46 hours (healthy)
+juice-shop Up 46 hours
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+== gate: resets 0 -> 0, Oops 0 -> 0, rc=0 ==
+GATE: PASS

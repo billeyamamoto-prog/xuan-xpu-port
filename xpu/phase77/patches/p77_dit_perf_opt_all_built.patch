@@ -1,0 +1,509 @@
+--- a/src/dit_perf_opt.cpp
++++ b/src/dit_perf_opt.cpp
+@@ -630,32 +630,34 @@
+     }
+ }
+ 
+-// FIX: the delivered function L2-normalized each group and applied a SINGLE
+-// 2-element butterfly — that is not the ConvRot rotation. Ground truth
+-// (tela_rocm_ref/weights.py hadamard()): H256 = 4th Kronecker power of
+-// H4/2 (rows scaled by 1/2), applied as x*H per 256-wide group — equivalently
+-// the standard log2(G)-stage butterfly with 1/sqrt(G) normalization, which is
+-// what the validated XPU kernels implement. The kron(H4/2) row order equals
+-// the standard butterfly order up to a permutation; the B70 parity gate
+-// (fused-vs-dense relL2 per layer) is the authority — if the permutation
+-// differs from the checkpoint basis the relL2 gate fails loudly.
+-static void hadamard_convrot_f32(float* w, int32_t n, int32_t group) {
++// PHASE77: radix-4 Kronecker H4^d ConvRot, matching p10 validated dense
++// ESIMD prologue (fused_prologue_esimd.cpp radix4_stage: a+b+c-d,
++// a+b-c+d, a-b+c+d, -a+b+c+d; stride 1,4,16,64 for group=256; 1/sqrt(G)).
++// The previous radix-2 in-place butterfly was NOT permutation-equivalent to
++// this transform (Phase 76 parity gate FAIL k relL2 1.396 / v 1.308 /
++// delta 1.562 vs dense).  Quant contract (p10 validated):
++//   scale = max(row_absmax/127, 1e-30), q = clamp(rint(v/scale), -127, 127)
++//   (round-half-EVEN, std::nearbyint).
++static void radix4_convrot_f32(float* w, int32_t n, int32_t group) {
+     if (group <= 1) return;
+     const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(group));
+     for (int32_t g0 = 0; g0 < n; g0 += group) {
+         const int32_t gn = std::min(group, n - g0);
+         if ((gn & (gn - 1)) != 0) return;  // fail: non-power-of-two group
+-        for (int32_t len = 1; len < gn; len *= 2) {
+-            for (int32_t i = g0; i + 2 * len <= g0 + gn; i += 2 * len) {
+-                for (int32_t j = 0; j < len; ++j) {
+-                    const float a = w[i + j];
+-                    const float b = w[i + j + len];
+-                    w[i + j] = a + b;
+-                    w[i + j + len] = a - b;
+-                }
++        float* seg = w + g0;
++        for (int32_t stride = 1; stride < gn; stride *= 4) {
++            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                const float a = seg[base + 0 * stride];
++                const float b = seg[base + 1 * stride];
++                const float c = seg[base + 2 * stride];
++                const float d = seg[base + 3 * stride];
++                seg[base + 0 * stride] = a + b + c - d;
++                seg[base + 1 * stride] = a + b - c + d;
++                seg[base + 2 * stride] = a - b + c + d;
++                seg[base + 3 * stride] = -a + b + c + d;
+             }
+         }
+-        for (int32_t j = 0; j < gn; ++j) w[g0 + j] *= inv_sqrt_g;
++        for (int32_t j = 0; j < gn; ++j) seg[j] *= inv_sqrt_g;
+     }
+ }
+ 
+@@ -667,7 +669,8 @@
+             float v = std::abs(in[r * cols + c]);
+             if (v > mx) mx = v;
+         }
+-        float sc = (mx > 0.0f) ? mx / 127.0f : 1.0f;
++        float sc = mx / 127.0f;
++        if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+         scale_out[r] = sc;
+         const float* src = in + static_cast<size_t>(r) * cols;
+         int8_t* dst = out + static_cast<size_t>(r) * cols;
+@@ -776,7 +779,7 @@
+             const float sh = static_cast<float>(sh_row[c]);
+             dst[c] = nrm * (1.0f + s) + sh;   // NO gate here (validated order)
+         }
+-        hadamard_convrot_f32(dst, hidden, group);
++        radix4_convrot_f32(dst, hidden, group);
+         rowwise_quant_i8(qi8.data() + static_cast<size_t>(r) * hidden,
+                          &qscale[r], dst, 1, hidden);
+     }
+@@ -807,23 +810,30 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                float qv = qh[d] * q_inv * static_cast<float>(w.qn[d]);
+-                float kv = kh[d] * k_inv * static_cast<float>(w.kn[d]);
++                // PHASE77: dense p13d vendor-matching bf16-intermediate arithmetic
++                // (norm output bf16, cos/sin bf16, x*c bf16, add f32, f16 out)
++                float qv = (float)(__hip_bfloat16)((qh[d] * q_inv) * static_cast<float>(w.qn[d]));
++                float kv = (float)(__hip_bfloat16)((kh[d] * k_inv) * static_cast<float>(w.kn[d]));
+                 if (d < half_rot) {
+-                    const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                    const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                    const float q0 = qv, q1 = qh[d + half_rot] * q_inv *
+-                                        static_cast<float>(w.qn[d + half_rot]);
+-                    const float k0 = kv, k1 = kh[d + half_rot] * k_inv *
+-                                        static_cast<float>(w.kn[d + half_rot]);
+-                    qv = q0 * c - q1 * sn;
+-                    kv = k0 * c - k1 * sn;
++                    const float c = cosf ? (float)(__hip_bfloat16)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                    const float sn = sinf ? (float)(__hip_bfloat16)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                    const float q1 = (float)(__hip_bfloat16)((qh[d + half_rot] * q_inv) *
++                                        static_cast<float>(w.qn[d + half_rot]));
++                    const float k1 = (float)(__hip_bfloat16)((kh[d + half_rot] * k_inv) *
++                                        static_cast<float>(w.kn[d + half_rot]));
++                    const float qp0 = (float)(__hip_bfloat16)(qv * c);
++                    const float kp0 = (float)(__hip_bfloat16)(kv * c);
++                    const float qp1 = (float)(__hip_bfloat16)(q1 * c);
++                    const float kp1 = (float)(__hip_bfloat16)(k1 * c);
++                    const float q0v = qv, k0v = kv;   // pre-rope bf16 values
++                    qv = qp0 + q1 * (-sn);
++                    kv = kp0 + k1 * (-sn);
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                     k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(q0 * sn + q1 * c);
++                        (__hip_half)(qp1 + q0v * sn);
+                     k_persistent[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(k0 * sn + k1 * c);
++                        (__hip_half)(kp1 + k0v * sn);
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+@@ -889,7 +899,7 @@
+             dst[c] = nrm * (1.0f + static_cast<float>(sc_row[c])) +
+                      static_cast<float>(sh_row[c]);
+         }
+-        hadamard_convrot_f32(dst, hidden, group);
++        radix4_convrot_f32(dst, hidden, group);
+         rowwise_quant_i8(qi8.data() + static_cast<size_t>(r) * hidden,
+                          &qscale[r], dst, 1, hidden);
+     }
+@@ -912,7 +922,7 @@
+     std::vector<int8_t> fc2_i8(static_cast<size_t>(R) * ffn);
+     std::vector<float> fc2_scale(static_cast<size_t>(R));
+     for (int32_t r = 0; r < R; ++r) {
+-        hadamard_convrot_f32(swiglu_f32.data() + static_cast<size_t>(r) * ffn, ffn, group);
++        radix4_convrot_f32(swiglu_f32.data() + static_cast<size_t>(r) * ffn, ffn, group);
+         rowwise_quant_i8(fc2_i8.data() + static_cast<size_t>(r) * ffn,
+                          &fc2_scale[r],
+                          swiglu_f32.data() + static_cast<size_t>(r) * ffn, 1, ffn);
+@@ -1795,27 +1805,33 @@
+ // other lanes get 0. Caller broadcasts if needed.
+ // slm must point to at least local_range elements of scratch.
+ // ---------------------------------------------------------------------------
+-// PHASE71: ConvRot butterfly over SLM gbuf[0,gn) with every lane handling
+-// assigned pairs per stage (log2(gn) stages, work-group barrier between
+-// stages).  Same stage order and same (a+b)/(a-b) pairs as the lane0 serial
+-// loop (stage len doubles; pairs (i+j, i+j+len)); a non-power-of-2 gn stops
+-// at the same len < gn bound.  gbuf must hold gn floats; barriers included.
++// PHASE77: radix-4 Kronecker H4^d ConvRot over SLM gbuf[0,gn) with every lane
++// handling assigned quads per stage (stride 1,4,16,..., work-group barrier
++// between stages).  Same transform as p10 validated dense ESIMD radix4_stage
++// (a+b+c-d, a+b-c+d, a-b+c+d, -a+b+c+d) and same stride order as the lane-0
++// serial loop; a non-power-of-2 gn stops at the same stride < gn bound.
++// gbuf must hold gn floats; barriers included.  (PHASE71 version was the
++// radix-2 butterfly; Phase 76 parity gate showed it is NOT equivalent to the
++// model's ConvRot -> every WG-parallel ConvRot now uses this radix-4 helper.)
+ static inline void p71_butterfly_wg(nd_item<1> item, float* gbuf, int32_t gn,
+                                     size_t lid, size_t wg_size) {
+     auto wg = item.get_group();
+-    for (int32_t len = 1; len < gn; len *= 2) {
+-        // flattened pair index: pair p belongs to block b = (p/len)*(2*len),
+-        // offset j = p%len.  Stage len has (gn/(2*len))*len pairs (gn is a
+-        // power of two at default dims, so / and % are shifts/masks).
+-        const int32_t npairs = (gn / (2 * len)) * len;
+-        for (int32_t p = static_cast<int32_t>(lid); p < npairs; p += static_cast<int32_t>(wg_size)) {
+-            const int32_t b = (p / len) * (2 * len);
+-            const int32_t j = p - (b / (2 * len)) * len;
+-            const int32_t i0 = b + j;
+-            const float a = gbuf[i0];
+-            const float bb = gbuf[i0 + len];
+-            gbuf[i0] = a + bb;
+-            gbuf[i0 + len] = a - bb;
++    for (int32_t stride = 1; stride < gn; stride *= 4) {
++        // flattened quad index: quad q belongs to block b = (q*4*stride),
++        // member m = (q % stride).  Stage stride has (gn/(4*stride))*stride quads.
++        const int32_t nquads = (gn / (4 * stride)) * stride;
++        for (int32_t q = static_cast<int32_t>(lid); q < nquads; q += static_cast<int32_t>(wg_size)) {
++            const int32_t b = (q / stride) * (4 * stride);
++            const int32_t m = q - (b / (4 * stride)) * stride;
++            const int32_t i0 = b + m;
++            const float a = gbuf[i0 + 0 * stride];
++            const float bb = gbuf[i0 + 1 * stride];
++            const float c = gbuf[i0 + 2 * stride];
++            const float d = gbuf[i0 + 3 * stride];
++            gbuf[i0 + 0 * stride] = a + bb + c - d;
++            gbuf[i0 + 1 * stride] = a + bb - c + d;
++            gbuf[i0 + 2 * stride] = a - bb + c + d;
++            gbuf[i0 + 3 * stride] = -a + bb + c + d;
+         }
+         sycl::group_barrier(wg, sycl::memory_scope::work_group);
+     }
+@@ -1952,13 +1968,17 @@
+                             rowbuf[g0 + j] = gbuf[j] * inv_sqrt_g;
+                         sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                     } else if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) rowbuf[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -1988,7 +2008,8 @@
+                 if (!p71_par) row_max = reduce[0];
+ 
+                 // ---- pass 5: rowwise int8 quant (round-half-EVEN) -> qi8 ----
+-                float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                float sc = row_max / 127.0f;
++                if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 qscale[static_cast<size_t>(wid)] = sc;
+                 int8_t* qr = qi8 + static_cast<size_t>(wid) * K;
+                 for (int32_t c = static_cast<int32_t>(lid); c < K; c += static_cast<int32_t>(wg_size)) {
+@@ -2130,22 +2151,34 @@
+                     const float k_inv = static_cast<float>(
+                         1.0 / std::sqrt(ksum / static_cast<double>(D) + kRmsEps));
+                     // ---- lanes over dims: rmsnorm + rope + gather ----
++                    // PHASE77 (reconcile): match the dense p13d vendor-matching
++                    // arithmetic exactly (validated in p10 dense rope): the
++                    // RMSNorm output is materialised to bf16 first, cos/sin are
++                    // bf16, x*c is rounded to bf16, the addcmul happens in f32
++                    // and rounds once to the f16 output.  Previous f32-only
++                    // norm/rope differed by ~3-4 f16 ulp on k/q (parity gate
++                    // k relL2 3.24e-3; v was 2.07e-4 because v has no rope).
+                     for (int32_t d = static_cast<int32_t>(lid); d < D; d += static_cast<int32_t>(wg_size)) {
+-                        const float qv0 = qrow[d] * q_inv * static_cast<float>(qn[d]);
+-                        const float kv0 = krow[d] * k_inv * static_cast<float>(kn[d]);
++                        // bf16-materialised RMSNorm outputs (dense order: (v*rstd)*nw, bf16)
++                        const float qv0 = (float)(T)((qrow[d] * q_inv) * static_cast<float>(qn[d]));
++                        const float kv0 = (float)(T)((krow[d] * k_inv) * static_cast<float>(kn[d]));
+                         if (d < half_rot) {
+-                            const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                            const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                            const float q1 = qrow[d + half_rot] * q_inv *
+-                                             static_cast<float>(qn[d + half_rot]);
+-                            const float k1 = krow[d + half_rot] * k_inv *
+-                                             static_cast<float>(kn[d + half_rot]);
+-                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qv0 * c - q1 * sn);
+-                            k_out[orow * inner + hh * D + d] = (__hip_half)(kv0 * c - k1 * sn);
++                            const float c = cosf ? (float)(T)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                            const float sn = sinf ? (float)(T)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                            const float q1 = (float)(T)((qrow[d + half_rot] * q_inv) *
++                                                        static_cast<float>(qn[d + half_rot]));
++                            const float k1 = (float)(T)((krow[d + half_rot] * k_inv) *
++                                                        static_cast<float>(kn[d + half_rot]));
++                            const float qp0 = (float)(T)(qv0 * c);
++                            const float kp0 = (float)(T)(kv0 * c);
++                            const float qp1 = (float)(T)(q1 * c);
++                            const float kp1 = (float)(T)(k1 * c);
++                            q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)(qp0 + q1 * (-sn));
++                            k_out[orow * inner + hh * D + d] = (__hip_half)(kp0 + k1 * (-sn));
+                             q_out[static_cast<size_t>(r) * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(qv0 * sn + q1 * c);
++                                (__hip_half)(qp1 + qv0 * sn);
+                             k_out[orow * inner + hh * D + d + half_rot] =
+-                                (__hip_half)(kv0 * sn + k1 * c);
++                                (__hip_half)(kp1 + kv0 * sn);
+                         } else if (d >= kRotDim) {
+                             q_out[static_cast<size_t>(r) * inner + hh * D + d] = (__hip_half)qv0;
+                             k_out[orow * inner + hh * D + d] = (__hip_half)kv0;
+@@ -2175,21 +2208,26 @@
+             const float k_inv = static_cast<float>(
+                 1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+-                const float qv = qrow[d] * q_inv * static_cast<float>(qn[d]);
+-                const float kv = krow[d] * k_inv * static_cast<float>(kn[d]);
++                // PHASE77: dense p13d vendor-matching bf16-intermediate arithmetic
++                const float qv = (float)(T)((qrow[d] * q_inv) * static_cast<float>(qn[d]));
++                const float kv = (float)(T)((krow[d] * k_inv) * static_cast<float>(kn[d]));
+                 if (d < half_rot) {
+-                    const float c = cosf ? cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
+-                    const float sn = sinf ? sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
+-                    const float q0 = qv, q1 = qrow[d + half_rot] * q_inv *
+-                                        static_cast<float>(qn[d + half_rot]);
+-                    const float k0 = kv, k1 = krow[d + half_rot] * k_inv *
+-                                        static_cast<float>(kn[d + half_rot]);
+-                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(q0 * c - q1 * sn);
+-                    k_out[orow * inner + h * D + d] = (__hip_half)(k0 * c - k1 * sn);
++                    const float c = cosf ? (float)(T)cosf[static_cast<size_t>(r) * half_rot + d] : 1.0f;
++                    const float sn = sinf ? (float)(T)sinf[static_cast<size_t>(r) * half_rot + d] : 0.0f;
++                    const float q1 = (float)(T)((qrow[d + half_rot] * q_inv) *
++                                                static_cast<float>(qn[d + half_rot]));
++                    const float k1 = (float)(T)((krow[d + half_rot] * k_inv) *
++                                                static_cast<float>(kn[d + half_rot]));
++                    const float qp0 = (float)(T)(qv * c);
++                    const float kp0 = (float)(T)(kv * c);
++                    const float qp1 = (float)(T)(q1 * c);
++                    const float kp1 = (float)(T)(k1 * c);
++                    q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)(qp0 + q1 * (-sn));
++                    k_out[orow * inner + h * D + d] = (__hip_half)(kp0 + k1 * (-sn));
+                     q_out[static_cast<size_t>(r) * inner + h * D + d + half_rot] =
+-                        (__hip_half)(q0 * sn + q1 * c);
++                        (__hip_half)(qp1 + qv * sn);
+                     k_out[orow * inner + h * D + d + half_rot] =
+-                        (__hip_half)(k0 * sn + k1 * c);
++                        (__hip_half)(kp1 + kv * sn);
+                 } else if (d >= kRotDim) {
+                     // dims outside the rotation window: unchanged
+                     q_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+@@ -2280,13 +2318,17 @@
+                     }
+                     sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                     if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2307,7 +2349,8 @@
+                 float row_max = base[0];
+ 
+                 // ---- 4) rowwise int8 quant -> sq[ffn] ----
+-                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                float sc = row_max / 127.0f;
++                if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                     float qv = std::nearbyint(sw[k] / sc);
+                     if (qv > 127.0f) qv = 127.0f;
+@@ -2404,13 +2447,17 @@
+                             sq[g0 + j] = gbuf[j] * inv_sqrt_g;
+                         sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                     } else if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) sq[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2437,7 +2484,8 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 if (!p71_par) row_max = base[0];
+                 // ---- 4) rowwise int8 quant -> sq8_out ----
+-                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                float sc = row_max / 127.0f;
++                if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                     float qv = std::nearbyint(sq[k] / sc);
+@@ -2543,13 +2591,17 @@
+                             sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+                         sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                     } else if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2576,7 +2628,8 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 if (!p71_par) row_max = gbuf[0];
+                 // ---- 4) rowwise int8 quant from sw -> sq8_out ----
+-                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                float sc = row_max / 127.0f;
++                if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                     float qv = std::nearbyint(sw[k] / sc);
+@@ -2705,13 +2758,17 @@
+                         for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
+                             gbuf[j] *= inv_sqrt_g;
+                     } else if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) gbuf[j] *= inv_sqrt_g;
+@@ -2737,7 +2794,8 @@
+                                           access::address_space::global_space>(d_rmax[wid]);
+                     row_max = am.load();
+                 }
+-                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                float sc = row_max / 127.0f;
++                if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 if (lid == 0) qscale[static_cast<size_t>(wid)] = sc;
+                 // ---- pass 4: re-run ConvRot group-by-group and quantize ----
+                 int8_t* qr = qi8 + static_cast<size_t>(wid) * K;
+@@ -2764,13 +2822,17 @@
+                         for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size))
+                             gbuf[j] *= inv_sqrt_g;
+                     } else if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) gbuf[j] *= inv_sqrt_g;
+@@ -2857,13 +2919,17 @@
+                             swr[g0 + j] = gbuf[j] * inv_sqrt_g;
+                         sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                     } else if (lid == 0) {
+-                        for (int32_t len = 1; len < gn; len *= 2) {
+-                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
+-                                for (int32_t j = 0; j < len; ++j) {
+-                                    float a = gbuf[i + j], b = gbuf[i + j + len];
+-                                    gbuf[i + j] = a + b;
+-                                    gbuf[i + j + len] = a - b;
+-                                }
++                        // PHASE77: radix-4 Kronecker H4^d (matches p10 validated ESIMD radix4_stage)
++                        for (int32_t stride = 1; stride < gn; stride *= 4) {
++                            for (int32_t base = 0; base + 4 * stride <= gn; base += 4 * stride) {
++                                const float a = gbuf[base + 0 * stride];
++                                const float b = gbuf[base + 1 * stride];
++                                const float c = gbuf[base + 2 * stride];
++                                const float d = gbuf[base + 3 * stride];
++                                gbuf[base + 0 * stride] = a + b + c - d;
++                                gbuf[base + 1 * stride] = a + b - c + d;
++                                gbuf[base + 2 * stride] = a - b + c + d;
++                                gbuf[base + 3 * stride] = -a + b + c + d;
+                             }
+                         }
+                         for (int32_t j = 0; j < gn; ++j) swr[g0 + j] = gbuf[j] * inv_sqrt_g;
+@@ -2890,7 +2956,8 @@
+                 sycl::group_barrier(wg, sycl::memory_scope::work_group);
+                 if (!p71_par) row_max = gbuf[0];
+                 // ---- 4) rowwise int8 quant from swr -> sq8_out ----
+-                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                float sc = row_max / 127.0f;
++                if (sc < 1e-30f) sc = 1e-30f;  // PHASE77: p10 validated quant contract
+                 sq_scale_out[static_cast<size_t>(wid)] = sc;
+                 for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
+                     float qv = std::nearbyint(swr[k] / sc);

@@ -1,0 +1,36 @@
+Phase-77 parity-gate evidence (tiny-S S=128, chunk 0 -> R=128, rt=32, P71_OPT_PAR=1 WG-parallel ConvRot path)
+
+FINAL built p77 lib: md5 e2da218ac4cc28aa812efa6e6449b69a  (dit_perf_opt.cpp 6bbb284b... = radix-4 reconcile + rope bf16-intermediate; p10_long_dit.cpp 34ba5c93... = p76 unchanged; dit_perf_opt.hpp e50d9d3d...)
+radix-4 only lib:     md5 93573300f2820765cd50e451854c55f8 (dit_perf_opt.cpp f12af31a...)
+p76 lib (radix-2):    md5 dfe4d06527d7c4dd7c7fe2945756b742 (dit_perf_opt.cpp ee7b38f1...)
+
+env (both gates): P11_ATTN_MICRO=0 P10_USE_FUSED_KV=1 P10_USE_FUSED_MLP=1 P10_FUSED_PARITY_GATE=1
+                  P68_OPT_FAST=1 P68_OPT_TILE=1 P71_OPT_PAR=1 P68_OPT_WARMUP=1
+                  P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072
+
+--- p77_radix4_gate (radix-4 only; 21:42 CST; rc=0; wall 10.80 s; GATE PASS resets 0->0 healthy 3->3)
+[p10][fused-kv-gate] FAIL k_relL2=3.242595e-03 k_maxabs=4.687500e-02 k_mismatch=530614 k_nonfinite=0/0
+                     v_relL2=2.069456e-04 v_maxabs=3.906250e-03 v_mismatch=4394 v_nonfinite=0/0 pad_mismatch=0 n=917504
+[p10][fused-mlp-gate] FAIL delta_relL2=6.133860e-03 delta_maxabs=4.000000e+00 mismatch=553832 n=688128 nonfinite fused=0 dense=0
+-> [p10] fused KV/MLP disabled for this process after a parity failure  x49 (fail-closed)
+[p77][diag] k cosine=0.999994746 rmsa=0.853333 rmsb=0.853408 | worst k rows: r86=3.5275e-03 r28=3.4535e-03 r75=3.3995e-03 r31=3.3873e-03 r78=3.3855e-03
+[p77][diag] v cosine=0.999999979 rmsa=0.175792 rmsb=0.175792 | worst v rows: r28=1.1927e-03 r37=1.1824e-03 r86=1.1595e-03 r78=1.1491e-03 r71=8.7630e-05
+[p77][diag] mlp delta cosine=0.999981190 rmsa=10.439890 rmsb=10.439317
+forward rc 0 wall 0.72 ms [719.6, 2.7, 8.6, 371.7, 303.7] finite True True absmax 1.8054637908935547 0.776713490486145
+
+--- p77_radix4_rope_gate (rope bf16-intermediate; 21:55 CST; rc=0; wall 10.85 s; GATE PASS resets 0->0 healthy 3->3)
+IDENTICAL gate lines to p77_radix4_gate (diff of run.log = only open/wall timing line):
+[p10][fused-kv-gate] FAIL k_relL2=3.242595e-03 k_maxabs=4.687500e-02 k_mismatch=530614 ... v_relL2=2.069456e-04 v_maxabs=3.906250e-03 v_mismatch=4394 ... pad_mismatch=0 n=917504
+[p10][fused-mlp-gate] FAIL delta_relL2=6.133860e-03 delta_maxabs=4.000000e+00 mismatch=553832 n=688128 nonfinite fused=0 dense=0
+
+--- p76 fused-on (radix-2, Phase 76) for contrast
+FAIL k_relL2=1.396299e+00 k_maxabs=1.071875e+01 k_mismatch=917039 ... v_relL2=1.307753e+00 v_maxabs=2.144531e+00 v_mismatch=916704 ... pad_mismatch=0 n=917504
+FAIL delta_relL2=1.562035e+00 delta_maxabs=8.530000e+02 mismatch=687606 n=688128 nonfinite fused=0 dense=0
+
+--- CPU parity (pure Python; logs/cpu_parity_check.txt)
+WG-parallel radix4 (p71_butterfly_wg PHASE77) vs ESIMD radix4_stage: relL2=0.000000e+00 cos=1.000000000 maxabs=0.000e+00   (single group and K=5376 21 groups)
+bot-2 scalar radix4 (host radix4_convrot_f32 / 7 lane-0 sites) vs ESIMD radix4_stage: relL2=9.810013e-01 cos=0.200342855 maxabs=2.991e+00  (missing inner m loop)
+OLD radix2 butterfly vs ESIMD radix4_stage: relL2=1.404910e+00 cos=0.013114330 maxabs=4.211e+00
+
+=> tiny parity gate FAIL (k 3.24e-3, delta 6.13e-3 > 3e-3) -> stopped per rules: NO 1-step fused-on, NO 8-step, NO R=8192, NO retry.
+   2 GPU runs total (p77_radix4_gate + coordinator-allowed p77_radix4_rope_gate). 0 accidents, resets 0->0.

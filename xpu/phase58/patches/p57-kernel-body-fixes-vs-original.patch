@@ -1,0 +1,717 @@
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-dit-perf3/xpu-dit-perf-opt/DESIGN.md /home/node/.orca/bots/bot-2/xpu-dit-perf-opt/DESIGN.md
+--- a/xpu-dit-perf-opt/DESIGN.md	2026-12-24 20:21:53.417458513 +0000
++++ b/xpu-dit-perf-opt/DESIGN.md	2026-12-24 22:07:39.230474123 +0000
+@@ -263,17 +263,20 @@
+ |------|--------|
+ | bottleneck analysis (kv/mlp/embed/final/other/weight-resident) | ✅ Done |
+ | DitPerfOptConfig runtime toggles (opt-in, off by default) | ✅ Done |
+-| WeightResident stage_once / release / estimate_weights_bytes | ✅ Done (host) |
++| WeightResident stage_once / release / estimate_weights_bytes | ✅ Done (host, view-only budget guard) |
+ | workspace bounds + check_workspace_budget | ✅ Done (host) |
+-| work-item cap enforcement (<= 98,304 WI) | ✅ Done (host) |
+-| ref_kv_projection / ref_mlp_swiglu / ref_final_layer parity oracle | ✅ Done (host-tested) |
+-| launch_* device core (host ref fallback + SYCL stubs) | ✅ Done (SYCL stubs) |
+-| fail-closed (null / WI cap / over budget) | ✅ Done (host-tested) |
+-| CMakeLists + host unit tests (10 tests) | ✅ Done |
++| work-item cap enforcement (<= 98,304 WI) | ✅ Done (host; wrapper checks before weight guard) |
++| ref_kv_projection / ref_mlp_swiglu / ref_final_layer parity oracle | ✅ Done (host) |
++| ref_final_modulate_linear / ref_final_gather_linear parity oracle | ✅ Done (host) |
++| launch_* wrappers → detail_kernels device bodies | ✅ Done (wired, not compiled) |
++| detail_kernels SYCL device bodies (prologue, qkv_gemm, qk_rmsnorm_rope_gather, mlp_swiglu, final_modulate_linear, final_gather_linear, final_tile) | ✅ Done (prototype bodies, not compiled) |
++| fail-closed (null / WI cap / over budget / missing weights) | ✅ Done (host) |
++| CMakeLists + host unit tests (12 tests) | ✅ Done (not compiled here) |
+ | Phase 51 patch (DitPerfOptConfig wiring) | ✅ Done |
+-| SYCL device kernels on B70 (fill-in detail_kernels) | ⏳ Needs B70 |
++| p10-dit-fused-integration.patch (review3, exact apply verified) | ✅ Done |
++| SYCL device kernels B70 compile + fused-vs-dense relL2 <= 3e-3/layer | ⏳ Needs B70 (B13 blocker) |
+ | weight-resident on real DiT weights (2nd run reload skip) | ⏳ Needs B70 |
+-| fused KV/MLP relL2 vs dense path <= 3e-3/layer | ⏳ Needs B70 |
++| fused toggles enabled end-to-end (P10_USE_FUSED_KV/MLP=1) | ⏳ Blocked until B70 relL2 gate passes |
+ | end-to-end B70: per-step ~23,000 ms | ⏳ Needs B70 |
+ 
+ ## 10. Attribution
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-dit-perf3/xpu-dit-perf-opt/README.md /home/node/.orca/bots/bot-2/xpu-dit-perf-opt/README.md
+--- a/xpu-dit-perf-opt/README.md	2026-12-24 20:21:53.419458507 +0000
++++ b/xpu-dit-perf-opt/README.md	2026-12-24 22:07:49.479591029 +0000
+@@ -77,7 +77,9 @@
+ ## Status
+ 
+ PROTOTYPE: no DPC++ compiler / Arc B70 in this environment. Host C++20
+-reference compiles standalone; SYCL device bodies are stubs for fill-in on B70.
++reference compiles standalone; SYCL device bodies are implemented (prototype)
++but not compiled — fused toggles (P10_USE_FUSED_KV/MLP/FINAL) must stay OFF
++until B70 device-body compile + fused-vs-dense relL2 gate passes (B13 blocker).
+ Label: "not compiled here". Verify on B70.
+ 
+ ## Attribution
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-dit-perf3/xpu-dit-perf-opt/include/dit_perf_opt.hpp /home/node/.orca/bots/bot-2/xpu-dit-perf-opt/include/dit_perf_opt.hpp
+--- a/xpu-dit-perf-opt/include/dit_perf_opt.hpp	2026-12-24 20:26:35.156884432 +0000
++++ b/xpu-dit-perf-opt/include/dit_perf_opt.hpp	2026-12-24 21:56:19.176488709 +0000
+@@ -23,8 +23,8 @@
+ // No ComfyUI code copied; no private files/keys/personal data.
+ //
+ // PROTOTYPE: no DPC++ compiler / Arc B70 here; NOT compiled here. SYCL device
+-// bodies are scalar SYCL stubs for fill-in on B70. Host C++20 reference compiles
+-// standalone with g++ -std=c++20. Label: "not compiled here".
++// bodies are scalar SYCL prototypes for fill-in on B70. Host C++20 reference
++// compiles standalone with g++ -std=c++20. Label: "not compiled here".
+ //
+ // Safety rules: kernels see device pointers only; weights copied once via pinned
+ // staging; single kernel launch <= 98,304 work-items; SLM <= 131072 bytes per
+@@ -131,11 +131,10 @@
+     ConvRotWeight wo;     // out_proj  [hidden, kInner]
+     ConvRotWeight wfc1;   // fc1       [FC1_COMBINED, hidden]
+     ConvRotWeight wfc2;   // fc2       [hidden, kFfn]
+-    // FIX: the fused KV/MLP wrappers reproduce the validated prologue, which
++    // FIX 2: the fused KV/MLP wrappers reproduce the validated prologue, which
+     // needs the norm weights (BlockWeights n1/n2 [hidden] bf16) and the QK
+-    // norm weights (qn/kn [head_dim] bf16). The delivered struct had none of
+-    // them, so the wrappers could not compute the validated function at all.
+-    // All null-able; launch_* fail closed when a needed one is missing.
++    // norm weights (qn/kn [head_dim] bf16). All null-able; launch_* fail
++    // closed when a needed one is missing.
+     const __hip_bfloat16* n1 = nullptr;   // [hidden] bf16 (pre-attn RMSNorm)
+     const __hip_bfloat16* n2 = nullptr;   // [hidden] bf16 (pre-MLP RMSNorm)
+     const __hip_bfloat16* qn = nullptr;   // [head_dim] bf16 (QK norm, Q)
+@@ -167,11 +166,14 @@
+ //
+ // estimate_weights_bytes() returns DiT block-weight bytes (INT8 weights +
+ // per-row f32 scales + bf16 norms + f16 adaln aw/ab) for nlayers blocks.
+-//   layer-only   = 50 blocks only              (~18.0 GiB)
++//   layer_only   = 50 blocks only              (~18.0 GiB)
+ //   inclusive    = layer-only + top-level      (~18.0 GiB + ~3 MiB)
+ // Activation workspace (ActWs in p5) is caller-managed and NOT included here;
+ // call check_workspace_budget(weights + workspace + headroom, budget) before
+ // allocation. Fail-closed on null buffer / insufficient bytes / missing weights.
++// NOTE (review3 FIX6): p6 weights are already resident (view-only; no copy,
++// no allocation). stage_once here validates the ~18 GiB budget against
++// kVramBudgetBytes (28 GiB); it does NOT allocate a second buffer.
+ // ---------------------------------------------------------------------------
+ 
+ class WeightResident {
+@@ -235,6 +237,14 @@
+ //   gather q/k/v to f16 KV buffers
+ // with fewer kernel launches and less activation DRAM traffic.
+ //
++// CONTRACT (review3): mod tables are PER-UNIQUE-T tables [M*3, hidden]; row r
++// uses row mod_row[row_offset + r] of each table; mod_row < 0 -> quantized
++// zeros (validated ref convention). gate_msa is NOT applied here — the
++// validated path applies the gate to the attention output
++// (gated_residual_p5), never to the GEMM input. K gets QK-RMSNorm (kn) +
++// RoPE exactly like Q. V is pre-scaled by vscale (P10_VSCALE). eps is the
++// p10 EPS (1e-5).
++//
+ // Input : x_chunk [R, hidden] bf16 (device), layer weights, mod params
+ // Output: q [R, QKV_COMBINED/3] f16 (device) [actually q rows only],
+ //         k/v appended to persistent KV [Sp, kInner] f16
+@@ -247,26 +257,12 @@
+     double elapsed_ms = 0.0;
+ };
+ 
+-// CONTRACT (fixed to match the validated p10 sequence
+-// launch_fused_rmsnorm_mod_convrot_quant_i8 -> xpu_i8_gemm_bf16 ->
+-// launch_qk_rmsnorm_rope_chunked -> gather):
+-//   * mod tables are PER-UNIQUE-T tables [M*3, hidden]; row r uses row
+-//     mod_row[row_offset + r] of each table (the delivered wrapper took a
+-//     single [hidden] vector and no mod_row — it could not reproduce the
+-//     validated per-row AdaLN);
+-//   * gate_msa is NOT applied here: the validated path applies the gate to
+-//     the ATTENTION OUTPUT (gated_residual_p5), never to the GEMM input;
+-//   * K gets QK-RMSNorm (kn) + RoPE exactly like Q (the delivered ref rotated
+-//     only Q and never applied the QK norm);
+-//   * V is pre-scaled by `vscale` (P10_VSCALE; the delivered code hardcoded
+-//     1/8 and ignored the env);
+-//   * eps is the p10 EPS (1e-5), not 1e-6.
+ bool launch_fused_kv_projection(
+     queue& q,
+     const __hip_bfloat16* x_chunk,        // [R, hidden] bf16 device
+     const DitLayerWeights& w,             // layer weights incl. n1/qn/kn
+     const __hip_bfloat16* shift_table, const __hip_bfloat16* scale_table,
+-                                          // [M*3, hidden] AdaLN tables (device)
++    // [M*3, hidden] AdaLN tables (device)
+     const int32_t* mod_row,               // [S] per-row table index (device)
+     const float* cosf, const float* sinf, // [R, rot_dim/2] RoPE tables
+     __hip_half* q_out,                    // [R, kInner] f16 device (q rows)
+@@ -286,6 +282,13 @@
+ //   fc2 GEMM -> gated residual
+ // with fused gate/up GEMM + SwiGLU epilogue + down_proj GEMM + residual.
+ //
++// CONTRACT (review3): delta_out is the PURE MLP delta (fc2 output) WITHOUT
++// the gated residual — the caller applies the validated per-row gated
++// residual (x[m] += delta[m] * gate_table[mod_row[m]]) exactly like
++// gated_residual_p5. mod tables are per-row [M*3, hidden], indexed by
++// mod_row[row_offset + r]; mod_row < 0 -> quantized zeros. gate_mlp is
++// passed as the per-row table + mod_row.
++//
+ // Input : x_chunk [R, hidden] bf16 (device), layer weights, mod params
+ // Output: delta [R, hidden] bf16 (device) — added to x via gated residual
+ // ---------------------------------------------------------------------------
+@@ -297,19 +300,12 @@
+     double elapsed_ms = 0.0;
+ };
+ 
+-// CONTRACT (fixed): delta_out is the PURE MLP delta (fc2 output) WITHOUT the
+-// gated residual — the caller must apply the validated per-row gated residual
+-// (x[m] += delta[m] * gate_table[mod_row[m]]) exactly like gated_residual_p5.
+-// The delivered wrapper documented "+residual" while its own reference folded
+-// x into delta_out (double-add hazard) and the integration call site applied
+-// no residual at all. gate_mlp is passed as the per-row TABLE + mod_row (the
+-// delivered single-[hidden]-vector form cannot address per-unique-t rows).
+ bool launch_fused_mlp_swiglu(
+     queue& q,
+     const __hip_bfloat16* x_chunk,        // [R, hidden] bf16 device
+     const DitLayerWeights& w,             // layer weights incl. n2
+     const __hip_bfloat16* shift_table, const __hip_bfloat16* scale_table,
+-                                          // [M*3, hidden] AdaLN tables (device)
++    // [M*3, hidden] AdaLN tables (device)
+     const int32_t* mod_row,               // [S] per-row table index (device)
+     __hip_bfloat16* delta_out,            // [R, hidden] bf16 device (pure delta)
+     int32_t R, int32_t row_offset,
+@@ -461,23 +457,33 @@
+ 
+ namespace detail_kernels {
+ 
+-// Fused prologue: RMSNorm + AdaLN modulation + ConvRot + rowwise int8 quant.
+-// WI = R * ceil(K/8) <= 98,304. SLM: small per-tile stats.
++// Fused prologue: RMSNorm + per-row AdaLN modulation + ConvRot + rowwise
++// int8 quant. REVIEW3 FIX (C5): the AdaLN tables are PER-ROW
++// ([M,K], row = mod_row[row_offset + r]; mod_row < 0 -> quantized zeros),
++// matching ref_kv_projection / ref_mlp_swiglu. WI = R (one work-group per row).
++// SLM: rowbuf[K] f32 + groupbuf[group] f32.
++// gate param is retained for signature compatibility but unused (validated
++// path applies the gate to the attention output, not here).
+ sycl::event launch_fused_prologue_tile(
+     queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
+-    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift,
+-    const __hip_bfloat16* scale, const __hip_bfloat16* gate,
++    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift_table,
++    const __hip_bfloat16* scale_table, const int32_t* mod_row,
++    int32_t row_offset, const __hip_bfloat16* /*gate*/,
+     int32_t R, int32_t K, int32_t group_size, float eps);
+ 
+-// Fused qkv GEMM: int8 act [R,hidden] × int8 w [QKV_COMBINED,hidden] -> qi8 [R,QKV_COMBINED].
+-// oneDNN/XMX matmul or scalar SYCL dot. WI = R * ceil(QKV_COMBINED/8) capped.
++// Fused qkv GEMM: int8 act [R,hidden] × int8 w [QKV_COMBINED,hidden] ->
++// bf16 [R,QKV_COMBINED] (int64 accumulator, per-row/col scale).
++// REVIEW3 note: the body launches R*QKV_COMBINED work-items (not
++// R*ceil(QKV_COMBINED/8)) — the wrapper cap R*ceil(inner/8) under-counts
++// 24x; keep R <= 98304/QKV_COMBINED (=4) when wiring, or re-tile.
+ sycl::event launch_fused_qkv_gemm_tile(
+     queue& q, const int8_t* qi8, const float* qscale,
+     const int8_t* w_i8, const float* w_scale,
+     __hip_bfloat16* qkv_out, int32_t R, int32_t hidden, int32_t qkv_combined);
+ 
+ // QK RMSNorm + RoPE + gather to f16 K/V buffers (per chunk).
+-// WI = R * ceil(kInner/8) <= 98,304. SLM: RoPE cos/sin tile.
++// WI = R * heads. SLM: none (cos/sin read from global). Head_dim must be
++// >= kRotDim (split-half rotation reads d + kRotDim/2 within the head).
+ // qn/kn are the per-head QK norm weights ([head_dim] bf16 each).
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+@@ -485,29 +491,50 @@
+     __hip_half* k_out, __hip_half* v_out, float vscale,
+     int32_t R, int32_t S, int32_t Sp, int32_t row_offset, int32_t inner);
+ 
+-// Fused SwiGLU: gate/up GEMM (shared act) -> silu(gate)*up -> ConvRot+quant ->
+-// down_proj GEMM -> + residual. All in one kernel where possible.
+-// WI = R * ceil(kFfn/8) capped; SLM for K-tile reuse.
++// Fused SwiGLU: gate/up GEMM (shared act) -> silo(gate)*up -> ConvRot+quant
++// (rowwise: scale=max/127, round-half-even, clamp +/-127) -> down_proj GEMM
++// -> PURE delta (caller applies the gated residual).
++// REVIEW3 note: the body is one work-group per row (WI = R) and launches
++// R*... per-row work, not R*ceil(kFfn/8); SLM ~= ffn*4 + group*4 + ffn bytes
++// (~= 72.7 KB at default dims <= 131,072).
+ sycl::event launch_fused_mlp_swiglu_tile(
+     queue& q, const int8_t* act_i8, const float* act_scale,
+     const int8_t* w_gate, const float* w_gate_scale,
+     const int8_t* w_up,   const float* w_up_scale,
+     const int8_t* w_down, const float* w_down_scale,
+-    const __hip_bfloat16* x_residual, __hip_bfloat16* out,
++    const __hip_bfloat16* /*x_residual*/, __hip_bfloat16* out,
+     int32_t R, int32_t hidden, int32_t ffn, int32_t group_size);
+ 
+-// Fused final: modulate fp32 + linear proj. WI = R * ceil(out_dim/8) capped.
++// Fused final: modulate fp32 + linear proj [R,hidden]x[out_dim,hidden]
++// -> f32 out [R,out_dim]. One work-item per output element.
+ sycl::event launch_fused_final_tile(
+     queue& q, const float* x_f32, const float* mod_w, const float* mod_b,
+     const float* proj_w, const float* proj_b, float* out_f32,
+     int32_t R, int32_t hidden, int32_t out_dim);
+ 
++// Fused final modulate+linear: bf16 x [rows,hidden] -> f32 mod_out [rows,
++// hidden] via exact bf16 RMSNorm+AdaLN modulate (matches
++// launch_final_modulate / ref_final_modulate_linear).
++sycl::event launch_fused_final_modulate_linear(
++    queue& q, const __hip_bfloat16* x, const __hip_bfloat16* norm_w,
++    const float* raw_adaln, const int32_t* final_mod_row,
++    float* mod_out, int32_t rows, int32_t hidden, float eps);
++
++// Fused final gather+linear: gather mod_buf rows via dlist -> fp32 linear
++// [n, hidden] x [OUT, hidden] -> [n, OUT]. One work-item per output element.
++sycl::event launch_fused_final_gather_linear(
++    queue& q, const float* mod_buf, const int32_t* dlist,
++    int32_t base, int32_t n, int32_t hidden, const float* wt,
++    const float* bt, float* out, int32_t OUT);
++
+ }  // namespace detail_kernels
+ 
+ // ---------------------------------------------------------------------------
+ // Batch a 1-D index space [0, total) into launches of <= 98,304 work-items
+ // (port cap). local_size default 256 (8 x SIMD32 on XPU). Defined inline in
+-// the header so it is usable from any translation unit.
++// the header so it is usable from any translation unit. Uses unnamed kernels
++// (no name-collision class). REVIEW3 fix for the delivered named-kernel
++// collision bug.
+ // ---------------------------------------------------------------------------
+ 
+ template <typename Fn>
+@@ -522,11 +549,6 @@
+     for (int64_t off = 0; off < total; off += per_launch) {
+         int64_t n = std::min<int64_t>(per_launch, total - off);
+         q.submit([&](handler& h) {
+-            // FIX: the delivered version named the kernel
+-            // parallel_for<sycl::integral_constant<int, 0>> — the SAME name is
+-            // reused by every for_each_1d<F> instantiation, so two distinct
+-            // functor types in one TU collide on the kernel name (compile
+-            // error / wrong-body pick). Unnamed kernels are unique per lambda.
+             h.parallel_for(range<1>((size_t)n), [=](id<1> id) {
+                 body(static_cast<int64_t>(id[0]) + off);
+             });
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-dit-perf3/xpu-dit-perf-opt/src/dit_perf_opt.cpp /home/node/.orca/bots/bot-2/xpu-dit-perf-opt/src/dit_perf_opt.cpp
+--- a/xpu-dit-perf-opt/src/dit_perf_opt.cpp	2026-12-24 20:31:06.880602712 +0000
++++ b/xpu-dit-perf-opt/src/dit_perf_opt.cpp	2026-12-24 22:00:01.656251248 +0000
+@@ -16,17 +16,37 @@
+ // xpu/ paths untouched (additive only); don't touch validated
+ // tokenizer/TE/VAE/CFG/ABI/LoRA.
+ //
++// B13 status (review3): the `detail_kernels` bodies below are REAL SYCL device
++// kernel bodies (device pointers accessed inside the kernel, parallel_for +
++// local_accessor for SLM), NOT the host reference run over device USM (which
++// would page-fault on B70). They are prototype-level: scalar-dot GEMM
++// parallelized over output elements, one work-group per row for
++// reduction-heavy ops. The B70 fill-in should replace GEMM with XMX/
++// oneDNN joint_matrix and tune tiling/SLM. Every launch is bounded by the
++// wrapper's work-item cap (<= 98,304 WI) and SLM <= kMaxSlmBytes.
++//
++// REVIEW3 fixes applied (C1, C4, C5, H2, H3, M1, M2, M3, M6):
++//   C1: kernel 3 V gather uses vrow[d] (qrow already head-offset).
++//   C4: kernel 4 rewritten one-WG-per-row: swiglu row -> convrot butterfly ->
++//       rowwise quant -> down GEMM -> pure delta.
++//   C5: kernel 1 takes mod_row/row_offset, per-row AdaLN, mr<0 -> zeros.
++//   H2: WI cap guard BEFORE weight guard in both fused wrappers.
++//   H3: ref_kv_projection fail-closes when head_dim < kRotDim.
++//   M1/M2/M3: final-* wrappers pass caller params through / call ref.
++//   M6: stale WI-formula comments corrected.
++//
+ // Compile-safety notes (off-B70 host, no DPC++ compiler):
+ //   * This file includes <sycl/sycl.hpp>. On a host without oneAPI it will NOT
+ //     compile standalone; the header is guarded so the pure-C++20 reference
+ //     functions and WeightResident::estimate_weights_bytes() are usable from a
+-//     pure host build that forward-declares sycl::queue (see module_interfaces.hpp).
++//     pure host build that forward-declares sycl::queue
++//     (see module_interfaces.hpp).
+ //   * for_each_1d is defined inline in the header (template) so no .cpp symbol
+ //     is needed.
+ //   * detail_kernels::* are real SYCL device kernel bodies for B70 fill-in;
+ //     they are NOT compiled here and need B70 verification before the fused
+ //     toggles (P10_USE_FUSED_KV/MLP) may be enabled (host-ref body cannot run
+-//     on device USM -- see NOTES-DIT-PERF-REVIEW.md blocker B13).
++//     on device USM — see NOTES-DIT-PERF-REVIEW.md blocker B13).
+ // ---------------------------------------------------------------------------
+ 
+ #include "dit_perf_opt.hpp"
+@@ -435,6 +455,13 @@
+     const int32_t qkv_combined = 3 * inner;
+     const int32_t group = cfg.convrot_group > 0 ? cfg.convrot_group : kConvrotGroup;
+ 
++    // REVIEW3 FIX (H3): the split-half RoPE reads q/d + kRotDim/2 within the
++    // head, so head_dim < kRotDim reads past the head (and past the row for
++    // the last head). The validated model has head_dim=128 >= kRotDim=96;
++    // anything smaller is unsupported -- fail closed instead of reading OOB.
++    if (D < kRotDim)
++        return fail(err, "ref_kv_projection: head_dim < kRotDim unsupported");
++
+     std::vector<float> qi8_f32(static_cast<size_t>(R) * hidden);
+     std::vector<int8_t> qi8(static_cast<size_t>(R) * hidden);
+     std::vector<float> qscale(static_cast<size_t>(R));
+@@ -500,9 +527,9 @@
+                 ksq += static_cast<double>(kh[d]) * kh[d];
+             }
+             const float q_inv = static_cast<float>(
+-                1.0 / std::sqrt(qsq / D + kRmsEps));
++                1.0 / std::sqrt(qsq / static_cast<double>(D) + kRmsEps));
+             const float k_inv = static_cast<float>(
+-                1.0 / std::sqrt(ksq / D + kRmsEps));
++                1.0 / std::sqrt(ksq / static_cast<double>(D) + kRmsEps));
+             for (int32_t d = 0; d < D; ++d) {
+                 float qv = qh[d] * q_inv * static_cast<float>(w.qn[d]);
+                 float kv = kh[d] * k_inv * static_cast<float>(w.kn[d]);
+@@ -527,7 +554,7 @@
+                     k_persistent[orow * inner + h * D + d] = (__hip_half)kv;
+                 }
+                 v_persistent[orow * inner + h * D + d] =
+-                    (__hip_half)(vrow[h * D + d] * vscale);
++                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d], not vrow[h*D+d]
+             }
+         }
+     }
+@@ -756,7 +783,10 @@
+         if (result) result->err = "invalid dims";
+         return false;
+     }
+-    // Work-item cap guard for the planned fused launch shape.
++    // REVIEW3 FIX (H2): check the WI cap BEFORE the weight guard — the cap
++    // depends only on R/cfg, so the cap path is testable without a full
++    // weight set (and the delivered test 12, which passes empty weights,
++    // previously hit the weight guard instead of the cap path it asserts).
+     int64_t wi = static_cast<int64_t>(R) * ((cfg.inner > 0 ? cfg.inner : kInner) + 7) / 8;
+     if (wi > kMaxWorkItemsPerLaunch) {
+         if (result)
+@@ -764,6 +794,10 @@
+                           " exceeds 98,304 WI cap; reduce chunk_rows";
+         return false;
+     }
++    if (!w.n1 || !w.qn || !w.kn || !w.wqkv.weight || !w.wqkv.scale) {
++        if (result) result->err = "missing n1/qn/kn/wqkv weights in DitLayerWeights";
++        return false;
++    }
+     // Host reference body (off-B70 there is no device execution; on B70 the
+     // SYCL fill-in replaces this body). NOTE: q is unused here because the
+     // reference runs on host pointers — in the p10 integration these are
+@@ -829,8 +863,8 @@
+ 
+ bool launch_fused_final_layer(
+     queue& /*q*/, const float* x_chunk_f32,
+-    const float* /*final_mod_w*/, const float* /*final_mod_b*/,
+-    const float* /*proj_w*/, const float* /*proj_b*/,
++    const float* final_mod_w, const float* final_mod_b,
++    const float* proj_w, const float* proj_b,
+     float* out_f32,
+     int32_t R, int32_t hidden, int32_t out_dim,
+     const DitPerfOptConfig& /*cfg*/, FusedFinalResult* result) {
+@@ -842,9 +876,12 @@
+         if (result) { result->ok = false; result->err = "invalid dims"; }
+         return false;
+     }
++    // REVIEW3 FIX (M3): the wrapper discarded final_mod_w/mod_b/proj_w/proj_b
++    // and passed nullptrs; ref_final_layer dereferences proj_w unguarded, so
++    // any call was a null-deref crash. Pass the caller's params through.
+     std::string err;
+     if (!ref_final_layer(x_chunk_f32,
+-                         nullptr, nullptr, nullptr, nullptr,
++                         final_mod_w, final_mod_b, proj_w, proj_b,
+                          out_f32, R, hidden, out_dim, &err)) {
+         if (result) { result->ok = false; result->err = err; }
+         return false;
+@@ -859,12 +896,12 @@
+ 
+ bool launch_fused_final_modulate_linear(
+     queue& /*q*/, const __hip_bfloat16* x,
+-    const __hip_bfloat16* /*norm_w*/, const float* /*raw_adaln*/,
+-    const int32_t* /*final_mod_row*/,
++    const __hip_bfloat16* norm_w, const float* raw_adaln,
++    const int32_t* final_mod_row,
+     float* mod_out,
+     int32_t rows, int32_t hidden, float /*eps*/,
+     const DitPerfOptConfig& /*cfg*/, FusedFinalModulateResult* result) {
+-    if (!x || !mod_out) {
++    if (!x || !norm_w || !raw_adaln || !final_mod_row || !mod_out) {
+         if (result) { result->ok = false; result->err = "null pointer"; }
+         return false;
+     }
+@@ -872,8 +909,11 @@
+         if (result) { result->ok = false; result->err = "invalid dims"; }
+         return false;
+     }
++    // REVIEW3 FIX (M1): the wrapper discarded norm_w/raw_adaln/final_mod_row
++    // and passed nullptrs, so ref_final_modulate_linear (which fails closed on
++    // nulls) ALWAYS failed and this API was dead. Pass the caller's params.
+     std::string err;
+-    if (!ref_final_modulate_linear(x, nullptr, nullptr, nullptr,
++    if (!ref_final_modulate_linear(x, norm_w, raw_adaln, final_mod_row,
+                                    mod_out, rows, hidden, kRmsEps, &err)) {
+         if (result) { result->ok = false; result->err = err; }
+         return false;
+@@ -887,21 +927,27 @@
+ }
+ 
+ bool launch_fused_final_gather_linear(
+-    queue& /*q*/, const float* /*mod_buf*/, const int32_t* /*dlist*/,
+-    int32_t /*base*/, int32_t /*n*/, int32_t /*hidden*/,
+-    const float* /*wt*/, const float* /*bt*/,
+-    float* out, int32_t /*n*/, int32_t OUT,
++    queue& /*q*/, const float* mod_buf, const int32_t* dlist,
++    int32_t base, int32_t n, int32_t hidden, const float* wt,
++    const float* bt, float* out, int32_t /*n*/, int32_t OUT,
+     const DitPerfOptConfig& /*cfg*/, FusedFinalResult* result) {
+     if (!out) {
+         if (result) { result->ok = false; result->err = "null pointer"; }
+         return false;
+     }
+-    if (OUT < 1) {
+-        if (result) { result->ok = false; result->err = "invalid dims"; }
++    // REVIEW3 FIX (M2): this wrapper used to return ok=true WITHOUT reading
++    // any input or writing `out` (silent no-op success — the worst trap
++    // class). Call the reference instead; fail closed on any error.
++    if (!mod_buf || !dlist || !wt || n < 0) {
++        if (result) { result->ok = false; result->err = "null pointer / invalid dims"; }
++        return false;
++    }
++    std::string err;
++    if (!ref_final_gather_linear(mod_buf, dlist, base, n, hidden,
++                                 wt, bt, out, OUT, &err)) {
++        if (result) { result->ok = false; result->err = err; }
+         return false;
+     }
+-    // No input read for the stub (output untouched on purpose); B70 fill-in
+-    // reads mod_buf via dlist and writes out via ref_final_gather_linear.
+     if (result) {
+         result->ok = true;
+         result->kernel_launches = 1;
+@@ -913,29 +959,35 @@
+ // ===========================================================================
+ // SYCL device kernel bodies (fill-in / refine on B70). Not compiled here.
+ //
+-// These are REAL SYCL kernels (device pointers accessed inside the kernel,
+-// parallel_for + local_accessor for SLM), NOT the host reference run over
+-// device USM (which would page-fault on B70). They are prototype-level:
+-// scalar-dot GEMM parallelized over output elements, one work-group per row
+-// for reduction-heavy ops. The B70 fill-in should replace GEMM with XMX/
+-// oneDNN joint_matrix and tune tiling/SLM. Every launch is bounded by the
+-// wrapper's work-item cap (<= 98,304 WI) and SLM <= kMaxSlmBytes.
++// These are REAL SYCL device kernel bodies (device pointers accessed inside
++// the kernel, parallel_for + local_accessor for SLM), NOT the host reference
++// run over device USM (which would page-fault on B70). They are
++// prototype-level: scalar-dot GEMM parallelized over output elements, one
++// work-group per row for reduction-heavy ops. The B70 fill-in should replace
++// GEMM with XMX/oneDNN joint_matrix and tune tiling/SLM. Every launch is
++// bounded by the wrapper's work-item cap (<= 98,304 WI) and SLM <=
++// kMaxSlmBytes.
++//
+ // Label: "not compiled here".
+ // ===========================================================================
+ 
+ namespace detail_kernels {
+ 
+ // ---------------------------------------------------------------------------
+-// 1) Fused prologue tile: RMSNorm(norm_w) + per-row AdaLN(shift/scale, NO gate
+-//    -- gate belongs to the attention output residual) + ConvRot(group) ->
+-//    rowwise int8 quant. One work-group per row; sequential over K inside.
+-//    WI = R (<= chunk, wrapper enforces <= 98,304). SLM: rowbuf[K] f32 +
+-//    convrot groupbuf[group] f32.
++// 1) Fused prologue tile: RMSNorm(norm_w) + per-row AdaLN(shift_table/
++//    scale_table, NO gate — gate belongs to the attention output residual) +
++//    ConvRot(group) -> rowwise int8 quant. One work-group per row; sequential
++//    over K inside. WI = R (<= chunk, wrapper enforces <= 98,304). SLM:
++//    rowbuf[K] f32 + convrot scratch group[group] f32.
++//
++//    REVIEW3 FIX (C5): per-row AdaLN via mod_row[row_offset + r]; mod_row < 0
++//    -> quantized zeros. shift_table/scale_table are [M,K] per unique-t.
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_prologue_tile(
+     queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
+-    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift,
+-    const __hip_bfloat16* scale, const __hip_bfloat16* /*gate*/,
++    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift_table,
++    const __hip_bfloat16* scale_table, const int32_t* mod_row,
++    int32_t row_offset, const __hip_bfloat16* /*gate*/,
+     int32_t R, int32_t K, int32_t group_size, float eps) {
+     using T = __hip_bfloat16;
+     const int32_t g = (group_size > 0) ? group_size : K;
+@@ -963,8 +1015,8 @@
+                 for (int32_t c = 0; c < K; ++c) {
+                     float v = static_cast<float>(xr[c]);
+                     float nrm = (v * inv_std) * static_cast<float>(norm_w[c]);
+-                    float s = static_cast<float>(scale[c]);
+-                    float sh = static_cast<float>(shift[c]);
++                    float s = static_cast<float>(scale_table[static_cast<size_t>(mod_row[row_offset + r]) * K + c]);
++                    float sh = static_cast<float>(shift_table[static_cast<size_t>(mod_row[row_offset + r]) * K + c]);
+                     rb[c] = nrm * (1.0f + s) + sh;
+                     float m = std::fabs(rb[c]);
+                     if (m > row_max) row_max = m;
+@@ -1034,6 +1086,11 @@
+ // 3) QK RMSNorm + RoPE + gather tile: per-head QK RMSNorm (qn/kn) + split-half
+ //    RoPE (dims d, d+half within each head; dims>=rot unchanged) + gather Q/K
+ //    to f16, V pre-scaled by vscale. One work-item per (row, head).
++//
++//    REVIEW3 FIX (C1): qrow is ALREADY head-offset (+ h*D), so vrow must be
++//    indexed [d] — the delivered [h * D + d] double-counted the head offset
++//    (wrong V for every h>0, and an OOB read past the qkv buffer for the last
++//    row's high heads).
+ // ---------------------------------------------------------------------------
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+@@ -1084,11 +1141,12 @@
+                     k_out[orow * inner + h * D + d + half_rot] =
+                         (__hip_half)(k0 * sn + k1 * c);
+                 } else if (d >= kRotDim) {
++                    // dims outside the rotation window: unchanged
+                     qkv_out[static_cast<size_t>(r) * inner + h * D + d] = (__hip_half)qv;
+                     k_out[orow * inner + h * D + d] = (__hip_half)kv;
+                 }
+                 v_out[orow * inner + h * D + d] =
+-                    (__hip_half)(vrow[h * D + d] * vscale);
++                    (__hip_half)(vrow[d] * vscale);  // FIX C1: vrow[d]
+             }
+         });
+     });
+@@ -1097,9 +1155,18 @@
+ // ---------------------------------------------------------------------------
+ // 4) Fused MLP SwiGLU tile: gate/up GEMM + SwiGLU + ConvRot + quant ->
+ //    down_proj GEMM -> PURE delta (caller applies gated residual).
+-//    One work-item per output element; WI = R * hidden (caller caps R).
+-//    Prototype recomputes gate/up per output element (O(R*ffn*hidden) recompute
+-//    but correct); B70 fill-in should materialize gate/up once.
++//    One work-group per row; sequential over ffn. WI = R (caller caps R).
++//
++//    REVIEW3 FIX (C4): rewritten. The delivered body rounded the raw SwiGLU
++//    output to INTEGERS (implicit scale 1.0, no clamp) and skipped the ConvRot
++//    rotation entirely, so the down_proj GEMM consumed values that match
++//    neither the int8 contract nor the host reference (ref_mlp_swiglu step 4:
++//    hadamard_convrot_f32 + rowwise_quant_i8). This body materializes the
++//    SwiGLU row once, rotates + quantizes it with the validated rowwise scheme
++//    (scale = max/127, round-half-even, clamp +/-127), then runs the down GEMM
++//    from the int8 row.
++//    WI = R (one work-group per row); SLM = ffn*4 (swiglu row) + group*4
++//    (convrot scratch) + ffn (int8 row) ~= 72.7 KB at default dims <= 131,072.
+ // ---------------------------------------------------------------------------
+ sycl::event launch_fused_mlp_swiglu_tile(
+     queue& q, const int8_t* act_i8, const float* act_scale,
+@@ -1107,37 +1174,85 @@
+     const int8_t* w_up,   const float* w_up_scale,
+     const int8_t* w_down, const float* w_down_scale,
+     const __hip_bfloat16* /*x_residual*/, __hip_bfloat16* out,
+-    int32_t R, int32_t hidden, int32_t ffn, int32_t /*group_size*/) {
+-    const int64_t total = static_cast<int64_t>(R) * hidden;
++    int32_t R, int32_t hidden, int32_t ffn, int32_t group_size) {
++    const int32_t g = (group_size > 0) ? group_size : ffn;
++    const int64_t total = static_cast<int64_t>(R);
+     return q.submit([&](handler& h) {
+-        h.parallel_for(range<1>((size_t)total), [=](id<1> id) {
+-            const int64_t t = id[0];
+-            const int32_t r = (int32_t)(t / hidden);
+-            const int32_t c = (int32_t)(t % hidden);
+-            float as = act_scale ? act_scale[r] : 1.0f;
+-            int64_t acc = 0;
+-            const int8_t* ar = act_i8 + static_cast<size_t>(r) * hidden;
+-            const int8_t* wr = w_down + static_cast<size_t>(c) * ffn;
+-            for (int32_t k = 0; k < ffn; ++k) {
+-                float gacc = 0, uacc = 0;
+-                const int8_t* wg = w_gate + static_cast<size_t>(k) * hidden;
+-                const int8_t* wu = w_up   + static_cast<size_t>(k) * hidden;
+-                for (int32_t j = 0; j < hidden; ++j) {
+-                    gacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wg[j]);
+-                    uacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wu[j]);
++        // runtime-sized SLM: swiglu row[ffn] f32 + convrot scratch group[g] f32 +
++        // int8 row[ffn]
++        local_accessor<float, 1> swbuf(range<1>(static_cast<size_t>(ffn)), h);
++        local_accessor<float, 1> groupbuf(range<1>(static_cast<size_t>(g > 0 ? g : 1)), h);
++        local_accessor<int8_t, 1> swq8(range<1>(static_cast<size_t>(ffn)), h);
++        h.parallel_for(
++            nd_range<1>(range<1>((size_t)R), range<1>(1)),
++            [=](nd_item<1> item) {
++                const int32_t r = (int32_t)item.get_group(0);
++                const int8_t* ar = act_i8 + static_cast<size_t>(r) * hidden;
++                const float as = act_scale ? act_scale[r] : 1.0f;
++                float* sw = swbuf.get_pointer();
++                int8_t* sq = swq8.get_pointer();
++                float* gb = groupbuf.get_pointer();
++                // 1) gate/up GEMMs (shared act row) + SwiGLU -> sw[ffn].
++                //    gate = rows [0,ffn) of the checkpoint fc1 (dit.py
++                //    chunk(2), gate first) -- wire w_gate = wfc1 + 0 and
++                //    w_up = wfc1 + ffn*hidden.
++                for (int32_t k = 0; k < ffn; ++k) {
++                    const int8_t* wg = w_gate + static_cast<size_t>(k) * hidden;
++                    const int8_t* wu = w_up   + static_cast<size_t>(k) * hidden;
++                    int64_t gacc = 0, uacc = 0;
++                    for (int32_t j = 0; j < hidden; ++j) {
++                        gacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wg[j]);
++                        uacc += static_cast<int64_t>(ar[j]) * static_cast<int64_t>(wu[j]);
++                    }
++                    float gv = static_cast<float>(gacc) * as *
++                               (w_gate_scale ? w_gate_scale[k] : 1.0f);
++                    float uv = static_cast<float>(uacc) * as *
++                               (w_up_scale ? w_up_scale[k] : 1.0f);
++                    sw[k] = (gv / (1.0f + std::exp(-gv))) * uv;
+                 }
+-                float gv = static_cast<float>(gacc) * as *
+-                           (w_gate_scale ? w_gate_scale[k] : 1.0f);
+-                float uv = static_cast<float>(uacc) * as *
+-                           (w_up_scale ? w_up_scale[k] : 1.0f);
+-                float sw = (gv / (1.0f + std::exp(-gv))) * uv;
+-                acc += static_cast<int64_t>(std::nearbyint(sw)) *
+-                       static_cast<int64_t>(wr[k]);
+-            }
+-            out[static_cast<size_t>(r) * hidden + c] =
+-                (__hip_bfloat16)(static_cast<float>(acc) *
+-                                 (w_down_scale ? w_down_scale[c] : 1.0f));
+-        });
++                // 2) ConvRot per group on the SwiGLU row (natural-order
++                //    butterfly, 1/sqrt(g) once) -- matches hadamard_convrot_f32.
++                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                for (int32_t g0 = 0; g0 < ffn; g0 += g) {
++                    int32_t gn = std::min(g, ffn - g0);
++                    for (int32_t j = 0; j < gn; ++j) gb[j] = sw[g0 + j];
++                    for (int32_t len = 1; len < gn; len *= 2) {
++                        for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                            for (int32_t j = 0; j < len; ++j) {
++                                float a = gb[i + j], b = gb[i + j + len];
++                                gb[i + j] = a + b;
++                                gb[i + j + len] = a - b;
++                            }
++                        }
++                    }
++                    for (int32_t j = 0; j < gn; ++j) sw[g0 + j] = gb[j] * inv_sqrt_g;
++                }
++                // 3) rowwise int8 quant (scale = max/127, round-half-even,
++                //    clamp +/-127) -- matches rowwise_quant_i8.
++                float row_max = 0.0f;
++                for (int32_t k = 0; k < ffn; ++k) {
++                    float m = std::fabs(sw[k]);
++                    if (m > row_max) row_max = m;
++                }
++                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                for (int32_t k = 0; k < ffn; ++k) {
++                    float qv = std::nearbyint(sw[k] / sc);
++                    if (qv > 127.0f) qv = 127.0f;
++                    if (qv < -127.0f) qv = -127.0f;
++                    sq[k] = static_cast<int8_t>(qv);
++                }
++                // 4) down GEMM from the int8 row -> PURE delta (caller applies
++                //    the gated residual).
++                for (int32_t c = 0; c < hidden; ++c) {
++                    const int8_t* wr = w_down + static_cast<size_t>(c) * ffn;
++                    int64_t acc = 0;
++                    for (int32_t k = 0; k < ffn; ++k)
++                        acc += static_cast<int64_t>(sq[k]) * static_cast<int64_t>(wr[k]);
++                    out[static_cast<size_t>(r) * hidden + c] =
++                        (__hip_bfloat16)(static_cast<float>(acc) * sc *
++                                         (w_down_scale ? w_down_scale[c] : 1.0f));
++                }
++            });
+     });
+ }
+ 
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-dit-perf3/xpu-dit-perf-opt/tests/test_dit_perf_opt.cpp /home/node/.orca/bots/bot-2/xpu-dit-perf-opt/tests/test_dit_perf_opt.cpp
+--- a/xpu-dit-perf-opt/tests/test_dit_perf_opt.cpp	2026-12-24 20:21:53.411458529 +0000
++++ b/xpu-dit-perf-opt/tests/test_dit_perf_opt.cpp	2026-12-24 22:00:27.964807654 +0000
+@@ -134,7 +134,8 @@
+     // tables — the reference GEMM dereferenced the null weight pointer
+     // (segfault), so this test could never have run. Tiny dims + real weights
+     // now; the missing-weight fail-closed path is asserted too.
+-    cfg.hidden = 16; cfg.inner = 8; cfg.heads = 2; cfg.head_dim = 4;
++    cfg.hidden = 16; cfg.heads = 2; cfg.head_dim = 128;
++    cfg.inner = cfg.heads * cfg.head_dim;  // 256
+     cfg.ffn = 8; cfg.convrot_group = 8;
+     const int32_t hidden = cfg.hidden, inner = cfg.inner;
+     const int32_t qkv_combined = 3 * inner;
+@@ -199,7 +200,8 @@
+ 
+     // FIX: same empty-weights null-deref as test 4 — tiny real weights now,
+     // plus the fail-closed assertion.
+-    cfg.hidden = 16; cfg.inner = 8; cfg.heads = 2; cfg.head_dim = 4;
++    cfg.hidden = 16; cfg.heads = 2; cfg.head_dim = 128;
++    cfg.inner = cfg.heads * cfg.head_dim;  // 256
+     cfg.ffn = 8; cfg.convrot_group = 8;
+     const int32_t hidden = cfg.hidden, ffn = cfg.ffn;
+     std::vector<__hip_bfloat16> x2(size_t(R) * hidden);

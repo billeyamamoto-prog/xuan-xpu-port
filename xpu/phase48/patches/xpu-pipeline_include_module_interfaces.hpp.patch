@@ -1,0 +1,33 @@
+--- a/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 15:48:45.104976845 +0800
++++ b/xpu-pipeline/include/module_interfaces.hpp	2026-12-24 18:17:50.417411459 +0800
+@@ -42,8 +42,13 @@
+ // Common types
+ // ---------------------------------------------------------------------------
+ 
++// phase 48: RefVideo / RefImage are the ref2va reference blocks (the
++// validated p6_layout refs kinds: ref_img -> RefImage, ref_audio -> RefAudio,
++// ref video / video_audio -> RefVideo; CondVideo stays the keyframe cond
++// block).  Additive enum values (existing codes unchanged).
+ enum class H3SegmentKind : int32_t { Text = 0, CondVideo = 1, RefAudio = 2,
+-                                    Audio = 3, Video = 4 };
++                                    Audio = 3, Video = 4, RefVideo = 5,
++                                    RefImage = 6, CondAudio = 7 };
+ 
+ struct H3SegmentDesc {
+     int32_t start = 0;
+@@ -518,6 +523,15 @@
+         std::string video_path, audio_path, mux_path;
+     };
+     const StageDOutputs& last_outputs() const noexcept;
++    // phase 48 (item 136): the Stage A TE hidden state host copy
++    // (text_embed_host: [text_len, hidden_size] f32; the TE stage's output —
++    // the DiT stage reads this copy).  For TE git/component gold parity
++    // checks (relL2 vs the owner torch TE reference).
++    const std::vector<float>& last_text_embed() const noexcept;
++    int32_t last_text_len() const noexcept;
++    // phase 48: optional text-embed dump path (raw f32 [text_len, hidden]);
++    // written with the Stage D dumps (fail-closed when the dump fails).
++    void set_text_embed_dump_path(const std::string& path);
+     // phase 47: request the pipeline to dump the Stage D outputs (raw f32
+     // files + a small .json summary) to these paths (empty = none).  The
+     // files are written on the host (host-visible copies); the video VAE

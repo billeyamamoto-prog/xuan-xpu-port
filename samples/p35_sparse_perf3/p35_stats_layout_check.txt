@@ -1,0 +1,11 @@
+sizeof(SparseAttnStats)=256
+offsetof(kv_fresh_stages)=44 offsetof(block_kv_used)=56 offsetof(selected_tokens)=76 offsetof(tail_tokens)=80 offsetof(span_orig_sum_pm)=84
+S=128 H=1 ws(b64)=3328 ws(b128,r.10)=2816 ws(b128,r.05->64)=3328 ws(b128,rb)=69120 ws(b64,rb)=70144 stats_off(256)=69888
+S=256 H=2 ws(b64)=10752 ws(b128,r.10)=8704 ws(b128,r.05->64)=10752 ws(b128,rb)=273152 ws(b64,rb)=277248 stats_off(256)=276992
+S=1024 H=1 ws(b64)=19968 ws(b128,r.10)=15616 ws(b128,r.05->64)=19968 ws(b128,rb)=544256 ws(b64,rb)=552704 stats_off(256)=552448
+S=1024 H=2 ws(b64)=39424 ws(b128,r.10)=30720 ws(b128,r.05->64)=39424 ws(b128,rb)=1087744 ws(b64,rb)=1104640 stats_off(256)=1104384
+S=1024 H=32 ws(b64)=624896 ws(b128,r.10)=485632 ws(b128,r.05->64)=624896 ws(b128,rb)=17394944 ws(b64,rb)=17666304 stats_off(256)=17666048
+S=37740 H=1 ws(b64)=1379072 ws(b128,r.10)=879872 ws(b128,r.05->64)=1379072 ws(b128,rb)=20355072 ws(b64,rb)=21006592 stats_off(256)=21006336
+S=37740 H=2 ws(b64)=2757888 ws(b128,r.10)=1759488 ws(b128,r.05->64)=2757888 ws(b128,rb)=40709888 ws(b64,rb)=42012672 stats_off(256)=42012416
+S=37740 H=32 ws(b64)=44120320 ws(b128,r.10)=28147968 ws(b128,r.05->64)=44120320 ws(b128,rb)=651351296 ws(b64,rb)=672194560 stats_off(256)=672194304
+eff(128,0.10)=128 eff(128,0.05)=64 eff(128,0.20)=128 eff(64,0.05)=64

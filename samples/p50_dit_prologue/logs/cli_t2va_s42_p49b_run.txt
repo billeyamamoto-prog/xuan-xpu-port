@@ -1,0 +1,6 @@
+[libx264 @ 0x65271734a740] kb/s:45.94
+[aac @ 0x65271734dc00] Qavg: 177.539
+[timings] configure=0 ms prepare=914 ms run=98783 ms mux=41957 ms total=99697 ms
+[vram] budget=32768 MiB peak_est=3454 MiB
+success: output=/tmp/xuan-xpu-p50_out/cli_t2va_p49b/out.mp4 frames=17 64x64 total_ms=99697
+rc=0

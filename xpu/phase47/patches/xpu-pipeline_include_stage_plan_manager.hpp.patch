@@ -1,0 +1,44 @@
+--- a/xpu-pipeline/include/stage_plan_manager.hpp	2026-12-24 13:55:19.054978286 +0800
++++ b/xpu-pipeline/include/stage_plan_manager.hpp	2026-12-24 16:06:00.580424825 +0800
+@@ -225,6 +225,12 @@
+ 
+     // Load / enter / finish a single stage by kind (must be in plan order).
+     bool load_stage(StageKind kind, std::string* err = nullptr);
++    // phase 47: record the load transition WITHOUT allocating a stage buffer.
++    // Used for modules that manage their own device memory (the P6 DiT
++    // runtime allocates its weights/workspace itself; the measured plan is
++    // accounting, not a caller arena) -> avoids allocating the plan buffer on
++    // top of the runtime's own weights (no double count in the 32 GiB budget).
++    bool load_stage_without_buffer(StageKind kind, std::string* err = nullptr);
+     bool enter_stage(StageKind kind, std::string* err = nullptr);
+     bool finish_stage(StageKind kind, std::string* err = nullptr);
+ 
+@@ -326,6 +332,28 @@
+                         float* out_rgb_device, std::string* err) = 0;
+     virtual bool is_staged() const = 0;
+     virtual void release() = 0;
++    // phase 47 (item 134): additive default = vendor decode output frame plan
++    // for t_lat latent frames (VideoVaeDecoderXpu::decode_output_frames).  The
++    // real adapter overrides it; placeholders keep 1 frame (still).
++    virtual int32_t output_frames(int32_t t_lat) const {
++        return t_lat == 1 ? 1 : (t_lat > 0 ? t_lat : 0);
++    }
++    // phase 47: stage the decoder weights into a caller-provided device
++    // buffer (default accepts nullptr/0: host placeholder).
++    virtual bool stage(void* device_buffer, size_t device_bytes,
++                       std::string* err) {
++        (void)device_buffer; (void)device_bytes;
++        if (err) err->clear();
++        return true;
++    }
++    // phase 47: device bytes plan (weights + one tile decode workspace) for
++    // the stage plan (0 = unknown / placeholder).  The real adapter reports
++    // VideoVaeDecoderXpu::plan_device_bytes(1, clip_latent_t, h, w).
++    virtual size_t plan_device_bytes(int32_t latent_t, int32_t latent_h,
++                                     int32_t latent_w) const {
++        (void)latent_t; (void)latent_h; (void)latent_w;
++        return 0;
++    }
+ };
+ 
+ class IAudioVaeEncoder {

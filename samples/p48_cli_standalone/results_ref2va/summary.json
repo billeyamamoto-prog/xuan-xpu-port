@@ -1,0 +1,1 @@
+{"ok": true, "latent_t": 5, "latent_h": 4, "latent_w": 4, "has_video": true, "video_numel": 208896, "video_shape": [1,3,17,64,64], "has_audio": true, "pcm_channels": 2, "pcm_samples": 4000, "pcm_numel": 8000, "stage_ms": [35119.0, 4119.0, 0.0, 0.0, 0.0]}

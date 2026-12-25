@@ -1,0 +1,12 @@
+--- a/xpu-pipeline/include/pipeline_stages.hpp	2026-12-24 13:47:21.617083353 +0800
++++ b/xpu-pipeline/include/pipeline_stages.hpp	2026-12-24 15:03:34.207078364 +0800
+@@ -149,6 +149,9 @@
+ struct PipelineConfig;
+ StageARequest stage_a_request_from_config(const PipelineConfig& cfg);
+ 
++// Human-readable stage name ("stage_a_encode", ...) — additive (phase 47).
++const char* stage_name(StageKind k);
++
+ // Compute the Stage A latent geometry + per-stage memory requirements from a
+ // request. Pure arithmetic, no allocation, no device. Fail-closed on invalid
+ // dimensions (width/height not multiples of 16, length < 5, steps < 1).

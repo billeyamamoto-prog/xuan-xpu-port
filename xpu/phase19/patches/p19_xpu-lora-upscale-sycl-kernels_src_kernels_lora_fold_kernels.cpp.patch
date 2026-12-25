@@ -1,0 +1,19 @@
+--- a/xpu-lora-upscale-sycl-kernels/src/kernels/lora_fold_kernels.cpp
++++ b/xpu-lora-upscale-sycl-kernels/src/kernels/lora_fold_kernels.cpp
+@@ -50,11 +50,15 @@
+                                              const __hip_bfloat16* lora_B_dev,
+                                              int32_t rank, float alpha,
+                                              std::string* err) {
++    // phase 19: strength == 0 is the documented short-circuit (0 ms, nothing
++    // is touched — callers pass a target with no device pointers, see the
++    // strength==0 test).  The old code validated the target first and rejected
++    // the null target before reaching the short-circuit.
++    if (strength == 0.0f) return true;  // short-circuit (0 ms)
+     if (!target.qdata_device || !target.weight_scale_device ||
+         target.N <= 0 || target.K <= 0) {
+         return fail(err, "fold_target_inplace: invalid target");
+     }
+-    if (strength == 0.0f) return true;  // short-circuit (0 ms)
+     if (!lora_A_dev || !lora_B_dev || rank <= 0) {
+         return fail(err, "fold_target_inplace: missing LoRA weights");
+     }

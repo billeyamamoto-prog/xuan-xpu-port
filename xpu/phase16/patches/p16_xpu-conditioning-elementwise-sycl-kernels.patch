@@ -1,0 +1,77 @@
+diff -ruN a/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp b/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp
+--- a/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp	2026-12-22 22:26:52.000000000 +0000
++++ b/xpu-conditioning-elementwise-sycl-kernels/include/bf16_rne.hpp	2026-12-23 04:14:23.000000000 +0000
+@@ -15,6 +15,7 @@
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+ };
++#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+ #endif
+ 
+ inline uint16_t f32_to_bf16_rne(float v) noexcept {
+diff -ruN a/xpu-conditioning-elementwise-sycl-kernels/include/sycl_compat.hpp b/xpu-conditioning-elementwise-sycl-kernels/include/sycl_compat.hpp
+--- a/xpu-conditioning-elementwise-sycl-kernels/include/sycl_compat.hpp	2026-12-22 22:26:52.000000000 +0000
++++ b/xpu-conditioning-elementwise-sycl-kernels/include/sycl_compat.hpp	2026-12-23 00:16:41.000000000 +0000
+@@ -1,15 +1,58 @@
+-// sycl_compat.hpp — minimal sycl::queue forward declaration for host compilation.
+-// On B70 with DPC++, include <sycl/sycl.hpp> instead.
++// sycl_compat.hpp — minimal SYCL subset for host-only compilation (no DPC++).
++// Provides sycl::queue, sycl::malloc_device, sycl::malloc_host, sycl::free.
++// On B70 with real <sycl/sycl.hpp>, this header is NOT used (the real header
++// is found first via the compiler's system include path).
++//
++// Original code, Apache-2.0. Public information only.
++// Label "not compiled here".
++//
++// —— 外鄉人 (Orca), sycl_compat unification (P3).
++
+ #pragma once
+ 
+-#if !defined(__has_include) || !__has_include(<sycl/sycl.hpp>)
++#include <cstdlib>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++#if defined(__has_include) && __has_include(<sycl/sycl.hpp>)
++// Real oneAPI DPC++ path: use the real SYCL headers.
++#include <sycl/sycl.hpp>
++
++#else
+ namespace sycl {
++
+ class queue {
+ public:
+     queue() = default;
+     ~queue() = default;
+     queue(const queue&) = default;
+     queue& operator=(const queue&) = default;
++    queue(queue&&) = default;
++    queue& operator=(queue&&) = default;
++
++    void memcpy(void* dest, const void* src, size_t nbytes) {
++        if (dest && src && nbytes > 0) {
++            std::memcpy(dest, src, nbytes);
++        }
++    }
++    void wait() {}
+ };
++
++inline void* malloc_device(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void* malloc_host(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void free(void* ptr, const queue& /*q*/) {
++    std::free(ptr);
++}
++
+ }  // namespace sycl
+-#endif
++
++using __hip_bfloat16 = uint16_t;
++
++#endif  // __has_include(<sycl/sycl.hpp>)

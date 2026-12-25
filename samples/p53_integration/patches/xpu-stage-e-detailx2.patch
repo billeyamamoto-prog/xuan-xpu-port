@@ -1,0 +1,12 @@
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-pending/xpu-stage-e-detailx2/CMakeLists.txt fixed/xpu-stage-e-detailx2/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-24 17:29:57.844357062 +0000
++++ b/CMakeLists.txt	2026-12-24 18:25:32.918809921 +0000
+@@ -23,7 +23,7 @@
+ # without oneAPI.
+ option(XPU_STAGE_E_DETAILX2_SYCL "Build SYCL device stubs for B70" OFF)
+ if(XPU_STAGE_E_DETAILX2_SYCL)
+-    target_compile_options(xpu_stage_e_detailx2 PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++    target_compile_options(xpu_stage_e_detailx2 PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+     target_compile_definitions(xpu_stage_e_detailx2 PRIVATE SYCL_LANGUAGE_VERSION)
+ endif()
+ 

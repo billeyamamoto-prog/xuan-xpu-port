@@ -1,0 +1,162 @@
+diff -ruN a/xpu-vmm-staging-allocator/CMakeLists.txt b/xpu-vmm-staging-allocator/CMakeLists.txt
+--- a/xpu-vmm-staging-allocator/CMakeLists.txt	2026-12-22 23:38:28.000000000 +0000
++++ b/xpu-vmm-staging-allocator/CMakeLists.txt	2026-12-23 04:24:29.000000000 +0000
+@@ -15,7 +15,6 @@
+ 
+ add_executable(test_vmm_staging_allocator
+     tests/test_vmm_staging_allocator.cpp
+-    src/vmm_staging_allocator.cpp
+ )
+ target_link_libraries(test_vmm_staging_allocator PRIVATE xpu_vmm_staging_allocator_host)
+ 
+diff -ruN a/xpu-vmm-staging-allocator/src/vmm_staging_allocator.cpp b/xpu-vmm-staging-allocator/src/vmm_staging_allocator.cpp
+--- a/xpu-vmm-staging-allocator/src/vmm_staging_allocator.cpp	2026-12-23 00:09:24.000000000 +0000
++++ b/xpu-vmm-staging-allocator/src/vmm_staging_allocator.cpp	2026-12-23 04:28:12.000000000 +0000
+@@ -168,6 +168,9 @@
+ // PinnedStaging
+ // ============================================================================
+ 
++PinnedStaging::PinnedStaging()
++    : host_ptr_(nullptr), size_(0), q_(nullptr), initialized_(false) {}
++
+ PinnedStaging::~PinnedStaging() {
+     // Note: caller must call release() with a valid queue before destruction
+     // when using real SYCL. Host-only stub: nothing to free beyond std::free.
+diff -ruN a/xpu-vmm-staging-allocator/tests/test_vmm_staging_allocator.cpp b/xpu-vmm-staging-allocator/tests/test_vmm_staging_allocator.cpp
+--- a/xpu-vmm-staging-allocator/tests/test_vmm_staging_allocator.cpp	2026-12-22 23:38:22.000000000 +0000
++++ b/xpu-vmm-staging-allocator/tests/test_vmm_staging_allocator.cpp	2026-12-23 04:28:23.000000000 +0000
+@@ -49,7 +49,7 @@
+ static void test_vmmarena_basic() {
+     std::printf("== VmmArena basic ==\n");
+ 
+-    uint8_t buf[4096];
++    alignas(256) uint8_t buf[4096];  // arena assumes an aligned base (xuan StaticArena)
+     VmmArena arena;
+     std::string err;
+     CHECK(arena.init(buf, sizeof(buf), VmmArenaConfig{}, &err),
+@@ -58,17 +58,18 @@
+     CHECK(arena.used() == 0, "arena used == 0 initially");
+     CHECK(arena.remaining() == sizeof(buf), "arena remaining == 4096");
+ 
+-    // Allocate 100 bytes (aligned to 256).
++    // Phase 16: DESIGN 2.1 = bump allocator with alignment padding only (no
++    // size-class rounding). alloc(100) at offset 0 -> used = 100.
+     void* p1 = arena.alloc(100, 0, &err);
+     CHECK(p1 != nullptr, "arena.alloc(100) non-null");
+     CHECK(p1 == buf, "arena.alloc(100) returns base");
+-    CHECK(arena.used() == 256, "arena used == 256 after alloc(100)");
++    CHECK(arena.used() == 100, "arena used == 100 after alloc(100)");
+ 
+-    // Allocate 300 bytes (aligned to 512, at offset 256).
++    // Next alloc: offset 100 -> align 256 -> 256, +300 = 556.
+     void* p2 = arena.alloc(300, 0, &err);
+     CHECK(p2 != nullptr, "arena.alloc(300) non-null");
+     CHECK(p2 == buf + 256, "arena.alloc(300) at offset 256");
+-    CHECK(arena.used() == 768, "arena used == 768 after alloc(300)");
++    CHECK(arena.used() == 556, "arena used == 556 after alloc(300)");
+ 
+     // Allocation that would overflow.
+     void* p3 = arena.alloc(5000, 0, &err);
+@@ -83,7 +84,7 @@
+ static void test_vmmarena_alignment() {
+     std::printf("== VmmArena alignment ==\n");
+ 
+-    uint8_t buf[8192];
++    alignas(256) uint8_t buf[8192];
+     VmmArena arena;
+     std::string err;
+     CHECK(arena.init(buf, sizeof(buf), VmmArenaConfig{}, &err), "arena.init ok");
+@@ -93,7 +94,7 @@
+     CHECK(p1 != nullptr, "arena.alloc(10, 64) non-null");
+     uintptr_t addr1 = reinterpret_cast<uintptr_t>(p1);
+     CHECK(addr1 % 64 == 0, "arena.alloc(10, 64) is 64-byte aligned");
+-    CHECK(arena.used() == 64, "arena used == 64 after alloc(10,64)");
++    CHECK(arena.used() == 10, "arena used == 10 after alloc(10,64) (bump + offset align only)");
+ 
+     // Next alloc at offset 64; 128-byte alignment -> pad to 128.
+     void* p2 = arena.alloc(10, 128, &err);
+@@ -110,7 +111,7 @@
+ static void test_vmmarena_mark_reset() {
+     std::printf("== VmmArena mark/reset ==\n");
+ 
+-    uint8_t buf[4096];
++    alignas(256) uint8_t buf[4096];  // arena assumes an aligned base (xuan StaticArena)
+     VmmArena arena;
+     std::string err;
+     CHECK(arena.init(buf, sizeof(buf), VmmArenaConfig{}, &err), "arena.init ok");
+@@ -118,15 +119,15 @@
+     void* p1 = arena.alloc(100, 0, &err);
+     CHECK(p1 != nullptr, "alloc p1 ok");
+     size_t mark1 = arena.mark();
+-    CHECK(mark1 == 256, "mark after alloc(100) == 256");
++    CHECK(mark1 == 100, "mark after alloc(100) == 100");
+ 
+     void* p2 = arena.alloc(200, 0, &err);
+     CHECK(p2 != nullptr, "alloc p2 ok");
+-    CHECK(arena.used() == 256 + 256, "used == 512 after alloc(200)");
++    CHECK(arena.used() == 256 + 200, "used == 456 after alloc(200) at aligned offset 256");
+ 
+     // Reset to mark1: frees p2.
+     arena.reset(mark1);
+-    CHECK(arena.used() == 256, "used == 256 after reset to mark1");
++    CHECK(arena.used() == 100, "used == 100 after reset to mark1");
+ 
+     // Can re-allocate after reset.
+     void* p3 = arena.alloc(50, 0, &err);
+@@ -187,7 +188,7 @@
+ static void test_scope_guard() {
+     std::printf("== StageVmmScopeGuard ==\n");
+ 
+-    uint8_t buf[4096];
++    alignas(256) uint8_t buf[4096];
+     {
+         VmmArena arena;
+         std::string err;
+@@ -197,7 +198,7 @@
+             StageVmmScopeGuard guard(arena);
+             void* p = arena.alloc(100, 0, &err);
+             CHECK(p != nullptr, "guard: alloc inside scope ok");
+-            CHECK(arena.used() == 256, "guard: used == 256 inside scope");
++            CHECK(arena.used() == 100, "guard: used == 100 inside scope");
+         }  // guard destroyed -> arena reset to mark (0)
+ 
+         CHECK(arena.used() == 0, "guard: used == 0 after scope exit (auto-reset)");
+@@ -218,9 +219,9 @@
+             guard.dismiss();  // do NOT reset on destruction
+         }  // guard dismissed -> no reset
+ 
+-        CHECK(arena.used() == 256 + 256, "guard dismissed: used unchanged after scope exit");
++        CHECK(arena.used() == 256 + 200, "guard dismissed: used unchanged after scope exit");
+         arena.reset(mark);
+-        CHECK(arena.used() == 256, "manual reset to pre-alloc mark");
++        CHECK(arena.used() == 100, "manual reset to pre-alloc mark");
+     }
+ }
+ 
+@@ -273,7 +274,7 @@
+ static void test_vmm_staging_allocator() {
+     std::printf("== VmmStagingAllocator ==\n");
+ 
+-    uint8_t dev_buf[65536];
++    alignas(256) uint8_t dev_buf[65536];
+     sycl::queue q;
+     VmmStagingAllocator alloc;
+     std::string err;
+@@ -329,7 +330,7 @@
+     void* p3 = alloc.alloc_arena(1000, 0, &err);
+     CHECK(p3 != nullptr, "alloc_arena(1000) ok");
+     alloc.arena_reset(m);
+-    CHECK(alloc.arena_used() == 0, "arena used == 0 after reset to mark 0");
++    CHECK(alloc.arena_used() == m, "arena used == saved mark after arena_reset");
+ 
+     alloc.release(q);
+ }
+@@ -348,7 +349,7 @@
+           "budget check within limit ok");
+     CHECK(total == 600, "total == 600");
+ 
+-    CHECK(check_memory_budget({100, 200, 300}, 100, 600, total, &err),
++    CHECK(check_memory_budget({100, 200, 300}, 100, 700, total, &err),
+           "budget check with headroom exactly at limit ok");
+     CHECK(total == 700, "total == 700 with headroom");
+ 

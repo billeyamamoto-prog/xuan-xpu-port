@@ -1,0 +1,12 @@
+--- /tmp/xuan-p74-stage/phase10/build_p10.sh	2026-12-22 07:21:59.741763151 +0000
++++ final/phase10/build_p10.sh	2026-12-25 11:00:36.286776784 +0000
+@@ -9,7 +9,8 @@
+ set +u; source /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
+ DNNL_INC=/opt/intel/oneapi/dnnl/2026.1/include
+ DNNL_LIB=/opt/intel/oneapi/dnnl/2026.1/lib
+-icpx -fsycl -O3 -std=c++20 -fPIC -shared -I src src/p10_long_dit.cpp -o build/libp10dit.so \
++icpx -fsycl -O3 -std=c++20 -fPIC -shared -I src src/p10_long_dit.cpp src/p11_attn_flash.cpp src/p11_attn_micro.cpp \
++  -o build/libp10dit.so \
+   -I "$DNNL_INC" -L "$DNNL_LIB" -ldnnl -Wl,-rpath,"$DNNL_LIB" -ldl > build/build.log 2>&1
+ icpx -fsycl -O3 -std=c++20 -fPIC -shared -I src src/p6_dit.cpp -o build/libp6dit.so \
+   -I "$DNNL_INC" -L "$DNNL_LIB" -ldnnl -Wl,-rpath,"$DNNL_LIB" -ldl > build/build_p6.log 2>&1

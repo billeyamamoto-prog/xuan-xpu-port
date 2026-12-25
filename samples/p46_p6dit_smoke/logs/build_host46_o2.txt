@@ -1,0 +1,37 @@
+make: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[1]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[2]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[  8%] Built target xpu_conditioning_host
+[ 16%] Built target xpu_preprocess_host
+[ 25%] Built target xpu_vmm_staging_allocator_host
+[ 33%] Built target xpu_elementwise_host
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[ 58%] Built target xpu_missing_modules_host
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[ 58%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/dit_adapter.cpp.o
+[ 66%] Linking CXX static library libxpu_pipeline.a
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[ 83%] Built target xpu_pipeline
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[ 91%] Built target xpu_pipeline_integration_host
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[3]: Entering directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[100%] Linking CXX executable xpu_p43_dit_adapter_test
+make[3]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+[100%] Built target xpu_p43_dit_adapter_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make[1]: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'
+make: Leaving directory '/tmp/xuan-xpu-p46/snap/xpu-superbuild/build_host46_o2'

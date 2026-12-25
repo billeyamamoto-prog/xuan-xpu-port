@@ -1,0 +1,1529 @@
+diff -ruN a/xpu-sparse-attn/NOTES-IMPL.md b/xpu-sparse-attn/NOTES-IMPL.md
+--- a/xpu-sparse-attn/NOTES-IMPL.md	2026-12-23 14:08:26.190473365 +0000
++++ b/xpu-sparse-attn/NOTES-IMPL.md	2026-12-23 17:35:06.564775150 +0000
+@@ -435,3 +435,126 @@
+ ~158 ns/block, the layer floor is ~176 ms + ~50 ms memory = ~230 ms — i.e.
+ 250 ms is then decided by XMX pipe width, not by software, and option 1
+ becomes the only meaningful lever.
++
++---
++
++## 11. PERF-2 — Phase 27 (regression analysis, A/B variants, ceiling)
++
++Status: static analysis + implementation; the team measures on B70. All
++device-side items **[B70]**.
++
++### 11.1 Regression arithmetic (why perf1 regressed 19%)
++
++Phase 27 measured: fused(topk 0.10) = 1464.56 ms, fused(0.20) = 1585.49 ms
++(prep 10.30 ms). Phase 25 anchors: 1226 / ~1402 ms.
++
++- **Marginal per block**: (1585.49 − 1474.86) ms / (59 × 18,880 blocks) =
++  **99.3 ns/block** vs Phase 25's 158 ns — the K/V staging DID improve the
++  per-block memory movement by ~37%. The block loop is not the regression.
++- **Fixed per-slot cost**: 1474.86 − 110.63 = **1364 ms/layer** vs Phase 25's
++  1050 ms (+30%); per solo slot 7.1 → 9.24 us (x 147.5 waves).
++- Net: +314 ms fixed growth ate the −66 ms marginal gain → the observed 19%.
++
++### 11.2 Ranked hypotheses (with the A/B that discriminates each)
++
++| rank | hypothesis | quantification | discriminator |
++|---|---|---|---|
++| H1 | **128 KiB SLM halves resident WGs/Xe-core** → latency-bound fixed phases (selection scans, staging latency, barrier waits, tail reductions) lose hiding. Resident = SLM_pool/footprint; whatever the pool P is, 128 KiB halves the Phase-25 resident count (64 KiB). | fixed +30% is consistent with ~2x fewer resident WGs plus partial MLP compensation inside each WG | **R2 vs R1** (kv_mode 1 vs 2, same code): unstaged ≥10% faster → confirmed; flip the auto default |
++| H2 | **Cooperative selection added synchronization**: ~10 barriers/slot + 2 serial thread-0 256-bin walks + atomics vs the barrier-free per-thread Phase-25 selection (~500 barriers/WG at ~50 slots) | serial walks = ~512 SLM reads by one thread; inflated further under H1's occupancy loss | **R3 vs R2** (64 KiB) and **R4 vs R1** (128 KiB): sel_mode 1 vs 0 |
++| H3 | **Prefetch serialization**: staged K/V prefetch sits between the P-write and PV; its global loads overlap PV only via memory-level parallelism and the block-end barrier waits for both | bounded by staging traffic (32 KiB/block); the marginal IMPROVED, so this caps the staging gain, it did not cause the regression | marginal recompute from R1/R2 |
++| H4 | Histogram scratch colliding with K/V staging capacity | dismissed: scratch = 366 u32 (1.5 KiB) inside the O borrow window; the list now has its own region (team fix #3); KV buffers are separate accessors | n/a (arithmetic) |
++
++### 11.3 Team's three fixes folded into this copy
++
++1. **k_in_slm / SLM-vs-global pointer space**: this kernel derives every SLM
++   pointer from its `local_accessor`s INSIDE the kernel and never routes an
++   SLM address through a kernel argument (a kernel argument arrives in the
++   GLOBAL address space — treating SLM as global is what produced their xe
++   reset). The staged/global choice is explicit at each call site
++   (`kv_staged` ternaries select pointer + leading dimension together).
++   Verified structurally present; no pointer crosses a launch boundary.
++2. **Forced list written to the final list**: `coop_select_blocks` now copies
++   the forced (sink/diagonal) prefix into `list_out[0..forced_cnt)` — perf1
++   left those slots unwritten (all-zero selection).
++3. **List/scratch non-overlap**: the final list moved past bins/forced/meta
++   (`kSelScratchU32 = 256 + 72 + 6 + 32`); the pooled-tail scratch
++   (smem_o[0..256) f32) can no longer trash it (perf1's block0-only behavior).
++
++### 11.4 Round-2 variants (runtime knobs, ONE compiled binary)
++
++| knob | values | effect |
++|---|---|---|
++| `cfg.kv_mode` | 0 auto / 1 unstaged-64KiB / 2 staged-128KiB ("global-cached" == 1) | occupancy vs staging A/B; stats `kv_mode_used` |
++| `cfg.sel_mode` | 0 cooperative / 1 legacy per-thread | selection sync A/B; stats `sel_mode_used` |
++| `cfg.slot_grouping` | 0 strided / 1 same-head contiguous runs | adjacent q-blocks share most top-k blocks → K/V L2-resident across the run. Reuse model: ρ = \|A∩B\|/\|A\| ≈ 0.5–0.8 (sink 4 + diag 3 always shared + top-k correlation) → KV DRAM × (1−ρ·hit) ≈ 0.4–0.6. Zero SLM cost; works in every mode. stats `grouping_used` |
++| `cfg.slots_per_wg` | 1 / 2 (2 requires staged 128 KiB) | **pair mode**: two adjacent same-head q-blocks per iteration; each UNION K/V block staged once, served to both slots. Union size = 59×(2−ρ_pair), ρ_pair ≈ 0.6–0.75 → 74–83 blocks vs 118 → fresh stages ×0.63–0.70. SLM: Q16+O32+Q1 16+O1 32+KV 32 = **128 KiB exact** — the score buffer overlays the KV V-half until V is staged (barrier plan in-code: stage K → QK writes scores into V-half → softmax/P into dead K-half → stage V → PV). stats `slots_per_wg_used`, `kv_fresh_stages`, `kv_reuse_blocks`, `block_iters` |
++
++Tile variants (32×64 / 128×64): **not implemented, deliberately** —
++kBlockTokens=64 is baked into the SLM geometry, softmax row ownership, tail
++math and the exact_idx workspace geometry; a block-size refactor is its own
++round. Recorded as a scope line, not a dead knob.
++
++### 11.5 A/B matrix — one B70 session
++
++Gates first: **G1–G8 regression + forced-list check** (exact_idx matches the
++in-kernel list; `xmx_blocks` reconciles with `slots_done` × topk_eff;
++`kv_staged`/`kv_mode_used`/`grouping_used`/`slots_per_wg_used` reflect the
++requested knobs) must pass before any timing counts.
++
++Shapes: S=37,740, H=32, D=128; topk 0.10 and 0.20; 3 repeats; record
++prep/fused split + stats after `q.wait()`.
++
++| run | kv_mode | sel_mode | grouping | spw | question |
++|---|---|---|---|---|---|
++| R0 | 1 | 1 | 0 | 1 | Phase-25 anchor (expect ~1226/1402 ms fused) |
++| R1 | 2 | 0 | 0 | 1 | perf1 == Phase-27 regression (expect ~1475) |
++| R2 | 1 | 0 | 0 | 1 | **occupancy A/B** (vs R1) |
++| R3 | 1 | 1 | 0 | 1 | selection A/B at 64 KiB (vs R2) |
++| R4 | 2 | 1 | 0 | 1 | selection A/B at 128 KiB (vs R1) |
++| R5 | 1 | 0 | 1 | 1 | grouping/L2-reuse at 64 KiB (vs R2) |
++| R6 | 2 | 0 | 1 | 1 | grouping + staged (vs R1) |
++| R7 | 2 | 0 | 1 | 2 | **pair/union staging** (vs R6) |
++| R8 | best-of | 0 | 1 | best | topk 0.20 + 0.05 knee check |
++
++Decision rules:
++- R2 ≥10% faster than R1 → **occupancy confirmed**; make kv_mode 1 the auto
++  default and re-baseline everything on R2.
++- R3 ≈ R2 and R4 ≈ R1 → selection sync dismissed (H2); if R4 < R1 but R3 ≈
++  R2 → barrier cost only matters under occupancy pressure → combine
++  unstaged + coop.
++- R5 vs R2: 15–35% off the marginal → grouping works; flat → adjacency
++  correlation is lower than modeled → Spark-Reblock becomes the lever.
++- R7 vs R6: 25–40% off the marginal → union staging works; regression →
++  barrier inflation ate it, stay single-slot.
++- **Attainable-peak reference**: time a oneDNN bf16 GEMM shaped like the
++  QK/PV workload (e.g. batched 590×590×128, or the team's closest matmul) →
++  T_attain. Fused effective TFLOP/s = 2.34 TFLOP / fused_time; report the
++  ratio to T_attain. If the marginal blocks are within ~2x of T_attain, the
++  block loop is at its structural floor.
++- **xpu-smi Engine Util** sampled during the fused kernel: GPU util < 60% →
++  occupancy/latency problem (supports H1); > 90% with low effective TOPS →
++  memory-bound → grouping/pair/Reblock are the levers.
++
++### 11.6 Ceiling verdict — is <= 250 ms/layer reachable?
++
++With THIS kernel structure (per-slot barrier pipeline, 1 WG = 1 EU, per-block
++staging): **no, except at the extreme optimistic corner.**
++
++- Block-work floor: measured marginal 99 ns/block; with perfect union reuse
++  (ρ_pair → 0.9) ~55–70 ns → **61–78 ms/layer**.
++- Fixed floor: selection+tail+staging critical path ~1.2–2 us solo/slot →
++  solo × 147.5 waves = **177–295 ms/layer**.
++- Sum: **240–370 ms**; 250 ms needs fixed ≈ 1.2 us AND ρ_pair ≈ 0.9
++  simultaneously. Realistic landing zone with the best A/B cell:
++  **~0.30–0.45 s/layer at topk 0.10** (dense parity is 0.50 s).
++
++Most promising next steps (ranked):
++1. **block=128** — quarters NQ/NK → ~quarter of the per-token fixed work and
++   half the KV traffic per token; the single biggest structural lever. Needs
++   the block-size refactor (SLM geometry, softmax ownership, tail, exact_idx).
++2. **Host-side Spark-Reblock** (reorder K/V blocks by affinity) to push ρ
++   higher for grouping/pair modes — no kernel change.
++3. **Persistent kernel / prep fusion** — remove the prep launch and the
++   per-slot tail barrier boundary.
++4. Accept ~0.35–0.5 s/layer (≈ dense parity) and spend the sparsity budget on
++   earlier exit / fewer layers instead of per-layer latency.
+diff -ruN a/xpu-sparse-attn/include/attn_sparse_xpu.hpp b/xpu-sparse-attn/include/attn_sparse_xpu.hpp
+--- a/xpu-sparse-attn/include/attn_sparse_xpu.hpp	2026-12-23 15:07:40.910741474 +0000
++++ b/xpu-sparse-attn/include/attn_sparse_xpu.hpp	2026-12-23 17:40:18.011998641 +0000
+@@ -33,23 +33,21 @@
+ // every device-pass kernel parameter of this type fail to compile. Device
+ // joint_matrix tiles use sycl::ext::oneapi::bfloat16 via pointer
+ // reinterpretation (bit-compatible 16-bit wrappers; see NOTES-IMPL.md).
++// phase 30 port: the header is included by both the host test TU and
++// attn_sparse_xpu.cpp; guard with an include macro so the struct is defined
++// once per TU (oneAPI 2026.2 device pass reported 'redefinition of
++// __hip_bfloat16' because the macro __hip_bfloat16__ is not set there).
++#ifndef XPU_SPARSE_HIP_BF16_DEFINED
++#define XPU_SPARSE_HIP_BF16_DEFINED
+ #if !defined(__hip_bfloat16__) && !defined(__HIP_PLATFORM_AMD__) && \
+     !defined(__HIP_PLATFORM_NVIDIA__)
+-// phase 27 (p27 patch): the header is included by attn_sparse_xpu.cpp, so the
+-// struct must be defined exactly once per TU.  Define the HIP guard macro
+-// after the definition so the .cpp's own guarded re-definition is skipped
+-// (the perf1 revision redefined the struct in the .cpp as well and failed to
+-// compile with "redefinition of '__hip_bfloat16'").
+-#ifndef XPU_SPARSE_HIP_BF16_DEFINED
+-#define __hip_bfloat16__ 1
+-#define XPU_SPARSE_HIP_BF16_DEFINED 1
+-#endif
+ struct __hip_bfloat16 {
+     uint16_t bits;
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+ };
+ #endif
++#endif  // XPU_SPARSE_HIP_BF16_DEFINED
+ 
+ namespace xpu_sparse_attn {
+ 
+@@ -94,13 +92,11 @@
+                          : static_cast<uint16_t>(u ^ 0x8000u);
+ }
+ inline float ordered_fp16_decode(uint16_t ordered) noexcept {
+-    // phase 27 (p27 patch): keep the phase 22 fix. NIMNIM's perf1 revision
+-    // dropped it, which made decode(encode(0.0f)) return a NaN pattern
+-    // (0x7fff) instead of 0.0f and mis-ranked decoded proxy scores in
+-    // select_topk_blocks (host test_select_topk case C failed).
++    // phase 30 port: restore the phase 22/27 fix (perf2 dropped it again).
+     // decode must be the inverse of ordered_fp16_encode: encode maps
+     // non-negative u -> u ^ 0x8000 (high bit SET) and negative u -> ~u
+-    // (high bit CLEAR).
++    // (high bit CLEAR). perf2's branch order made decode(encode(0.0f))
++    // return a NaN pattern (0x7fff) and mis-ranked proxy scores.
+     uint16_t raw = (ordered & 0x8000u) ? static_cast<uint16_t>(ordered ^ 0x8000u)
+                                        : static_cast<uint16_t>(~ordered);
+     return bf16_bits_to_f32(raw);
+@@ -131,10 +127,9 @@
+         }
+     }
+     const int32_t forced_cnt = cnt;
+-    // phase 27 (p27 patch): keep the phase 22 fix. When the forced blocks
+-    // (sink + diagonal) already fill the whole top-k budget there is no fill
+-    // slot left; the prototype's fill loop still compared a candidate against
+-    // sel_val[topk-1] (a forced entry) and rewrote it (host test case B).
++    // phase 30 port: restore the phase 22/27 fix — when forced blocks
++    // (sink + diagonal) already fill the whole budget there is no fill slot
++    // left; perf2's unguarded loop rewrote forced entries.
+     for (int32_t kb = 0; kb < nk && forced_cnt < topk; ++kb) {
+         const bool is_sink = (kb >= sink_kv0) && (kb < sink_kv1);
+         const bool is_diag = diagonal && (kb >= qb - 1) && (kb <= qb + 1);
+@@ -186,6 +181,26 @@
+     // Work-item cap enforced by the port: total work-items per launch <= 98,304.
+     // The driver caps concurrent workgroups at floor(98304 / threads_per_wg)
+     // and lets each workgroup loop over multiple q-blocks.
++    //
++    // --- Phase 27 A/B knobs (additive; defaults reproduce perf1 behavior) ---
++    // K/V SLM mode: 0 = auto (staged 128 KiB iff device local_mem_size fits,
++    //   else unstaged 64 KiB), 1 = force unstaged (Phase-25 style, K/V tiles
++    //   from global through L1/L2), 2 = force staged 128 KiB (error/fallback
++    //   to 1 when the device reports less). "Global-cached" is mode 1.
++    int kv_mode = 0;
++    // Top-k selection implementation: 0 = cooperative SLM histogram
++    // (perf1 default), 1 = legacy per-thread redundant scan (Phase-25
++    // style, no extra barriers — A/B lever for the Phase 27 regression).
++    int sel_mode = 0;
++    // Slot assignment: 0 = strided (WG w takes slots w, w+num_wgs, ...),
++    // 1 = same-head contiguous runs (WG takes consecutive q-blocks within
++    // ONE head — adjacent q-blocks share most top-k blocks, so K/V gets
++    // L2-resident across the run; big KV-traffic lever at zero SLM cost).
++    int slot_grouping = 0;
++    // Slots processed simultaneously per WG iteration (1 or 2). 2 doubles
++    // Q/O residency and stages each K/V block once for both slots (union);
++    // requires the 128 KiB layout, else falls back to 1.
++    int slots_per_wg = 1;
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -207,7 +222,15 @@
+     uint32_t tail_blocks;     // unselected blocks folded into the pooled tail
+     uint32_t kv_staged;       // 1 when K/V SLM staging + double-buffer ran
+     uint32_t prep_mode;       // 1 = two-kernel prep (k-means + proxy)
+-    uint32_t pad[57];         // total sizeof == kSparseStatsBytes
++    // --- Phase 27 additions ---
++    uint32_t kv_mode_used;    // 0 auto / 1 unstaged / 2 staged (as resolved)
++    uint32_t sel_mode_used;   // 0 cooperative / 1 legacy per-thread
++    uint32_t grouping_used;   // 0 strided / 1 same-head contiguous runs
++    uint32_t slots_per_wg_used;  // resolved 1 or 2
++    uint32_t kv_fresh_stages; // K/V tile pairs staged fresh from global
++    uint32_t kv_reuse_blocks; // (staged pair mode) blocks served to both slots
++    uint32_t block_iters;     // exact-block loop iterations (union-based)
++    uint32_t pad[50];         // total sizeof == kSparseStatsBytes
+ };
+ static_assert(sizeof(SparseAttnStats) <= kSparseStatsBytes,
+               "stats block must fit the reserved 256-byte workspace tail");
+@@ -252,10 +275,9 @@
+ size_t sparse_workspace_bytes(int32_t S_q, int32_t S_kv, int32_t H,
+                               const SparseAttnConfig& cfg);
+ 
+-// phase 27 (additive helper, host-only): byte offset of the 256-byte
+-// SparseAttnStats block inside the workspace (== workspace_bytes - 256).
+-// Lets host code read the counters directly (e.g. from a USM device
+-// workspace) without duplicating the workspace layout.
++// phase 27 (additive helper, host-only; restored in the phase 30 port):
++// byte offset of the 256-byte SparseAttnStats block inside the workspace
++// (== workspace_bytes - 256).
+ inline size_t sparse_stats_offset(int32_t S_q, int32_t S_kv, int32_t H,
+                                   const SparseAttnConfig& cfg) {
+     return sparse_workspace_bytes(S_q, S_kv, H, cfg) - kSparseStatsBytes;
+@@ -306,6 +328,57 @@
+                  const nd_item<1>& it, std::string* err = nullptr);
+ 
+ // ---------------------------------------------------------------------------
++// Slot -> workgroup mapping (pure, host-testable).
++//
++// Workgroups walk UNITS = global slot ids u in [0, H*NQ); u decodes to
++// (h = u / NQ, qb = u % NQ). The helper returns each WG's unit walk:
++//   grouping 0 (strided, perf1):  units {wid, wid+num_wgs, ...}
++//       -> begin = wid, stride = num_wgs.
++//   grouping 1 (same-head runs):  the launch guarantees num_wgs % H == 0;
++//       WG wid covers head wid/wgs_per_head and a contiguous run of its
++//       q-blocks -> begin/stride 1/count clipped to the head. Adjacent
++//       q-blocks share most top-k blocks, so K/V stays L2-resident across
++//       the run (the cheap multi-slot win; works in every SLM mode).
++// slots_per_wg == 2 consumes units two at a time inside the same head (the
++//   kernel clips at head boundaries); grouping 1 keeps pairs adjacent.
++// Returns false when the WG has no units.
++// ---------------------------------------------------------------------------
++inline bool sparse_wg_units(int32_t wid, int32_t num_wgs, int32_t total_units,
++                            int32_t H, int32_t grouping, int32_t* u_begin,
++                            int32_t* u_stride, int32_t* u_count) {
++    if (wid < 0 || wid >= num_wgs) return false;
++    if (grouping == 0) {
++        if (wid >= total_units) return false;
++        *u_begin = wid;
++        *u_stride = num_wgs;
++        *u_count = (total_units - wid + num_wgs - 1) / num_wgs;
++        return true;
++    }
++    // Same-head runs. Requires num_wgs % H == 0 (launch enforces; fall back
++    // to strided otherwise). phase 30 port: inline the strided fallback
++    // instead of recursing — a SYCL kernel cannot call a recursive function.
++    if (H <= 0 || (num_wgs % H) != 0) {
++        if (wid >= total_units) return false;
++        *u_begin = wid;
++        *u_stride = num_wgs;
++        *u_count = (total_units - wid + num_wgs - 1) / num_wgs;
++        return true;
++    }
++    const int32_t wgs_per_head = num_wgs / H;
++    const int32_t uph = total_units / H;
++    const int32_t h = wid / wgs_per_head;
++    const int32_t j = wid % wgs_per_head;
++    const int32_t per = (uph + wgs_per_head - 1) / wgs_per_head;
++    const int32_t r0 = j * per;
++    if (r0 >= uph) return false;
++    const int32_t r1 = (std::min)(uph, r0 + per);
++    *u_begin = h * uph + r0;
++    *u_stride = 1;
++    *u_count = r1 - r0;
++    return true;
++}
++
++// ---------------------------------------------------------------------------
+ // Prep launch (block means + proxy scores) — runs once per layer before the
+ // fused attention kernel. Kernels see device pointers only.
+ // ---------------------------------------------------------------------------
+diff -ruN a/xpu-sparse-attn/src/attn_sparse_xpu.cpp b/xpu-sparse-attn/src/attn_sparse_xpu.cpp
+--- a/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 15:34:56.941407769 +0000
++++ b/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 17:54:12.627465824 +0000
+@@ -73,14 +73,9 @@
+ // are standard-layout 16-bit wrappers of the same bf16 bit pattern; see
+ // NOTES-IMPL.md §"bf16 element type").
+ // ---------------------------------------------------------------------------
+-#if !defined(__hip_bfloat16__) && !defined(__HIP_PLATFORM_AMD__) && \
+-    !defined(__HIP_PLATFORM_NVIDIA__)
+-struct __hip_bfloat16 {
+-    uint16_t bits;
+-    __hip_bfloat16() : bits(0) {}
+-    explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+-};
+-#endif
++// phase 30 port: the header already defines __hip_bfloat16 (guarded by
++// XPU_SPARSE_HIP_BF16_DEFINED); no second definition here (oneAPI 2026.2
++// device pass: 'redefinition of __hip_bfloat16').
+ 
+ // oneAPI joint_matrix header. The classic DPC++ include path; on newer
+ // oneAPI the same declarations are also reachable via
+@@ -118,21 +113,52 @@
+ constexpr int32_t kSmemOElems = kBlockTokens * kMaxD;            // f32,  32 KiB
+ constexpr int32_t kKvHalfElems = kBlockTokens * kMaxD;           // bf16, 16 KiB
+ constexpr int32_t kKvBufElems = 2 * kKvHalfElems;                // K+V halves
+-// phase 27 (p27 patch): the perf1 revision used kKvBufs here but never
+-// defined it. 2 = K/V double buffer.
++// phase 30 port: perf2 used kKvBufs in the launch range without defining it
++// (same omission phase 27 fixed in perf1). 2 = K/V double buffer.
+ constexpr int32_t kKvBufs = 2;
+ constexpr size_t kSlmStagedBytes = 2 * size_t(kSmemQElems) +
+                                    4 * size_t(kSmemSElems) +
+                                    4 * size_t(kSmemOElems) +
+                                    2 * 2 * size_t(kKvBufElems);
+ // Cooperative top-k scratch, borrowed from the O region before O init
+-// (u32 view): bins[256] | forced list [72] | {counter, cnt, T, thr_lo}.
++// (u32 view): bins[256] | forced[72] | meta[6] | list[32] (64 u16).
++// Phase 27 fix (team fix #3): the final list lives in its OWN region — the
++// perf1 layout aliased it over the bins, which the pooled-tail scratch
++// (smem_o[0..256) f32) immediately trashes -> block0-only behavior.
++// Phase 27 fix (team fix #2): the forced prefix IS written into the list.
+ constexpr int32_t kSelForcedSlots = 72;
+-constexpr int32_t kSelScratchU32 = 256 + kSelForcedSlots + 4;
++constexpr int32_t kSelMetaU32 = 6;
++constexpr int32_t kSelListU32 = kTopkCap / 2;  // 64 u16 = 32 u32
++constexpr int32_t kSelScratchU32 = 256 + kSelForcedSlots + kSelMetaU32 + kSelListU32;
+ static_assert(4 * kSelScratchU32 <= 4 * kSmemOElems,
+               "selection scratch must fit inside the O region");
+ static_assert(kSlmStagedBytes == 131072,
+               "staged SLM layout must be exactly the B70 128 KiB budget");
++// Pair-mode staged budget: Q + Q1 (bf16) + O + O1 (f32) + single KV buffer.
++static_assert(2 * 2 * size_t(kSmemQElems) + 2 * 4 * size_t(kSmemOElems) +
++                      2 * size_t(kKvBufElems) == 131072,
++              "pair staged SLM layout must be exactly the B70 128 KiB budget");
++// phase 30 port: ALL SLM comes from ONE local_accessor<unsigned char,1> slab
++// (sized exactly: 131072 single-staged/pair, 65536 unstaged).  The DPC++
++// runtime sums the sizes of every local_accessor kernel argument, so
++// aliasing accessors (or 1-element sentinels) counts twice / adds bytes and
++// pushed the staged layout over 131072 -> UR_RESULT_ERROR_OUT_OF_RESOURCES
++// plus an in-flight kernel abort (xe engine reset).  The slab is sliced
++// below with plain pointer arithmetic (local memory is flat).
++constexpr size_t kSmemQBytes = size_t(kSmemQElems) * sizeof(__hip_bfloat16);
++constexpr size_t kSmemSBytes = size_t(kSmemSElems) * sizeof(float);
++constexpr size_t kSmemOBytes = size_t(kSmemOElems) * sizeof(float);
++constexpr size_t kKvBufBytes = size_t(kKvBufElems) * sizeof(__hip_bfloat16);
++constexpr size_t kSlmPairBytes = 2 * kSmemQBytes + 2 * kSmemOBytes +
++                                 kKvBufBytes;   // 131072
++constexpr size_t kSlmUnstagedBytes = kSmemQBytes + kSmemSBytes + kSmemOBytes;
++static_assert(kSmemQBytes + kSmemSBytes + kSmemOBytes + 2 * kKvBufBytes ==
++                  131072,
++              "single staged slab must be exactly 128 KiB");
++static_assert(kSlmPairBytes == 131072,
++              "pair staged slab must be exactly 128 KiB");
++static_assert(kSlmUnstagedBytes == 65536,
++              "unstaged slab must be exactly 64 KiB");
+ 
+ // Error-string helper (referenced by the XMX helpers; was missing entirely
+ // in the previous revision).
+@@ -175,33 +201,28 @@
+ namespace xmx_detail {
+ 
+ using sycl_bf16 = sycl::ext::oneapi::bfloat16;
+-namespace jm = sycl::ext::oneapi::experimental::matrix;
++namespace jm = ext::oneapi::experimental::matrix;
+ 
+-// phase 27 (p27 patch): oneAPI 2026.2 unified joint_matrix (matrix-unified.hpp).
++// phase 30 port: oneAPI 2026.2 unified joint_matrix (matrix-unified.hpp):
+ //   joint_matrix<Group, T, use, Rows, Cols, layout = layout::dynamic>
+ //   joint_matrix_fill(group, jm, value)
+-//   joint_matrix_load(group, jm, multi_ptr, stride)          (A/B tiles with
+-//       the layout baked into the template parameter)
+-//   joint_matrix_load(group, jm, multi_ptr, stride, layout)  (accumulator,
+-//       layout::dynamic)
++//   joint_matrix_load(group, jm, multi_ptr, stride)   (A/B; layout baked in)
++//   joint_matrix_load(group, jm, multi_ptr, stride, layout) (accumulator)
+ //   joint_matrix_store(group, jm, multi_ptr, stride, layout)
+ //   joint_matrix_mad(group, D, A, B, C)  ->  D = A*B + C
+-// There is NO jm::fill/load/store/mul_add free-function spelling in 2026.2,
+-// joint_matrix has no sub_group constructor, and a sub_group's group id/range
+-// are get_group_linear_id()/get_group_linear_range() (the perf1 revision
+-// assumed the pre-unified API — the exact errors phase 22/25 fixed).  The
+-// A/B tile types carry their layout in the template parameter, so the
+-// layout taken by jm_load_a / jm_load_b at the call sites only selects which
+-// tile type is loaded (row_major A always, row_major B for V, col_major B
+-// for K^T).
+-using AccDynTile = jm::joint_matrix<sub_group, float, jm::use::accumulator,
+-                                    kJMTile, kJMTile>;
+-using ARowTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::a, kJMTile,
+-                                  kJMTile, jm::layout::row_major>;
+-using BRowTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b, kJMTile,
+-                                  kJMTile, jm::layout::row_major>;
+-using BColTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b, kJMTile,
+-                                  kJMTile, jm::layout::col_major>;
++// The pre-unified jm::fill/load/store/mul_add free-function spelling and
++// the joint_matrix(sg) constructor do not exist in 2026.2 (same errors the
++// phase 27 p27 patch fixed in perf1).
++using AccTile = jm::joint_matrix<sub_group, float, jm::use::accumulator,
++                                 kJMTile, kJMTile>;
++using ABfTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::a,
++                                 kJMTile, kJMTile, jm::layout::row_major>;
++using BBfRowTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b,
++                                    kJMTile, kJMTile, jm::layout::row_major>;
++using BBfColTile = jm::joint_matrix<sub_group, sycl_bf16, jm::use::b,
++                                    kJMTile, kJMTile, jm::layout::col_major>;
++// Backward-compatible alias used by the untouched call sites (row-major B).
++using BBfTile = BBfRowTile;
+ 
+ }  // namespace xmx_detail
+ 
+@@ -216,79 +237,74 @@
+ // these wrappers so a spelling/signature mismatch against the installed
+ // oneAPI 2026.2 headers is a one-line fix here (NOTES-IMPL.md §"API
+ // assumptions" lists the exact assumed signatures).
+-//
+-// GL = global (K/V straight from device memory or the staged KV SLM buffer),
+-// LOC = local (Q/S/P/O in SLM). joint_matrix_load takes a multi_ptr; the raw
+-// pointer is wrapped explicitly with the address space the tile lives in.
+ // ---------------------------------------------------------------------------
+ #if defined(__SYCL_DEVICE_ONLY__)
+ namespace {
+ 
++// phase 30 port: address-space-explicit multi_ptr wrapping (joint_matrix_load
++// takes a multi_ptr; the raw pointer has to be decorated with the space the
++// tile lives in — SLM for Q/S/P/O and staged K/V, global for unstaged K/V).
+ template <sycl::access::address_space AS, typename T>
+ inline sycl::multi_ptr<T, AS> jm_ptr(T* p) {
+     return sycl::address_space_cast<AS, sycl::access::decorated::legacy>(p);
+ }
+ 
+-inline void jm_fill(xmx_detail::AccDynTile& acc, sub_group sg) {
++inline void jm_fill(xmx_detail::AccTile& acc, sub_group sg) {
+     xmx_detail::jm::joint_matrix_fill(sg, acc, 0.0f);
+ }
+-inline void jm_load_a(xmx_detail::ARowTile& t, const xmx_detail::sycl_bf16* p,
++inline void jm_load_a(xmx_detail::ABfTile& t, const xmx_detail::sycl_bf16* p,
+                       sub_group sg, jm_lay_t lyt, size_t ld) {
+-    (void)lyt;  // A is always row-major: ARowTile carries the layout
++    (void)lyt;  // A is always row-major: ABfTile carries the layout
+     xmx_detail::jm::joint_matrix_load(
+         sg, t, jm_ptr<sycl::access::address_space::local_space>(
+                    const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_b(xmx_detail::BRowTile& t, const xmx_detail::sycl_bf16* p,
++inline void jm_load_b(xmx_detail::BBfColTile& t, const xmx_detail::sycl_bf16* p,
+                       sub_group sg, jm_lay_t lyt, size_t ld) {
+-    // The two B call sites use different tile types; jm_load_b dispatches
+-    // through the template-parameter layout.  staging KV tiles are always
+-    // SLM (D-wide stride); unstaged K/V come from global device memory.
+     (void)lyt;
+     xmx_detail::jm::joint_matrix_load(
+         sg, t, jm_ptr<sycl::access::address_space::local_space>(
+                    const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_b(xmx_detail::BColTile& t, const xmx_detail::sycl_bf16* p,
++inline void jm_load_b(xmx_detail::BBfRowTile& t, const xmx_detail::sycl_bf16* p,
+                       sub_group sg, jm_lay_t lyt, size_t ld) {
+     (void)lyt;
+     xmx_detail::jm::joint_matrix_load(
+         sg, t, jm_ptr<sycl::access::address_space::local_space>(
+                    const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_b_global(xmx_detail::BRowTile& t,
++// Unstaged K/V come straight from global device memory (k_in_slm == false).
++inline void jm_load_b_global(xmx_detail::BBfColTile& t,
+                              const xmx_detail::sycl_bf16* p, sub_group sg,
+                              size_t ld) {
+     xmx_detail::jm::joint_matrix_load(
+         sg, t, jm_ptr<sycl::access::address_space::global_space>(
+                    const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_b_global(xmx_detail::BColTile& t,
++inline void jm_load_b_global(xmx_detail::BBfRowTile& t,
+                              const xmx_detail::sycl_bf16* p, sub_group sg,
+                              size_t ld) {
+     xmx_detail::jm::joint_matrix_load(
+         sg, t, jm_ptr<sycl::access::address_space::global_space>(
+                    const_cast<xmx_detail::sycl_bf16*>(p)), ld);
+ }
+-inline void jm_load_acc(xmx_detail::AccDynTile& t, const float* p,
++inline void jm_load_acc(xmx_detail::AccTile& t, const float* p,
+                         sub_group sg, jm_lay_t lyt, size_t ld) {
+     xmx_detail::jm::joint_matrix_load(
+         sg, t, jm_ptr<sycl::access::address_space::local_space>(
+                    const_cast<float*>(p)), ld, lyt);
+ }
+-inline void jm_store_acc(const xmx_detail::AccDynTile& t, float* p,
++inline void jm_store_acc(const xmx_detail::AccTile& t, float* p,
+                          sub_group sg, jm_lay_t lyt, size_t ld) {
+     xmx_detail::jm::joint_matrix_store(
+         sg, t, jm_ptr<sycl::access::address_space::local_space>(p), ld, lyt);
+ }
+-inline void jm_mul_add(xmx_detail::AccDynTile& acc,
+-                       const xmx_detail::ARowTile& a,
+-                       const xmx_detail::BRowTile& b, sub_group sg) {
++inline void jm_mul_add(xmx_detail::AccTile& acc, const xmx_detail::ABfTile& a,
++                       const xmx_detail::BBfRowTile& b, sub_group sg) {
+     xmx_detail::jm::joint_matrix_mad(sg, acc, a, b, acc);  // acc += a * b
+ }
+-inline void jm_mul_add(xmx_detail::AccDynTile& acc,
+-                       const xmx_detail::ARowTile& a,
+-                       const xmx_detail::BColTile& b, sub_group sg) {
++inline void jm_mul_add(xmx_detail::AccTile& acc, const xmx_detail::ABfTile& a,
++                       const xmx_detail::BBfColTile& b, sub_group sg) {
+     xmx_detail::jm::joint_matrix_mad(sg, acc, a, b, acc);  // acc += a * b
+ }
+ 
+@@ -322,10 +338,11 @@
+ #if defined(__SYCL_DEVICE_ONLY__)
+     (void)err;
+     auto sg = it.get_sub_group();
+-    const int32_t sg_id =
+-        static_cast<int32_t>(sg.get_group_linear_id());
+-    const int32_t num_sgs =
+-        static_cast<int32_t>(sg.get_group_linear_range());
++    // phase 30 port: oneAPI 2026.2 sub_group has get_group_linear_id() /
++    // get_group_linear_range() (get_group_id() returns an id with no
++    // get_linear_id() member).
++    const int32_t sg_id = static_cast<int32_t>(sg.get_group_linear_id());
++    const int32_t num_sgs = static_cast<int32_t>(sg.get_group_linear_range());
+ 
+     const int32_t num_row_tiles = (tq + kJMTile - 1) / kJMTile;
+     const int32_t num_col_tiles = (tk + kJMTile - 1) / kJMTile;
+@@ -338,23 +355,26 @@
+         const int32_t r0 = rb * kJMTile;
+         const int32_t c0 = cb * kJMTile;
+ 
+-        xmx_detail::AccDynTile acc;
++        xmx_detail::AccTile acc;
+         jm_fill(acc, sg);
+ 
+         for (int32_t dc = 0; dc < d_chunks; ++dc) {
+             const int32_t d0 = dc * kJMTile;
+             // A = Q rows [r0, r0+16) x d [d0, d0+16), row-major (SLM)
+-            xmx_detail::ARowTile a_tile;
++            xmx_detail::ABfTile a_tile;
+             jm_load_a(a_tile,
+                       as_sycl_bf16(q_tile + static_cast<size_t>(r0) * q_ld + d0),
+                       sg, kRowMajor, static_cast<size_t>(q_ld));
+             // B = K^T chunk [d0, d0+16) x cols [c0, c0+16): element (d, c) is
+             // K[c0 + c][d0 + d] => col_major load with ld = k_row_stride.
+-            xmx_detail::BColTile b_tile;
++            // phase 30 port: k_base is SLM (staged) or global (unstaged);
++            // the staged/manual layout chooses the matching load space.
++            xmx_detail::BBfColTile b_tile;
+             if (k_in_slm) {
+                 jm_load_b(b_tile,
+                           as_sycl_bf16(k_base + static_cast<size_t>(c0) * k_row_stride + d0),
+-                          sg, kColMajor, static_cast<size_t>(k_row_stride));
++                          sg, kColMajor,
++                          static_cast<size_t>(k_row_stride));
+             } else {
+                 jm_load_b_global(
+                     b_tile,
+@@ -409,10 +429,11 @@
+ #if defined(__SYCL_DEVICE_ONLY__)
+     (void)err;
+     auto sg = it.get_sub_group();
+-    const int32_t sg_id =
+-        static_cast<int32_t>(sg.get_group_linear_id());
+-    const int32_t num_sgs =
+-        static_cast<int32_t>(sg.get_group_linear_range());
++    // phase 30 port: oneAPI 2026.2 sub_group has get_group_linear_id() /
++    // get_group_linear_range() (get_group_id() returns an id with no
++    // get_linear_id() member).
++    const int32_t sg_id = static_cast<int32_t>(sg.get_group_linear_id());
++    const int32_t num_sgs = static_cast<int32_t>(sg.get_group_linear_range());
+ 
+     const int32_t num_row_tiles = (tq + kJMTile - 1) / kJMTile;
+     const int32_t num_col_tiles = D / kJMTile;
+@@ -426,23 +447,24 @@
+         const int32_t d0 = dc * kJMTile;
+ 
+         // Accumulate into the existing out values (online-softmax state).
+-        xmx_detail::AccDynTile acc;
++        xmx_detail::AccTile acc;
+         jm_load_acc(acc, out_tile + static_cast<size_t>(r0) * ldo + d0,
+                     sg, kRowMajor, static_cast<size_t>(ldo));
+ 
+         for (int32_t kc = 0; kc < k_chunks; ++kc) {
+             const int32_t k0 = kc * kJMTile;
+             // A = P rows [r0, r0+16) x c [k0, k0+16), row-major (SLM bf16)
+-            xmx_detail::ARowTile a_tile;
++            xmx_detail::ABfTile a_tile;
+             jm_load_a(a_tile,
+                       as_sycl_bf16(p_bf16 + static_cast<size_t>(r0) * p_ld + k0),
+                       sg, kRowMajor, static_cast<size_t>(p_ld));
+             // B = V rows [k0, k0+16) x d [d0, d0+16), row-major (global)
+-            xmx_detail::BRowTile b_tile;
++            xmx_detail::BBfRowTile b_tile;
+             if (k_in_slm) {
+                 jm_load_b(b_tile,
+                           as_sycl_bf16(v_base + static_cast<size_t>(k0) * v_row_stride + d0),
+-                          sg, kRowMajor, static_cast<size_t>(v_row_stride));
++                          sg, kRowMajor,
++                          static_cast<size_t>(v_row_stride));
+             } else {
+                 jm_load_b_global(
+                     b_tile,
+@@ -649,12 +671,9 @@
+ // WG (h=0, kb=0) of kernel A also zeroes the workspace stats block.
+ // ===========================================================================
+ 
+-// Device atomic add. The accessor is chosen from an explicit address-space
+-// pointer type (SYCL 2020: atomic_ref over a decorated pointer is a valid
+-// form on DPC++ 2026.2) rather than sycl::access::address_space. Host
+-// passes of the kernel lambda compile the plain fallback; it never executes
+-// there (phase 27: the perf1 revision's qualified-form atomic_ref was not
+-// compiled on DPC++ 2026.2 — this form is the conservative spelling).
++// Device SLM atomic add (local space); returns the PREVIOUS value. Host
++// passes of the kernel lambda compile the fallback branch; it never
++// executes there.
+ inline uint32_t slm_atomic_add_u32(uint32_t* p, uint32_t v) {
+ #if defined(__SYCL_DEVICE_ONLY__)
+     sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed,
+@@ -733,10 +752,10 @@
+     float* __restrict q_blk_mean,         // [H,NQ,D]
+     __hip_bfloat16* __restrict proxy,     // [H,NQ,NK] ordered
+     int32_t S_q, int32_t H, int32_t D, int32_t NQ, int32_t NK,
+-    // phase 27 (p27 patch): the SLM scratch accessor is constructed by the
+-    // command group (handler&) and passed in — a range/no_init brace-init
+-    // inside a kernel body does not compile with oneAPI 2026.2 (same fix the
+-    // phase 22/25 build had to make for the fused kernel's accessors).
++    // phase 30 port: the SLM local_accessor is constructed handler-side in
++    // launch_sparse_prep_xpu and passed in — a device-side
++    // local_accessor{range, no_init} brace-init did not compile with
++    // oneAPI 2026.2 (same change phase 22/25/27 made).
+     local_accessor<float, 1> smem_qm,
+     nd_item<1> it) {
+     const int32_t wid = static_cast<int32_t>(it.get_group(0));
+@@ -810,17 +829,21 @@
+     const __hip_bfloat16* proxy_row, int32_t nk, int32_t topk,
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal, int32_t qb,
+     uint32_t* scratch,   // [kSelScratchU32] u32, SLM
+-    uint16_t* list_out,  // [kTopkCap] u16, SLM (may alias the bins region)
+     const nd_item<1>& it) {
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+     uint32_t* bins = scratch;                                  // [256]
+     uint32_t* forced = scratch + 256;                          // [kSelForcedSlots]
+-    uint32_t* counter = scratch + 256 + kSelForcedSlots;       // append count
+-    uint32_t* cnt = counter + 1;
+-    uint32_t* thr_hi = counter + 2;
+-    uint32_t* thr_lo = counter + 3;
+-    uint32_t* above_cnt = counter + 4;
+-    uint32_t* tie_cnt = counter + 5;
++    uint32_t* meta = scratch + 256 + kSelForcedSlots;          // [6]
++    uint32_t* counter = meta;                                  // append count
++    uint32_t* cnt = meta + 1;
++    uint32_t* thr_hi = meta + 2;
++    uint32_t* thr_lo = meta + 3;
++    uint32_t* above_cnt = meta + 4;
++    uint32_t* tie_cnt = meta + 5;
++    // Final list: OWN region after meta (never overlaps bins or the pooled-
++    // tail scratch at smem_o[0..256) f32 — team fix #3).
++    uint16_t* list_out =
++        reinterpret_cast<uint16_t*>(meta + kSelMetaU32);  // [kTopkCap] u16
+ 
+     // Phase 0 — zero bins/meta; thread 0 enumerates the forced set.
+     if (tid < 256) bins[tid] = 0;
+@@ -846,19 +869,12 @@
+                 if (!dup) forced[fcnt++] = static_cast<uint32_t>(kb);
+             }
+         }
+-        *cnt = static_cast<uint32_t>(fcnt);
+-        // phase 27 (p27 patch): publish the forced list into the caller's
+-        // candidate list.  The perf1 revision enumerated the forced entries
+-        // into `forced[]` only and never copied them to `list_out`
+-        // (Phase 4 writes list_out[forced_cnt + at] for the histogram picks),
+-        // so sel_list[0..forced_cnt) was uninitialized garbage — and when
+-        // R == topk - forced_cnt == 0 (sink+diagonal already fill the whole
+-        // budget: the small-NK case) nothing was written at all: the block
+-        // loop read garbage kb -> klen <= 0 -> every block skipped ->
+-        // xmx_blocks == 0 and all-zero output (Phase 27 sanity run).
+-        for (int32_t i = 0; i < fcnt && i < kTopkCap; ++i) {
++        // Team fix #2: the forced prefix must land in the final list itself
++        // (perf1 left list_out[0..forced_cnt) unwritten -> all-zero selection).
++        for (int32_t i = 0; i < fcnt; ++i) {
+             list_out[i] = static_cast<uint16_t>(forced[i]);
+         }
++        *cnt = static_cast<uint32_t>(fcnt);
+     }
+     it.barrier();
+     const int32_t forced_cnt = static_cast<int32_t>(*cnt);
+@@ -1015,17 +1031,13 @@
+     float topk_ratio, int32_t topk_min, int32_t topk_cap,
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal, bool reweight_tail,
+     int32_t NQ, int32_t NK, bool use_xmx, bool kv_staged,
+-    // phase 27 (p27 patch): the four local_accessors are constructed by the
+-    // command group (handler&) in launch_attn_sparse_xpu and passed in as
+-    // kernel arguments. Inside a kernel body a range/no_init brace-init did
+-    // not compile with oneAPI 2026.2 (the phase 22/25 build made the same
+-    // change; see XPU_PORT_PHASE25.md); the number of SLM local-accessor
+-    // base pointers does not depend on kv_staged here — the KV range is
+-    // sized by the command group for the staged or unstaged variant.
+-    local_accessor<__hip_bfloat16, 1> smem_q,
+-    local_accessor<float, 1> smem_s,
+-    local_accessor<float, 1> smem_o,
+-    local_accessor<__hip_bfloat16, 1> smem_kv,
++    int32_t sel_mode, int32_t grouping, int32_t slots_per_wg,
++    // phase 30 port: ONE SLM slab accessor (constructed handler-side in
++    // launch_attn_sparse_xpu, sized for the resolved layout) and sliced in
++    // the kernel.  The runtime sums per-argument accessor sizes, so the
++    // six-accessor / alias / sentinel layouts overflowed the 128 KiB budget
++    // (UR_RESULT_ERROR_OUT_OF_RESOURCES, then xe engine reset).
++    local_accessor<unsigned char, 1> smem_slab,
+     nd_item<1> it) {
+     const int32_t slot = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_slots = static_cast<int32_t>(it.get_group_range(0));
+@@ -1033,9 +1045,416 @@
+ 
+     // SLM: staged variant = exactly 128 KiB on the B70 (see layout comment at
+     // the constants above); unstaged = 64 KiB, K/V tiles read from global.
+-    // The buffers arrive as kernel arguments (handler-side local_accessor).
++    // Pair mode (slots_per_wg == 2, staged): the score buffer S is NOT
++    // allocated — QK^T writes scores into the KV buffer's V-half region,
++    // which is dead until V is staged (after softmax/P). Budget:
++    //   single staged: Q16 + S16 + O32 + KV64            = 128 KiB
++    //   pair   staged: Q16 + O32 + Q1 16 + O1 32 + KV32  = 128 KiB
++    const bool pair_mode = (slots_per_wg == 2) && kv_staged;
++    // ---- SLM slab slicing (byte offsets; see the layouts above) ----------
++    //   single staged: Q[0,16K) S[16K,32K) O[32K,64K) KV[64K,128K)
++    //   pair  staged:  Q[0,16K) O[16K,48K) Q1[48K,64K) O1[64K,96K)
++    //                  KV[96K,128K)           (S overlays the KV V-half)
++    //   unstaged:      Q[0,16K) S[16K,32K) O[32K,64K)   (KV from global)
++    unsigned char* slab = reinterpret_cast<unsigned char*>(&smem_slab[0]);
++    unsigned char* q_ptr = slab;
++    unsigned char* o_ptr = slab + (pair_mode ? kSmemQBytes : kSmemQBytes + kSmemSBytes);
++    unsigned char* s_ptr = slab + kSmemQBytes;
++    unsigned char* q1_ptr = slab + kSmemQBytes + kSmemOBytes;
++    unsigned char* o1_ptr = q1_ptr + kSmemQBytes;
++    // (unstaged has no KV slab region — K/V come from global; kv_base below
++    // is just an unused base, point it at the slab start to stay in bounds.)
++    unsigned char* kv_ptr = kv_staged
++        ? slab + (pair_mode
++              ? kSmemQBytes + kSmemOBytes + kSmemQBytes + kSmemOBytes
++              : kSmemQBytes + kSmemSBytes + kSmemOBytes)
++        : slab;
++    __hip_bfloat16* smem_q = reinterpret_cast<__hip_bfloat16*>(q_ptr);
++    float* smem_s = reinterpret_cast<float*>(s_ptr);
++    float* smem_o = reinterpret_cast<float*>(o_ptr);
++    __hip_bfloat16* smem_q1 = reinterpret_cast<__hip_bfloat16*>(q1_ptr);
++    float* smem_o1 = reinterpret_cast<float*>(o1_ptr);
++    __hip_bfloat16* smem_kv = reinterpret_cast<__hip_bfloat16*>(kv_ptr);
++    (void)smem_q1; (void)smem_o1;
++
++    // ------------------------------------------------------------------
++    // PAIR body (Phase 27 variant: slots_per_wg == 2, staged 128 KiB only).
++    // Two adjacent same-head q-blocks are processed per iteration; each
++    // union K/V block is staged ONCE and served to both slots (single KV
++    // buffer, no double-buffering: 2x(Q+O)+KV = exactly 128 KiB). Q_s/O_s
++    // live in separate SLM regions; S and the KV staging buffer are shared
++    // (phases are barrier-ordered). u2 < 0 or cross-head => single slot.
++    // ------------------------------------------------------------------
++    auto pair_body = [&](int32_t u0, int32_t u2) {
++        const int32_t h0 = u0 / NQ;
++        const int32_t qb0 = u0 % NQ;
++        const bool has2 = (u2 >= 0) && (u2 / NQ == h0);
++        const int32_t qb1 = has2 ? u2 % NQ : qb0;
++        const int32_t tlens[2] = {
++            (std::max)(0, (std::min)(kBlockTokens, S_q - qb0 * kBlockTokens)),
++            has2 ? (std::max)(0, (std::min)(kBlockTokens,
++                                            S_q - qb1 * kBlockTokens)) : 0};
++        const int32_t qbs[2] = {qb0, qb1};
++        __hip_bfloat16* qs[2] = {&smem_q[0], &smem_q1[0]};
++        float* os[2] = {&smem_o[0], &smem_o1[0]};
++        float m_arr[2] = {kNegInf, kNegInf};
++        float l_arr[2] = {0.0f, 0.0f};
++
++        const __hip_bfloat16* k_head = k_bf16 + static_cast<size_t>(h0) * D;
++        const __hip_bfloat16* v_head = v_bf16 + static_cast<size_t>(h0) * D;
++        const float* vs = v_scale + static_cast<size_t>(h0) * D;
++        const float* kmean_base = k_blk_mean + static_cast<size_t>(h0) * NK * D;
++        const __hip_bfloat16* prox_rows[2] = {
++            proxy + (static_cast<size_t>(h0) * NQ + qb0) * NK,
++            has2 ? proxy + (static_cast<size_t>(h0) * NQ + qb1) * NK
++                 : proxy + (static_cast<size_t>(h0) * NQ + qb0) * NK};
++        uint16_t* sel_lists[2];
++        int32_t cnts[2] = {0, 0};
++
++        int32_t topk = static_cast<int32_t>(topk_ratio * static_cast<float>(NK));
++        topk = (std::min)((std::max)(topk, topk_min),
++                          (std::min)(topk_cap, (std::max)(0, NK)));
++        if (topk > kTopkCap) topk = kTopkCap;
++
++        // ---- selection per slot (scratch borrows that slot's O region) ----
++        for (int32_t s = 0; s < 2; ++s) {
++            uint32_t* scr = reinterpret_cast<uint32_t*>(
++                static_cast<void*>(os[s]));
++            // phase 30 port: the list pointer is a (uint16_t*) offset into the
++            // u32 scratch view — perf2 wrote reinterpret_cast<uint16_t>(ptr)
++            // (cast a pointer to a 16-bit integer: 'loses information').
++            sel_lists[s] = reinterpret_cast<uint16_t*>(
++                scr + 256 + kSelForcedSlots + kSelMetaU32);
++            if (s == 1 && !has2) { cnts[s] = 0; continue; }
++            if (sel_mode == 0) {
++                cnts[s] = static_cast<int32_t>(coop_select_blocks(
++                    prox_rows[s], NK, topk, sink_kv0, sink_kv1, diagonal,
++                    qbs[s], scr, it));
++            } else {
++                uint16_t sel_idx[kTopkCap];
++                float sel_val[kTopkCap];
++                cnts[s] = select_topk_blocks(
++                    prox_rows[s], NK, topk_ratio, topk_min, topk_cap,
++                    sink_kv0, sink_kv1, diagonal, qbs[s],
++                    sel_idx, sel_val, nullptr, nullptr);
++                if (tid == 0) {
++                    for (int32_t i2 = 0; i2 < cnts[s] && i2 < kTopkCap; ++i2) {
++                        sel_lists[s][i2] = sel_idx[i2];
++                    }
++                }
++                it.barrier();
++            }
++        }
++        it.barrier();
++
++        // ---- stage both Q blocks; publish exact_idx per slot ----
++        for (int32_t s = 0; s < 2; ++s) {
++            const int32_t tlen = tlens[s];
++            const int32_t t0 = qbs[s] * kBlockTokens;
++            for (int32_t e = tid; e < kBlockTokens * D; e += kThreadsPerWG) {
++                const int32_t r = e / D;
++                const int32_t d = e % D;
++                const int32_t t = t0 + r;
++                qs[s][e] = (r < tlen)
++                    ? q_bf16[static_cast<size_t>(t) * q_stride +
++                             static_cast<size_t>(h0) * D + d]
++                    : __hip_bfloat16{};
++            }
++            if (tid == 0) {
++                int32_t* exact_cnt =
++                    exact_cnt_ws + static_cast<size_t>(h0) * NQ + qbs[s];
++                uint16_t* exact_idx =
++                    exact_idx_ws + (static_cast<size_t>(h0) * NQ + qbs[s]) *
++                                       (std::max)(1, topk_cap);
++                if (exact_cnt) *exact_cnt = cnts[s];
++                if (exact_idx) {
++                    for (int32_t i2 = 0; i2 < cnts[s] && i2 < kTopkCap; ++i2) {
++                        exact_idx[i2] = sel_lists[s][i2];
++                    }
++                }
++            }
++        }
++        it.barrier();
++        // phase 30 port: re-apply the phase 27 fix (7c) for the pair path.
++        // sel_lists[s] lives in os[s] (smem_o / smem_o1) scratch region and
++        // the O-row initialization below writes the whole O region, so the
++        // list is clobbered before the union loop.  Read the candidate lists
++        // from the workspace exact_idx slices published above (barrier done).
++        const uint16_t* cand_lists[2] = {
++            exact_idx_ws + (static_cast<size_t>(h0) * NQ + qb0) *
++                               (std::max)(1, topk_cap),
++            has2 ? exact_idx_ws +
++                       (static_cast<size_t>(h0) * NQ + qb1) *
++                           (std::max)(1, topk_cap)
++                 : exact_idx_ws + (static_cast<size_t>(h0) * NQ + qb0) *
++                                      (std::max)(1, topk_cap)};
++
++        // ---- pooled tail per slot (each borrows its own O region) ----
++        for (int32_t s = 0; s < 2; ++s) {
++            float* o_s = os[s];
++            const float* qmean =
++                q_blk_mean + (static_cast<size_t>(h0) * NQ + qbs[s]) * D;
++            float my_max = kNegInf;
++            for (int32_t kb = tid; kb < NK; kb += kThreadsPerWG) {
++                if (is_selected(cand_lists[s], cnts[s], kb)) continue;
++                const int32_t kbl =
++                    (std::max)(0, (std::min)(kBlockTokens,
++                                             S_kv - kb * kBlockTokens));
++                if (kbl <= 0) continue;
++                my_max = (std::max)(my_max,
++                                    tail_logit(qmean, kmean_base + (size_t)kb * D,
++                                               D, global_mean_q, reweight_tail,
++                                               h0, attn_scale));
++            }
++            o_s[tid] = my_max;
++            it.barrier();
++            for (int32_t stride = kThreadsPerWG / 2; stride > 0; stride >>= 1) {
++                if (tid < stride) {
++                    o_s[tid] = (std::max)(o_s[tid], o_s[tid + stride]);
++                }
++                it.barrier();
++            }
++            const float tail_m = o_s[0];
++            it.barrier();
++            float tail_l_part = 0.0f;
++            float tail_vec_part = 0.0f;
++            const int32_t my_d = tid % D;
++            const bool have_tail = (NK > 0) && (tail_m > 0.5f * kNegInf);
++            if (have_tail) {
++                for (int32_t kb = tid; kb < NK; kb += kThreadsPerWG) {
++                    if (is_selected(cand_lists[s], cnts[s], kb)) continue;
++                    const int32_t kb0 = kb * kBlockTokens;
++                    const int32_t kbl =
++                        (std::max)(0, (std::min)(kBlockTokens, S_kv - kb0));
++                    if (kbl <= 0) continue;
++                    const float lg =
++                        tail_logit(qmean, kmean_base + (size_t)kb * D, D,
++                                   global_mean_q, reweight_tail, h0,
++                                   attn_scale);
++                    const float p = expf(lg - tail_m);
++                    tail_l_part += p * static_cast<float>(kbl);
++                    tail_vec_part += p * kmean_base[(size_t)kb * D + my_d];
++                }
++            }
++            o_s[tid] = tail_vec_part;
++            it.barrier();
++            float tail_vec_final = 0.0f;
++            if (tid < D) {
++                for (int32_t off = 0; off < kThreadsPerWG; off += D) {
++                    if (off + tid < kThreadsPerWG) {
++                        tail_vec_final += o_s[off + tid];
++                    }
++                }
++            }
++            it.barrier();
++            o_s[tid] = tail_l_part;
++            it.barrier();
++            for (int32_t stride = kThreadsPerWG / 2; stride > 0; stride >>= 1) {
++                if (tid < stride) o_s[tid] += o_s[tid + stride];
++                it.barrier();
++            }
++            const float tail_l = o_s[0];
++            it.barrier();
++            if (tid < D) o_s[tid] = tail_vec_final;
++            it.barrier();
++            // Row owners initialize the online-softmax state from the tail.
++            if (tid < tlens[s]) {
++                const size_t r = static_cast<size_t>(tid);
++                for (int32_t d = 0; d < D; ++d) {
++                    o_s[r * D + d] = have_tail ? o_s[d] : 0.0f;
++                }
++                if (have_tail) {
++                    m_arr[s] = tail_m;
++                    l_arr[s] = tail_l;
++                }
++            }
++            it.barrier();
++        }
+ 
+-    for (int32_t idx = slot; idx < H * NQ; idx += num_slots) {
++        // ---- exact blocks over the UNION of the two selection lists ----
++        // phase 30 port: kv_base was only declared in the single-slot body;
++        // pair mode uses the single K/V SLM buffer (smem_kv[0..kKvBufElems)).
++        __hip_bfloat16* kv_base = &smem_kv[0];
++        __hip_bfloat16* kv_cur = kv_base;
++        uint32_t xmx_cnt = 0, scalar_cnt = 0;
++        uint32_t fresh_stages = 0, reuse_blocks = 0, iters = 0;
++        for (int32_t pass = 0; pass < 2; ++pass) {
++            const uint16_t* lst = cand_lists[pass];
++            const int32_t ccnt = cnts[pass];
++            for (int32_t bi = 0; bi < ccnt; ++bi) {
++                const int32_t kb = static_cast<int32_t>(lst[bi]);
++                if (pass == 1 && is_selected(cand_lists[0], cnts[0], kb)) {
++                    continue;  // already staged and served in pass 0
++                }
++                const int32_t k0 = kb * kBlockTokens;
++                const int32_t klen =
++                    (std::max)(0, (std::min)(kBlockTokens, S_kv - k0));
++                if (klen <= 0) continue;
++                const bool xmx_ok =
++                    use_xmx && (D % kJMTile) == 0 && (klen % kJMTile) == 0;
++                // Barrier plan per union block (single KV buffer; the score
++                // buffer S overlays the V-half until V is staged):
++                //   1. stage K -> K-half; barrier
++                //   2. QK^T: Q_s x K -> scores (f32) written INTO the V-half
++                //      region (V not staged yet); [impl-internal barriers]
++                //   3. per slot s: softmax reads scores (V-half), rescales
++                //      O_s, writes P -> dead K-half; barrier
++                //   4. stage V -> V-half (scores dead after P); barrier
++                //   5. PV_s: P (K-half) x V (V-half) -> O_s; barrier
++                stage_kv_tile(kv_cur, k_bf16, k_stride,
++                              static_cast<size_t>(h0) * D, k0, klen, D, it);
++                it.barrier();
++                ++fresh_stages;
++                ++iters;
++                const bool both = (pass == 0) &&
++                                  is_selected(cand_lists[1], cnts[1], kb);
++                if (both) ++reuse_blocks;
++                // Scores live in the V-half region (f32 view, stride 64).
++                float* s_pair = reinterpret_cast<float*>(
++                    static_cast<void*>(kv_cur + kKvHalfElems));
++
++                for (int32_t s = 0; s < 2; ++s) {
++                    const bool serves = (s == pass) ||
++                        (pass == 0 && s == 1 && both);
++                    if (!serves) continue;
++                    if (s == 1 && !has2) continue;
++                    if (tlens[s] <= 0) continue;
++                    float* o_s = os[s];
++                    const __hip_bfloat16* q_s = qs[s];
++                    // QK^T -> scores in the V-half region, scaled.
++                    if (xmx_ok) {
++                        // phase 30 port: pair-mode K/V are the SLM KV
++                        // buffer -> k_in_slm=true (phase 27 fix #1: an SLM
++                        // pointer loaded as global is what produced the xe
++                        // reset; the flag picks the matching load space).
++                        xmx_qk_bf16_impl(q_s, D, kv_cur, D,
++                                         tlens[s], klen, D, attn_scale,
++                                         s_pair, kBlockTokens, it, nullptr,
++                                         true);
++                    } else {
++                        scalar_qk_tile(q_s, tlens[s], D, kv_cur, D,
++                                       klen, D, attn_scale,
++                                       s_pair, kBlockTokens, it);
++                    }
++                    // Softmax per row + P into the dead K half, one pass.
++                    __hip_bfloat16* p_row =
++                        kv_cur + static_cast<size_t>(tid) * kBlockTokens;
++                    if (tid < tlens[s]) {
++                        const size_t r = static_cast<size_t>(tid);
++                        float row_max = kNegInf;
++                        for (int32_t c = 0; c < klen; ++c) {
++                            row_max = (std::max)(
++                                row_max, s_pair[r * kBlockTokens + c]);
++                        }
++                        const float m_new = (std::max)(m_arr[s], row_max);
++                        const float alpha = expf(m_arr[s] - m_new);
++                        m_arr[s] = m_new;
++                        if (alpha != 1.0f) {
++                            for (int32_t d = 0; d < D; ++d) {
++                                o_s[r * D + d] *= alpha;
++                            }
++                        }
++                        l_arr[s] *= alpha;
++                        float row_sum = 0.0f;
++                        for (int32_t c = 0; c < klen; ++c) {
++                            const float p =
++                                expf(s_pair[r * kBlockTokens + c] - m_arr[s]);
++                            p_row[c] = __hip_bfloat16(f32_to_bf16_rne(p));
++                            row_sum += p;
++                        }
++                        l_arr[s] += row_sum;
++                        for (int32_t c = klen; c < kBlockTokens; ++c) {
++                            p_row[c] = __hip_bfloat16{};
++                        }
++                    } else if (tid < kBlockTokens) {
++                        for (int32_t c = 0; c < kBlockTokens; ++c) {
++                            p_row[c] = __hip_bfloat16{};
++                        }
++                    }
++                    it.barrier();
++                    // Stage V now (scores dead — P already in the K half).
++                    stage_kv_tile(kv_cur + kKvHalfElems, v_bf16, v_stride,
++                                  static_cast<size_t>(h0) * D, k0, klen, D, it);
++                    it.barrier();
++                    // PV into this slot's O.
++                    if (xmx_ok) {
++                        xmx_pv_bf16_impl(kv_cur, kBlockTokens, tlens[s], klen,
++                                         kv_cur + kKvHalfElems, D,
++                                         D, o_s, D, it, nullptr, true);
++                    } else {
++                        scalar_pv_tile(kv_cur, kBlockTokens, tlens[s], klen,
++                                       kv_cur + kKvHalfElems, D,
++                                       D, o_s, D, it);
++                    }
++                    if (xmx_ok) { ++xmx_cnt; } else { ++scalar_cnt; }
++                    it.barrier();
++                }
++            }
++        }
++        if (tid == 0 && stats) {
++            global_atomic_add_u32(stats + 1, xmx_cnt);
++            global_atomic_add_u32(stats + 2, scalar_cnt);
++            global_atomic_add_u32(stats + 3, has2 ? 2u : 1u);
++            global_atomic_add_u32(stats + 4,
++                                  static_cast<uint32_t>(
++                                      (std::max)(0, 2 * NK - cnts[0] - cnts[1])));
++            global_atomic_add_u32(stats + 11, fresh_stages);
++            global_atomic_add_u32(stats + 12, reuse_blocks);
++            global_atomic_add_u32(stats + 13, iters);
++            // phase 30 port: perf2 wrote the *_used resolution fields only in
++            // the single-slot path, so pair-mode runs reported
++            // kv_staged=0 / kv_mode_used=0 / slots_per_wg_used=0. Set them
++            // here too (same values across WGs).
++            stats[5] = 1u;                          // kv_staged (pair = staged)
++            stats[7] = 2u;                          // kv_mode_used = staged
++            stats[8] = static_cast<uint32_t>(sel_mode);
++            stats[9] = static_cast<uint32_t>(grouping);
++            stats[10] = 2u;                         // slots_per_wg_used
++        }
++
++        // ---- epilogue per slot ----
++        for (int32_t s = 0; s < 2; ++s) {
++            if (tlens[s] <= 0) continue;
++            float* o_s = os[s];
++            __hip_bfloat16* o_head =
++                out_bf16 + static_cast<size_t>(qbs[s] * kBlockTokens) *
++                               out_stride + static_cast<size_t>(h0) * D;
++            if (tid < tlens[s]) {
++                const size_t r = static_cast<size_t>(tid);
++                const float inv_l = (l_arr[s] > 0.0f) ? 1.0f / l_arr[s] : 0.0f;
++                for (int32_t d = 0; d < D; ++d) {
++                    const float o = o_s[r * D + d] * inv_l * vs[d];
++                    o_head[static_cast<size_t>(r) * out_stride + d] =
++                        __hip_bfloat16(
++                            static_cast<uint16_t>(f32_to_bf16_rne(o)));
++                }
++            }
++            it.barrier();
++        }
++    };
++
++    // Unit walk (Phase 27): grouping 0 = strided (perf1), 1 = same-head
++    // contiguous runs (K/V L2 reuse across adjacent q-blocks). In pair mode
++    // a unit is a PAIR of adjacent q-blocks in one head (pair index space
++    // H x ceil(NQ/2)) so no slot is processed twice across workgroups.
++    const int32_t np = (NQ + 1) / 2;
++    const int32_t total_units = pair_mode ? H * np : H * NQ;
++    int32_t u_begin = 0, u_stride = 1, u_count = 0;
++    sparse_wg_units(slot, num_slots, total_units, H, grouping,
++                    &u_begin, &u_stride, &u_count);
++    for (int32_t ui = 0; ui < u_count; ++ui) {
++        const int32_t u = u_begin + ui * u_stride;
++        if (u >= total_units) break;
++        if (pair_mode) {
++            const int32_t ph = u / np;
++            const int32_t pj = u % np;
++            const int32_t qbA = 2 * pj;
++            const int32_t idxA = ph * NQ + qbA;
++            const int32_t idxB = (qbA + 1 < NQ) ? idxA + 1 : -1;
++            pair_body(idxA, idxB);
++            continue;
++        }
++        const int32_t idx = u;
+         const int32_t h = idx / NQ;
+         const int32_t qb = idx % NQ;
+         const int32_t t0 = qb * kBlockTokens;
+@@ -1069,9 +1488,7 @@
+         }
+         it.barrier();
+ 
+-        // ---- 2. Cooperative top-k selection (Phase 26: SLM histogram,
+-        //      strided scans, no per-thread sequential proxy walk and no
+-        //      private-array spill; see coop_select_blocks above) ----
++        // ---- 2. Top-k selection — A/B selectable (Phase 27) ----
+         const __hip_bfloat16* prox_row =
+             proxy + (static_cast<size_t>(h) * NQ + qb) * NK;
+         int32_t topk = static_cast<int32_t>(topk_ratio * static_cast<float>(NK));
+@@ -1080,10 +1497,34 @@
+         if (topk > kTopkCap) topk = kTopkCap;
+         uint32_t* sel_scratch =
+             reinterpret_cast<uint32_t*>(static_cast<void*>(&smem_o[0]));
+-        uint16_t* sel_list = reinterpret_cast<uint16_t*>(sel_scratch);
+-        const int32_t cand_cnt = static_cast<int32_t>(coop_select_blocks(
+-            prox_row, NK, topk, sink_kv0, sink_kv1, diagonal, qb,
+-            sel_scratch, sel_list, it));
++        // Phase 27 fix #3: list in its own region (past bins/forced/meta) so
++        // the pooled-tail scratch (smem_o[0..256) f32) cannot trash it.
++        uint16_t* sel_list = reinterpret_cast<uint16_t*>(
++            sel_scratch + 256 + kSelForcedSlots + kSelMetaU32);
++        int32_t cand_cnt = 0;
++        if (sel_mode == 0) {
++            // Cooperative SLM histogram (perf1): strided scans, no per-thread
++            // sequential proxy walk, no private-array spill.
++            cand_cnt = static_cast<int32_t>(coop_select_blocks(
++                prox_row, NK, topk, sink_kv0, sink_kv1, diagonal, qb,
++                sel_scratch, it));
++        } else {
++            // Legacy per-thread redundant scan (Phase-25 behavior; A/B lever
++            // for the Phase 27 regression: barrier-free but 590 dependent
++            // global loads per thread + private-array shifts).
++            uint16_t sel_idx[kTopkCap];
++            float sel_val[kTopkCap];
++            cand_cnt = select_topk_blocks(
++                prox_row, NK, topk_ratio, topk_min, topk_cap,
++                sink_kv0, sink_kv1, diagonal, qb, sel_idx, sel_val,
++                nullptr, nullptr);
++            if (tid == 0) {
++                for (int32_t i2 = 0; i2 < cand_cnt && i2 < kTopkCap; ++i2) {
++                    sel_list[i2] = sel_idx[i2];
++                }
++            }
++            it.barrier();
++        }
+         if (tid == 0) {
+             if (exact_cnt) *exact_cnt = cand_cnt;
+             if (exact_idx) {
+@@ -1092,19 +1533,15 @@
+                 }
+             }
+         }
+-        // phase 27 (p27 patch): sel_list lives in the smem_o region (scratch
+-        // borrowed from the O buffer), but the pooled-tail phase below uses
+-        // the SAME region as its reduction scratch (smem_o[tid] = my_max,
+-        // the max/sum trees, the tail_vec publish) BEFORE O init — it
+-        // overwrites the candidate list before the exact-block loop reads it
+-        // (small shape: sel_list[0..2) became {0,0}; both iterations ran
+-        // block 0; xmx_blocks=2; output == block0-only attention).
+-        // Keep the candidate list in the workspace exact_idx slice (device
+-        // global memory, written by thread 0 above, read-only afterwards):
+-        // the barrier makes the writes visible to the whole workgroup, and
+-        // the list survives the tail-reduction scratch reuse.
+-        // (sel_list / the smem_o scratch remain the cooperative-selection
+-        // scratch only; the list is no longer read from there.)
++        // phase 30 port: re-apply the phase 27 fix (7c).  sel_list lives in
++        // the smem_o scratch region, but the pooled-tail phase and the O-row
++        // initialization below write smem_o[0 .. tlen*D) (rows 0..63 cover
++        // u32 offsets 0..8191 = the whole O region, including the list at
++        // u32 334..365) BEFORE the exact-block loop reads it: perf2 read the
++        // clobbered list -> xmx_blocks=2 (not 4) and relL2 ~ 1.0 on the
++        // S=128/H=1 sanity shape.  Read the candidate list from the
++        // workspace exact_idx slice (written by thread 0 above; barrier makes
++        // it visible; read-only afterwards).
+         it.barrier();
+         const uint16_t* cand = exact_idx;  // == exact_idx_ws slice (never null)
+ 
+@@ -1239,10 +1676,13 @@
+ 
+             // -- QK^T -> smem_s (stride 64), scaled by attn_scale --
+             if (xmx_ok) {
++                // phase 30 port: staged K lives in SLM (k_in_slm=true),
++                // unstaged K is a global pointer (k_in_slm=false) — the
++                // pointer space is explicit at the call site (phase 27 fix #1).
+                 xmx_qk_bf16_impl(&smem_q[0], D, k_ptr, k_ld,
+                                  tlen, klen, D, attn_scale,
+                                  &smem_s[0], kBlockTokens, it, nullptr,
+-                                 /*k_in_slm=*/kv_staged);
++                                 kv_staged);
+             } else {
+                 scalar_qk_tile(&smem_q[0], tlen, D, k_ptr, k_ld,
+                                klen, D, attn_scale,
+@@ -1359,8 +1799,7 @@
+                         ? kv_cur
+                         : reinterpret_cast<const __hip_bfloat16*>(&smem_s[0]),
+                     kBlockTokens, tlen, klen, v_ptr, v_ld,
+-                    D, &smem_o[0], D, it, nullptr,
+-                    /*k_in_slm=*/kv_staged);
++                    D, &smem_o[0], D, it, nullptr, kv_staged);
+             } else {
+                 scalar_pv_tile(
+                     kv_staged
+@@ -1379,7 +1818,13 @@
+             global_atomic_add_u32(stats + 4,
+                                   static_cast<uint32_t>(
+                                       (std::max)(0, NK - cand_cnt)));
+-            if (slot == 0) stats[5] = kv_staged ? 1u : 0u;
++            if (slot == 0) {
++                stats[5] = kv_staged ? 1u : 0u;
++                stats[7] = kv_staged ? 2u : 1u;       // kv_mode_used
++                stats[8] = static_cast<uint32_t>(sel_mode);
++                stats[9] = static_cast<uint32_t>(grouping);
++                stats[10] = static_cast<uint32_t>(slots_per_wg);
++            }
+         }
+ 
+         // ---- 5. Epilogue: normalize, scale, store bf16 (RNE) ----
+@@ -1400,15 +1845,10 @@
+ // Host API
+ // ===========================================================================
+ 
+-// SLM budget guards. The unstaged variant's three local accessors stay within
+-// the Xe-HPG 64 KiB workgroup limit; the staged variant adds the K/V double
+-// buffer and must be exactly the B70 128 KiB local_mem_size (already guarded
+-// by the static_assert next to the layout constants).
++// SLM budget guard: the fused kernel's three local accessors must stay within
++// the Xe-HPG 64 KiB workgroup limit.
+ static_assert(2 * kSmemQElems + 4 * kSmemSElems + 4 * kSmemOElems == 65536,
+               "SLM budget must be exactly 64 KiB at D=128 (see NOTES-IMPL.md)");
+-// The staged variant = the three buffers above + 64 KiB K/V double buffer
+-// (2 buffers x (K|V) x 16 KiB) == 128 KiB; kSlmStagedBytes already checks
+-// this at the layout constants (kSlmStagedBytes == 131072).
+ 
+ size_t sparse_workspace_bytes(int32_t S_q, int32_t S_kv, int32_t H,
+                               const SparseAttnConfig& cfg) {
+@@ -1499,6 +1939,7 @@
+         });
+     // Kernel B: q-block means (normalized on every thread — fixes the
+     // lane-0-only normalization bug) + proxy dots from k_blk_mean.
++    // phase 30 port: smem_qm is constructed here (handler side) and passed in.
+     return q.submit([&](handler& cgh) {
+         cgh.depends_on(ev_kmeans);
+         local_accessor<float, 1> smem_qm{range<1>(kMaxD), cgh};
+@@ -1555,39 +1996,59 @@
+     const float* gm_q =
+         cfg.reweight_tail ? static_cast<const float*>(global_mean_q) : nullptr;
+ 
+-    const int32_t num_wgs = min(kMaxWorkgroups, max(1, H * NQ));
+-    range<1> gws(static_cast<size_t>(num_wgs) * kThreadsPerWG);
+-    range<1> lws(kThreadsPerWG);
+     bool use_xmx = sparse_xmx_available(q);
++#ifdef XPU_SPARSE_FORCE_SCALAR
++    // phase 24 test hook (restored in phase 27, lost again in perf2): forces
++    // the scalar path so the scalar binary really exercises scalar blocks.
++    // Never defined in production builds.
++    use_xmx = false;
++#endif
+     // K/V SLM staging + double-buffering needs the full 128 KiB layout
+     // (exactly kSlmStagedBytes; B70 reports local_mem_size = 131072).
+     // Orthogonal to the XMX gate: the scalar path benefits from staging too.
++    // kv_mode: 0 = auto (staged iff it fits), 1 = force unstaged, 2 = force
++    // staged (falls back to 1 when the device reports less). Phase 27 knob.
+     size_t slm_avail = 0;
+     try {
+         slm_avail = q.get_device().get_info<info::device::local_mem_size>();
+     } catch (...) {
+         slm_avail = 0;
+     }
+-    const bool kv_staged = slm_avail >= kSlmStagedBytes;
+-#ifdef XPU_SPARSE_FORCE_SCALAR
+-    // phase 24 test hook (restored in phase 27: NIMNIM's perf1 revision
+-    // defined it in the phase-25 driver contract but sparse_xmx_available
+-    // no longer checked it, so the scalar test binary silently ran XMX).
+-    // Never defined in production builds.
+-    use_xmx = false;
+-#endif
+-    // The SLM local_accessors are created in the command group: the staged
+-    // variant requests exactly kSlmStagedBytes (128 KiB), the unstaged
+-    // fallback only the three 64 KiB buffers (K/V read from global memory).
+-    return q.submit([&](handler& h) {
+-        local_accessor<__hip_bfloat16, 1> smem_q{range<1>(kSmemQElems), h};
+-        local_accessor<float, 1> smem_s{range<1>(kSmemSElems), h};
+-        local_accessor<float, 1> smem_o{range<1>(kSmemOElems), h};
+-        local_accessor<__hip_bfloat16, 1> smem_kv{
+-            range<1>(kv_staged ? static_cast<size_t>(kKvBufs) * kKvBufElems
+-                               : size_t(1)),
+-            h};
+-        h.parallel_for(
++    const bool staged_fits = slm_avail >= kSlmStagedBytes;
++    const bool kv_staged =
++        (cfg.kv_mode == 2) ? staged_fits
++                           : (cfg.kv_mode == 1 ? false : staged_fits);
++    // slots_per_wg == 2 needs the 128 KiB layout (second Q + O resident).
++    const int32_t slots_per_wg =
++        (cfg.slots_per_wg == 2 && kv_staged) ? 2 : 1;
++    const int32_t sel_mode =
++        (cfg.sel_mode == 1) ? 1 : 0;
++    const int32_t grouping =
++        (cfg.slot_grouping == 1) ? 1 : 0;
++    int32_t num_wgs = min(kMaxWorkgroups, max(1, H * NQ));
++    if (grouping == 1 && num_wgs % H != 0) {
++        num_wgs = (num_wgs / H) * H;  // head-aligned runs (>= H workgroups)
++    }
++    if (num_wgs < 1) num_wgs = 1;
++    range<1> gws(static_cast<size_t>(num_wgs) * kThreadsPerWG);
++    range<1> lws(kThreadsPerWG);
++    // phase 30 port: SLM local_accessors are constructed in the command group
++    // (handler side) and passed in as kernel arguments, sized for the
++    // resolved layout. Budget (== kSlmStagedBytes when staged):
++    //   single staged: Q16 + S16 + O32 + KV64            = 128 KiB
++    //   pair   staged: Q16 + O32 + Q1 16 + O1 32 + KV32  = 128 KiB
++    //   unstaged:      Q16 + S16 + O32 (+ 1 KV sentinel) = 64 KiB
++    const bool pair_mode = (slots_per_wg == 2) && kv_staged;
++    // phase 30 port: a single SLM slab accessor sized to the resolved layout
++    // (the runtime sums per-argument local_accessor sizes; six separate
++    // accessors with sentinels/aliases overflowed 131072 B).
++    const size_t slab_bytes = pair_mode
++        ? kSlmPairBytes
++        : (kv_staged ? size_t(kSlmPairBytes) : kSlmUnstagedBytes);
++    return q.submit([&](handler& cgh) {
++        local_accessor<unsigned char, 1> smem_slab{
++            range<1>(slab_bytes), cgh};
++        cgh.parallel_for(
+             nd_range<1>(gws, lws),
+             [=](nd_item<1> it) {
+                 attn_sparse_fused_xmx_kernel(
+@@ -1602,7 +2063,8 @@
+                     cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
+                     cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal, cfg.reweight_tail,
+                     NQ, NK, use_xmx, kv_staged,
+-                    smem_q, smem_s, smem_o, smem_kv, it);
++                    sel_mode, grouping, slots_per_wg,
++                    smem_slab, it);
+             });
+     });
+ }
+diff -ruN a/xpu-sparse-attn/tests/test_sparse_attn.cpp b/xpu-sparse-attn/tests/test_sparse_attn.cpp
+--- a/xpu-sparse-attn/tests/test_sparse_attn.cpp	2026-12-23 15:06:12.746658045 +0000
++++ b/xpu-sparse-attn/tests/test_sparse_attn.cpp	2026-12-23 17:41:50.077313548 +0000
+@@ -92,11 +92,9 @@
+ // ---------------------------------------------------------------------------
+ static void test_topk_ratio() {
+     section("topk_ratio_for_relL2 clamping & monotonic");
+-    // phase 27 (p27 patch: restore the phase 22 test fix). topk_ratio_for_relL2
+-    // is monotone DECREASING in the relL2 target (a stricter/lower target
+-    // needs a larger topk ratio), so a higher target must give a lower-or-
+-    // equal ratio: ratio(0.01) >= ratio(0.05). NIMNIM's perf1 test revision
+-    // compared the two the other way round and always failed.
++    // phase 30 port: restore the phase 22/27 test fix (perf2 dropped it
++    // again). topk_ratio_for_relL2 is monotone DECREASING in the relL2
++    // target, so a higher target must give a lower-or-equal ratio.
+     check(topk_ratio_for_relL2(0.01f) >= topk_ratio_for_relL2(0.05f),
+           "higher relL2 target -> lower or equal ratio");
+     check(topk_ratio_for_relL2(0.001f) >= 0.05f, "clamped to min 0.05");
+@@ -201,12 +199,9 @@
+     check(((nb & 0x7F80u) == 0x7F80u) && ((nb & 0x007Fu) != 0u), "NaN -> NaN pattern");
+ 
+     // Round trip: every finite/non-NaN bf16 bit pattern converts back to
+-    // itself exactly. phase 27 (p27 patch: restore the phase 22 fix that
+-    // NIMNIM's perf1 test revision dropped): NaN payloads are NOT
+-    // bit-preserved by design — f32_to_bf16_rne sets the quiet bit
+-    // (| 0x0040), so a signalling NaN pattern comes back with the quiet bit
+-    // set. Skip the NaN patterns (exp == 0xFF and mantissa != 0) in the
+-    // sweep; infinity still round-trips.
++    // itself exactly. phase 30 port: restore the phase 22/27 fix — NaN
++    // payloads are NOT bit-preserved (f32_to_bf16_rne sets the quiet bit),
++    // so NaN patterns are skipped in the sweep; infinity round-trips.
+     bool rt = true;
+     for (uint32_t b = 0; b < 65536; b += 97) {  // deterministic stride sweep
+         const uint16_t bits = static_cast<uint16_t>(b);
+@@ -320,12 +315,9 @@
+     }
+ 
+     // f64 reference attention for each row (softmax over the single block).
+-    // phase 27 (p27 patch: restore the phase 22 fix that NIMNIM's perf1 test
+-    // revision dropped): the pipeline includes a synthetic decoded "tail"
+-    // state (tail_m, tail_l, tail_vec) — the reference must include the same
+-    // tail contribution or the comparison is apples-to-oranges (the
+-    // prototype ref omitted the tail and relL2 was 0.11; including it gives
+-    // ~2e-3, which is the bf16 P/Q/K/V rounding level).
++    // phase 30 port: restore the phase 22/27 test fix — the pipeline
++    // includes a synthetic decoded "tail" state (tail_m, tail_l, tail_vec);
++    // the reference must include the same tail contribution.
+     const float tail_m = 0.125f * kScale, tail_l = 2.0f;
+     const float tail_vec = 0.03125f * kScale;
+     double ref[TQ][D];
+@@ -616,6 +608,75 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
++// 9. Workgroup unit mapping (Phase 27) — strided and same-head runs must
++//    jointly cover every unit exactly once; same-head runs never cross a
++//    head boundary.
++// ---------------------------------------------------------------------------
++static void test_wg_units() {
++    section("sparse_wg_units coverage / head alignment");
++    using namespace xpu_sparse_attn;
++    const int32_t H = 32, NQ = 590;
++    const int32_t total = H * NQ;
++
++    for (int32_t grouping = 0; grouping <= 1; ++grouping) {
++        const int32_t num_wgs = 384;  // H divides 384
++        std::vector<int32_t> seen(total, 0);
++        int32_t covered = 0;
++        bool heads_ok = true;
++        for (int32_t wid = 0; wid < num_wgs; ++wid) {
++            int32_t b = 0, st = 0, c = 0;
++            if (!sparse_wg_units(wid, num_wgs, total, H, grouping,
++                                 &b, &st, &c)) {
++                continue;
++            }
++            for (int32_t i = 0; i < c; ++i) {
++                const int32_t u = b + i * st;
++                if (u < 0 || u >= total) { heads_ok = false; break; }
++                ++seen[u];
++                ++covered;
++                if (grouping == 1) {
++                    // Stride-1 runs must stay within one head.
++                    const int32_t h0 = b / NQ;
++                    if (u / NQ != h0) heads_ok = false;
++                }
++            }
++        }
++        bool once = true;
++        for (int32_t u = 0; u < total; ++u) {
++            if (seen[u] != 1) { once = false; break; }
++        }
++        check(once, (grouping == 0) ? "strided: every unit exactly once"
++                                    : "same-head: every unit exactly once");
++        if (grouping == 1) {
++            check(heads_ok, "same-head runs never cross head boundaries");
++        }
++    }
++
++    // Same-head runs are contiguous within a head (adjacent q-blocks).
++    {
++        int32_t b = 0, st = 0, c = 0;
++        sparse_wg_units(0, 384, total, H, 1, &b, &st, &c);
++        check(st == 1 && c > 1, "same-head: stride-1 multi-unit run");
++        check(b / NQ == (b + c - 1) / NQ, "same-head: run within one head");
++    }
++    // Non-divisible num_wgs falls back to strided (still exact coverage).
++    {
++        std::vector<int32_t> seen(total, 0);
++        int32_t covered = 0;
++        for (int32_t wid = 0; wid < 100; ++wid) {
++            int32_t b = 0, st = 0, c = 0;
++            if (!sparse_wg_units(wid, 100, total, H, 1, &b, &st, &c)) continue;
++            for (int32_t i = 0; i < c; ++i) {
++                const int32_t u = b + i * st;
++                if (u >= 0 && u < total) { ++seen[u]; ++covered; }
++            }
++        }
++        check(covered > 0, "fallback strided covers units");
++    }
++    std::printf("  (passed=%d failed=%d)\n", passed, failed);
++}
++
++// ---------------------------------------------------------------------------
+ int main() {
+     test_workspace_bytes();
+     test_topk_ratio();
+@@ -625,6 +686,7 @@
+     test_select_topk();
+     test_block_attn_reference();
+     test_coop_select_mirror();
++    test_wg_units();
+ 
+     std::printf("\n=== Results: passed=%d failed=%d ===\n", passed, failed);
+     return failed > 0 ? 1 : 0;

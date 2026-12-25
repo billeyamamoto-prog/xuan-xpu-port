@@ -1,0 +1,161 @@
+diff --git a/xpu-superbuild/common/sycl/sycl.hpp b/xpu-superbuild/common/sycl/sycl.hpp
+index 449bf2b..69e94ce 100644
+--- a/xpu-superbuild/common/sycl/sycl.hpp
++++ b/xpu-superbuild/common/sycl/sycl.hpp
+@@ -71,6 +71,7 @@ struct __hip_bfloat16 {
+ #include <algorithm>
+ #include <functional>
+ #include <type_traits>
++#include <string>
+ 
+ // phase 17: this host stub now models the SYCL subset that the xpu-* device
+ // kernel sources actually use (queue::submit / parallel_for / nd_range /
+@@ -87,6 +88,11 @@ namespace sycl {
+ struct no_init_t {};
+ inline constexpr no_init_t no_init{};
+ 
++// phase 22: SYCL 2020 math helpers used unqualified by the modules
++// (`using namespace sycl;`).  The real oneAPI headers provide sycl::min/max.
++template <typename T> inline T min(const T& a, const T& b) { return (b < a) ? b : a; }
++template <typename T> inline T max(const T& a, const T& b) { return (a < b) ? b : a; }
++
+ // oneAPI DPC++ marks device-callable helpers with this attribute macro.
+ #ifndef __sycl_inline__
+ #define __sycl_inline__ inline
+@@ -154,6 +160,9 @@ public:
+     size_t get_local_linear_id() const { return static_cast<size_t>(lid_); }
+     size_t get_local_id() const { return static_cast<size_t>(lid_); }
+     size_t get_group_id() const { return 0; }
++    size_t get_group_linear_id() const { return 0; }
++    size_t get_group_linear_range() const { return 1; }
++    size_t get_group_range() const { return 1; }
+     size_t get_local_range() const { return 1; }
+     size_t get_max_local_range() const { return 1; }
+ private:
+@@ -181,10 +190,12 @@ template <typename Group, typename T>
+ inline T all_of_group(Group, T v) { return v; }
+ template <typename Group, typename T>
+ inline T group_broadcast(Group, T v) { return v; }
++template <typename Group>
++inline void group_barrier(Group) {}
+ template <typename Group, typename T>
+-inline void group_barrier(Group, T = 0) {}
++inline void group_barrier(Group, T) {}
+ template <typename T>
+-inline void group_barrier(T, T = 0) {}
++inline void group_barrier(T, T) {}
+ template <typename Group, typename T>
+ inline T shift_group_left(Group, T v, size_t = 1) { return v; }
+ 
+@@ -230,6 +241,7 @@ public:
+     id<Dims> get_global_id() const { return gid_; }
+     id<Dims> get_local_id() const { return lid_; }
+     id<Dims> get_group() const { return grp_; }
++    size_t get_group_linear_id() const { return grp_[0]; }
+     size_t get_linear_id() const { return gid_[0]; }
+     sub_group get_sub_group() const {
+         // stub: sub-group = the single sub-group containing this item (size 1)
+@@ -338,6 +350,36 @@ public:
+     }
+ };
+ 
++// phase 22: minimal device/info stand-ins for the host build. The host
++// profile is not a GPU; get_info returns value-initialised values (the
++// module's sparse_xmx_available() returns false on is_gpu() before reading
++// local_mem_size).
++namespace info {
++namespace device {
++struct local_mem_size {
++    using value_type = size_t;
++};
++struct max_work_group_size {
++    using value_type = size_t;
++};
++struct name {
++    using value_type = std::string;
++};
++}  // namespace device
++}  // namespace info
++
++class context {
++public:
++    context() = default;
++};
++class device {
++public:
++    bool is_gpu() const { return false; }
++    bool is_cpu() const { return true; }
++    bool is_host() const { return true; }
++    template <typename T>
++    typename T::value_type get_info() const { return typename T::value_type{}; }
++};
+ class queue {
+ public:
+     queue() = default;
+@@ -370,9 +412,18 @@ public:
+     event fill(void* dest, void* src, size_t nbytes) {
+         return memcpy(dest, src, nbytes);
+     }
++    // phase 22: SYCL 2020 queue::fill(T*, const T&, size_t) (sycl::fill)
++    template <typename T>
++    event fill(T* dest, const T& value, size_t count) {
++        for (size_t i = 0; i < count; ++i) dest[i] = value;
++        return event{};
++    }
+     void wait() {}
+     void wait_and_throw() {}
+     bool is_host() const { return true; }
++    bool is_in_order() const { return true; }
++    device get_device() const { return device{}; }
++    context get_context() const { return context{}; }
+ 
+     // parallel_for directly on the queue (SYCL 2020 shorthand).
+     template <typename Fn>
+@@ -393,6 +444,18 @@ public:
+         cgh.parallel_for(nr, std::forward<Fn>(fn));
+         return event{};
+     }
++    template <int Dims, typename Fn>
++    event parallel_for(nd_range<Dims> nr, Fn&& fn) {
++        handler cgh;
++        cgh.parallel_for(nr, std::forward<Fn>(fn));
++        return event{};
++    }
++    template <int Dims, typename Fn>
++    event parallel_for(range<Dims> r, Fn&& fn) {
++        handler cgh;
++        cgh.parallel_for(r, std::forward<Fn>(fn));
++        return event{};
++    }
+ };
+ 
+ inline void* malloc_device(size_t nbytes, const queue& /*q*/) {
+@@ -408,6 +471,28 @@ inline void free(void* ptr, const queue& /*q*/) {
+     std::free(ptr);
+ }
+ 
++// phase 22: USM pointer queries (used by xpu-vae-perf-opt's device-pointer
++// validation). The host stub has no USM allocator: every pointer is 'host'
++// (never device/shared), so the module's fast paths correctly fall back.
++namespace usm {
++enum class alloc { host = 0, device = 1, shared = 2, unknown = 3 };
++}  // namespace usm
++inline usm::alloc get_pointer_type(const void* ptr, const context&) {
++    return ptr ? usm::alloc::host : usm::alloc::unknown;
++}
++inline void* malloc_device(size_t nbytes, const device&, const context&) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++inline void* malloc_host(size_t nbytes, const context&) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++inline void* malloc_shared(size_t nbytes, const device&, const context&) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++inline void free(void* ptr, const context&) {
++    std::free(ptr);
++}
++
+ }  // namespace sycl
+ 
+ // Host-only fallback bfloat16 storage type (same convention as common/sycl.hpp

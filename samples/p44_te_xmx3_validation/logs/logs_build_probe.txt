@@ -1,0 +1,30 @@
+src/xmx_fastpath.cpp:277:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+src/xmx_fastpath.cpp:277:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+src/xmx_fastpath.cpp:404:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+src/xmx_fastpath.cpp:404:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+2 warnings generated.
+src/xmx_fastpath.cpp:277:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+src/xmx_fastpath.cpp:277:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  277 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+src/xmx_fastpath.cpp:404:48: warning: attribute 'intel::reqd_sub_group_size' is deprecated [-Wdeprecated-attributes]
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^
+src/xmx_fastpath.cpp:404:48: note: did you mean to use 'sycl::reqd_sub_group_size' instead?
+  404 |                     [=](sycl::nd_item<1> it) [[intel::reqd_sub_group_size(16)]] {
+      |                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                sycl::reqd_sub_group_size
+2 warnings generated.

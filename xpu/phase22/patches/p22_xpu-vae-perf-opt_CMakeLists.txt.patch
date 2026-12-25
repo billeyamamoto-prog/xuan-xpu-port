@@ -1,0 +1,27 @@
+diff --git a/xpu-vae-perf-opt/CMakeLists.txt b/xpu-vae-perf-opt/CMakeLists.txt
+index 3517a1c..1dc103f 100644
+--- a/xpu-vae-perf-opt/CMakeLists.txt
++++ b/xpu-vae-perf-opt/CMakeLists.txt
+@@ -18,8 +18,21 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
+ #                           RVQ distance, f16 isfinite check, bf16 conversions).
+ # Both default OFF; on the B70 enable both together with -DXPU_BUILD_SYCL=ON.
+ # ---------------------------------------------------------------------------
++# phase 22: the superbuild b70 preset turns XPU_BUILD_SYCL=ON but does not know
++# this module's gates.  Like xpu-video-vae-encode's XPU_VAE_USE_ONEDNN (phase
++# 17), default XPU_USE_ONEDNN to ON when oneDNN is findable.  option() keeps an
++# explicit -DXPU_USE_ONEDNN=OFF from the command line (cache value wins over the
++# default), so the user can still turn the gate off.  XPU_USE_XMX_KERNELS is a
++# superbuild-wide option (module_config.cmake sets it ON by default in the b70
++# preset); its option() here is a no-op when the cache already has it.
++find_package(DNNL QUIET)
++if(DNNL_FOUND)
++    set(_xpu_vpo_onednn_default ON)
++else()
++    set(_xpu_vpo_onednn_default OFF)
++endif()
+ option(XPU_BUILD_SYCL "Build SYCL device path (requires DPC++/oneAPI 2026.2)" OFF)
+-option(XPU_USE_ONEDNN "Enable oneDNN 2026.1 fast paths (B70)" OFF)
++option(XPU_USE_ONEDNN "Enable oneDNN 2026.1 fast paths (B70)" ${_xpu_vpo_onednn_default})
+ option(XPU_USE_XMX_KERNELS "Enable module SYCL helper kernels (B70)" OFF)
+ 
+ # ---------------------------------------------------------------------------

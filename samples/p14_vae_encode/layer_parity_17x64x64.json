@@ -1,0 +1,19 @@
+{
+  "_note": "per-layer parity of XPU VAE encoder vs vendor ComfyUI gold at 17x64x64 (layer dumps via P14_DUMP_DIR / p14_gold.py layers); target per-layer <=3e-3",
+  "conv_in": {"relL2": 1.78e-07},
+  "conv_out": {"relL2": 2.53e-06},
+  "blocks": {
+    "down.0.block.0": {"relL2": 1.415e-06, "gold_absmax": 2.909},
+    "down.0.block.1": {"relL2": 1.787e-06, "gold_absmax": 3.097},
+    "down.1.block.0": {"relL2": 1.570e-06, "gold_absmax": 4.206},
+    "down.1.block.1": {"relL2": 2.124e-06, "gold_absmax": 4.829},
+    "down.2.block.0": {"relL2": 2.173e-06, "gold_absmax": 17.97},
+    "down.2.block.1": {"relL2": 2.390e-06, "gold_absmax": 17.39},
+    "down.3.block.0": {"relL2": 1.964e-06, "gold_absmax": 18.21},
+    "down.3.block.1": {"relL2": 2.443e-06, "gold_absmax": 20.07},
+    "down.4.block.0": {"relL2": 2.261e-06, "gold_absmax": 54.74},
+    "down.4.block.1": {"relL2": 2.289e-06, "gold_absmax": 55.70},
+    "down.5.block.0": {"relL2": 1.777e-06, "gold_absmax": 61.39},
+    "down.5.block.1": {"relL2": 1.879e-06, "gold_absmax": 58.60}
+  }
+}

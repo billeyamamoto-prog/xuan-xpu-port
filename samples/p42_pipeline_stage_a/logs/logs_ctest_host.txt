@@ -1,0 +1,47 @@
+Test project /tmp/xuan-xpu-p42/snap/xpu-superbuild/build_host
+      Start  1: xpu_addguide_reinject_sycl_kernels_test
+ 1/21 Test  #1: xpu_addguide_reinject_sycl_kernels_test ..........   Passed    0.00 sec
+      Start  2: xpu_audio_vae_encode_test
+ 2/21 Test  #2: xpu_audio_vae_encode_test ........................   Passed    0.05 sec
+      Start  3: xpu_cli_runner_test
+ 3/21 Test  #3: xpu_cli_runner_test ..............................   Passed    0.06 sec
+      Start  4: xpu_conditioning_elementwise_sycl_kernels_test
+ 4/21 Test  #4: xpu_conditioning_elementwise_sycl_kernels_test ...   Passed    0.01 sec
+      Start  5: xpu_conditioning_test
+ 5/21 Test  #5: xpu_conditioning_test ............................   Passed    0.01 sec
+      Start  6: xpu_controlnet_test
+ 6/21 Test  #6: xpu_controlnet_test ..............................   Passed    0.00 sec
+      Start  7: xpu_cross_attn_grounding_test
+ 7/21 Test  #7: xpu_cross_attn_grounding_test ....................   Passed    0.01 sec
+      Start  8: xpu_elementwise_test
+ 8/21 Test  #8: xpu_elementwise_test .............................   Passed    0.00 sec
+      Start  9: xpu_lora_upscale_sycl_kernels_test
+ 9/21 Test  #9: xpu_lora_upscale_sycl_kernels_test ...............   Passed    0.54 sec
+      Start 10: xpu_pipeline_integration_test
+10/21 Test #10: xpu_pipeline_integration_test ....................   Passed    0.01 sec
+      Start 11: xpu_pipeline_stages_test
+11/21 Test #11: xpu_pipeline_stages_test .........................   Passed    0.02 sec
+      Start 12: xpu_preprocess_test
+12/21 Test #12: xpu_preprocess_test ..............................   Passed    0.00 sec
+      Start 13: test_stage_runtime
+13/21 Test #13: test_stage_runtime ...............................   Passed    0.00 sec
+      Start 14: test_vmm_staging_allocator
+14/21 Test #14: test_vmm_staging_allocator .......................   Passed    0.00 sec
+      Start 15: xpu_xmx_kernels_test
+15/21 Test #15: xpu_xmx_kernels_test .............................   Passed    0.00 sec
+      Start 16: xpu_sparse_attn_test
+16/21 Test #16: xpu_sparse_attn_test .............................   Passed    0.00 sec
+      Start 17: xpu_vae_perf_opt_test
+17/21 Test #17: xpu_vae_perf_opt_test ............................   Passed    0.00 sec
+      Start 18: kernels_oracle
+18/21 Test #18: kernels_oracle ...................................   Passed    0.03 sec
+      Start 19: xmx_tiling
+19/21 Test #19: xmx_tiling .......................................   Passed    0.37 sec
+      Start 20: xmx_emulation
+20/21 Test #20: xmx_emulation ....................................   Passed    0.03 sec
+      Start 21: end_to_end
+21/21 Test #21: end_to_end .......................................   Passed    0.74 sec
+
+100% tests passed, 0 tests failed out of 21
+
+Total Test time (real) =   1.91 sec

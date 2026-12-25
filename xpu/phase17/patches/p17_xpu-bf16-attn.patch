@@ -1,0 +1,79 @@
+diff -ruN '--exclude=*.tar.gz' xpu-bf16-attn/src/xpu_bf16_attn.cpp /tmp/p17snap/xpu-bf16-attn/src/xpu_bf16_attn.cpp
+--- a/xpu-bf16-attn/src/xpu_bf16_attn.cpp	2026-12-23 00:35:51.000000000 +0000
++++ b/xpu-bf16-attn/src/xpu_bf16_attn.cpp	2026-12-23 06:56:11.771711117 +0000
+@@ -18,6 +18,11 @@
+ //   * no extra SxS attention matrix (online softmax, O(S) memory)
+ #include "xpu_bf16_attn.hpp"
+ 
++// phase 17: HIP device-function qualifier; empty on the host/SYCL side.
++#ifndef __global
++#define __global
++#endif
++
+ #include <bit>
+ #include <cmath>
+ #include <numeric>
+@@ -32,6 +37,10 @@
+ 
+ namespace xpu_bf16_attn {
+ 
++using std::min;
++using std::max;  // phase 17: kernel source calls unqualified min/max
++
++
+ using namespace sycl;
+ 
+ namespace {
+@@ -62,7 +71,7 @@
+     __global void* out, int64_t out_stride,   // bf16 or _Float16
+     int32_t S, int32_t H, int32_t D, float attn_scale, bool causal,
+     int32_t block_q, int32_t block_kv, bool output_f16,
+-    nd_item<1> it) {
++    nd_item<1> it, handler& cgh) {  // phase 17: handler for local_accessor
+     const int32_t wg = static_cast<int32_t>(it.get_group(0));
+     const int32_t num_wg = static_cast<int32_t>(it.get_group_range(0));
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+@@ -70,8 +79,9 @@
+     const auto sg = it.get_sub_group();
+ 
+     // SLM: one K tile + one V tile, bf16 [block_kv, D] each.
+-    local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), no_init};
+-    local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), no_init};
++    // phase 17: SYCL 2020 local_accessor needs the command-group handler.
++    local_accessor<__hip_bfloat16, 2> smem_k{range<2>(64, 128), cgh};
++    local_accessor<__hip_bfloat16, 2> smem_v{range<2>(64, 128), cgh};
+ 
+     // Total q-tiles; each WG handles tiles wg, wg+num_wg, ...
+     const int32_t nq_tiles = (S + block_q - 1) / block_q;
+@@ -287,7 +297,7 @@
+     int32_t S, int32_t H, int32_t D, float attn_scale,
+     const Bf16AttnConfig& cfg) {
+     if (S <= 0 || H <= 0 || D <= 0) return {};
+-    if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrtf(static_cast<float>(D));
++    if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrt(static_cast<float>(D));
+ 
+     // ---- XMX fast path (joint_matrix bf16 attention, SLM-staged K/V) ----
+     // Compiled only under XPU_USE_XMX_KERNELS. Falls back to scalar SYCL when
+@@ -317,13 +327,15 @@
+     range<1> gws(static_cast<size_t>(num_wg) * kThreadsPerWG);
+     range<1> lws(kThreadsPerWG);
+     const bool causal = cfg.causal;
+-    return q.parallel_for(
+-        nd_range<1>(gws, lws),
+-        [=](nd_item<1> it) {
+-            bf16_flash_kernel(q_bf16, q_stride, k_bf16, k_stride, v_bf16, v_stride,
+-                              out, out_stride, S, H, D, attn_scale, causal,
+-                              block_q, block_kv, cfg.output_f16, it);
+-        });
++    return q.submit([&](handler& cgh) {
++        cgh.parallel_for(
++            nd_range<1>(gws, lws),
++            [=, &cgh](nd_item<1> it) {
++                bf16_flash_kernel(q_bf16, q_stride, k_bf16, k_stride, v_bf16, v_stride,
++                                  out, out_stride, S, H, D, attn_scale, causal,
++                                  block_q, block_kv, cfg.output_f16, it, cgh);
++            });
++    });
+ }
+ 
+ }  // namespace xpu_bf16_attn

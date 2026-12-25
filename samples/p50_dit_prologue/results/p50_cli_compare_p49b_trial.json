@@ -1,0 +1,10 @@
+{
+ "note": "Same CLI built from /tmp/xuan-xpu-p50 with the adapted p49b audio_scale patch applied to xpu_pipeline.cpp (p50_xpu_pipeline_audio_scale.patch). Result: audio WORSE than the F1-only run -> patch was REVERTED from the p50 tree; audio remains an open Phase 51 item (see report section on audio).",
+ "final_latent_video": {"relL2": 0.0351, "cos": 0.9994},
+ "final_latent_audio": {"relL2": 3.5531, "cos": 0.8699, "rms_ours": 0.72301, "rms_gold": 0.16475},
+ "velocity_video": {"relL2": 0.0347, "cos": 0.9994},
+ "velocity_audio": {"relL2": 5.0042, "cos": 0.6363, "rms_ours": 0.65279, "rms_gold": 0.11697},
+ "audio_pcm": {"relL2": 0.9888, "cos": 0.1558, "rms_ours": 0.00433, "rms_gold": 0.03861},
+ "p49b_vs_pre_latent": {"relL2": 0.1692, "video_relL2": 0.0, "audio_relL2": 3.0},
+ "gate": "resets 1->1, Oops 0->0, zombies 0->0, healthy 3, rc=0"
+}

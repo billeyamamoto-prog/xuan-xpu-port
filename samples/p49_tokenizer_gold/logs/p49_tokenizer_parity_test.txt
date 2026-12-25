@@ -1,0 +1,29 @@
+  PASS mini: load synthetic vocab+merges ()
+  PASS mini encode+roundtrip 'abc'
+  PASS mini encode+roundtrip 'a b'
+  PASS mini encode+roundtrip 'abc a'
+  PASS mini encode+roundtrip '中'
+  PASS mini encode+roundtrip '中中'
+  PASS mini encode+roundtrip 'ab abc'
+  PASS mini encode+roundtrip ' a'
+  PASS mini encode+roundtrip 'a
+b'
+  PASS mini encode+roundtrip 'b a'
+  PASS mini: all owner-reference ids equal (9/9)
+  PASS qwen25: load (owner vendor files, read-only) 
+  PASS qwen25: vocab_size == 151643 (got 151643)
+  PASS qwen25: added tokens loaded from tokenizer_config.json (26)
+  PASS qwen25: <|im_start|> == 151644
+  PASS qwen25: <|im_end|> == 151645
+  PASS qwen25: <|vision_start|> == 151652
+  PASS qwen25: <|image_pad|> == 151655
+  PASS qwen25: owner gold prompts ids equal (37/37)
+  PASS qwen25: decode round-trip equals input (37/37)
+  PASS qwen25: owner gold negatives ids equal (6/6)
+  PASS qwen25: raw prompt has no BOS/EOS (hello world -> 2 ids)
+    chat ids: [151644,8948,198,2610,525,264,10950,17847,13,151645,198,151644,872,198,6023,151645,198]
+151644 8948 198 2610 525 264 10950 17847 13 151645 198 151644 872 198 6023 151645 198 
+  PASS qwen25: encode_chat ChatML structure (owner ids exact)
+  PASS fail-closed: missing vocab.json -> error
+  PASS fail-closed: unloaded tokenizer encode fails
+Results: passed=25 failed=0

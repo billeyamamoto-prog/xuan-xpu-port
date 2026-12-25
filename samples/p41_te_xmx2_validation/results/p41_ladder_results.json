@@ -1,0 +1,76 @@
+{
+ "phase": 41,
+ "date_utc": "2026-12-24",
+ "b70_reset_baseline": 29,
+ "b70_reset_final": 30,
+ "incidents": [
+  {
+   "run": "p41_xmx_inspec_probe_ladder",
+   "binary": "bins/xmx_inspec_probe (phase41 = p39 in-spec checks + TE2 ladder)",
+   "rc": 1,
+   "reset_before": 29,
+   "reset_after": 29,
+   "steps_run": [
+    "bf16 type identity hip==sycl for 131073 floats + RNE: OK",
+    "i8_gemm M=8 N=16 K=32: relL2 4.318e-08 OK",
+    "i8_gemm M=7 N=16 K=32: relL2 5.081e-08 OK",
+    "bf16 gemm M=16 N=16 K=16: relL2 -nan FAIL"
+   ],
+   "note": "p39 in-spec bf16 check returned NaN; the TE2 ladder steps 1-11 (bf16/ int8 ladder) did NOT run (stop at first failing check). No reset, no oops, no zombie."
+  },
+  {
+   "run": "p41_probe_p39lib",
+   "binary": "bins/probe_p39lib (phase39 validated tests/xmx_inspec_probe.cpp linked against the merged src/xmx_fastpath.cpp)",
+   "rc": 134,
+   "reset_before": 29,
+   "reset_after": 30,
+   "exception": "sycl::_V1::exception: opencl backend failed with error: 68 (UR_RESULT_ERROR_IN_EVENT_LIST_EXEC_STATUS)",
+   "dmesg": {
+    "engine_reset": "bcs guc_id=3 state=0x249",
+    "timedout_job": "seqno=4294967170 lrc_seqno=4294967170 guc_id=3 flags=0x20 in probe_p39lib [2490940]",
+    "faulted_addresses": [
+     "0xd556b2800000",
+     "0xd556b2801000",
+     "0xd556b2802000",
+     "0xd556b2803000",
+     "0xd556b2805000",
+     "0xd556b2806000",
+     "0xd556b2807000",
+     "0xd556b2810000",
+     "0xd556b2811000"
+    ],
+    "fault_type": "write (AccessType 1) FaultLevel 1 EngineClass 3 bcs",
+    "cat_error": "Engine memory CAT error [18]: class=bcs",
+    "second_fault": "0xc001ffc70000 AccessType 0 FaultLevel 4 EngineClass 5 ccs (no second engine reset observed at the time of stop)",
+    "coredump": "Xe device coredump created (sysfs data reads 0 bytes)"
+   },
+   "note": "STOP condition: reset 29->30. No further GPU work after this run."
+  }
+ ],
+ "not_run": [
+  "TE2 ladder steps 1-11 (bf16/int8)",
+  "TE2 step 12 opt-in 32x64 (TE_XMX_PROBE_32x64=1)",
+  "xmxbf16 real-weights S=7/16/30 re-validation",
+  "xmxi8 real weights (stays fail-closed / xfail)"
+ ],
+ "host": {
+  "run_tests": "ALL HOST TESTS PASS (4/4)",
+  "ctest_host": "20/20 passed",
+  "b70_ctest_xmx_kernels_test": "1/1 passed"
+ },
+ "final_state_utc": "2026-12-24T02:57:59Z",
+ "final_state": {
+  "uptime": "1 day 18:17 (continuous, no reboot)",
+  "reset": 30,
+  "oops": 6,
+  "zombie": 0,
+  "healthy": 3,
+  "gpu_util_pct": 0,
+  "gpu_mem_mib": "228-415"
+ },
+ "notes": [
+  "run 1 binaries (bins/xmx_inspec_probe) and run 2 binaries (bins/probe_p39lib) were built from a source state where i8_gemm scratch need had been enlarged to *kSubgroupSize; that was later reverted in the preserved sources (it only relaxes a check, no device behaviour change).",
+  "no GPU work after the run 2 reset (29->30).",
+  "TE2 ladder steps 1-11 and step 12 were never executed."
+ ]
+}

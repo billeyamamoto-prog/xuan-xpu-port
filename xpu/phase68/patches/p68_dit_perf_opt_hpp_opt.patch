@@ -1,0 +1,35 @@
+--- a/include/xpu_dit_perf_opt/dit_perf_opt.hpp (p68 profiling tree)
++++ b/include/xpu_dit_perf_opt/dit_perf_opt.hpp (p68b opt tree)
+@@ -633,6 +633,32 @@
+     int8_t* sq8_out, float* sq_scale_out,
+     int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
+ 
++// PHASE68 (P68_OPT_TILE=1, default OFF): compact MLP epilogue — in-place
++// ConvRot, SLM (ffn+g)*4 = 58,368 B/WG (p67: (2*ffn+g)*4 = 115,712 B) =>
++// R_t = 2 at default dims.  f32 and bf16 fc1-input variants.  NOT GPU-
++// validated in Phase 68 (compile/link only); p67 path is unchanged.
++sycl::event launch_fused_mlp_epilogue_tile_f32in_compact(
++    queue& q, const float* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
++sycl::event launch_fused_mlp_epilogue_tile_bf16in_compact(
++    queue& q, const __hip_bfloat16* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
++
++// PHASE68 (P68_OPT_TILE=1, default OFF): compact prologue — no hidden-sized
++// SLM rowbuf; SLM (wg_size + g)*4 = 2,048 B/WG at default dims => KV R_t = 64
++// (whole R=64 KV chunk in one tile).  Same arithmetic as
++// launch_fused_prologue_tile (RMSNorm + AdaLN + ConvRot + rowwise int8 quant).
++// Uses a tiny device slot per row for the rowwise max (atomic_ref fetch_max).
++// NOT GPU-validated in Phase 68 (compile/link only).
++sycl::event launch_fused_prologue_tile_compact(
++    queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
++    const __hip_bfloat16* norm_w, const __hip_bfloat16* shift_table,
++    const __hip_bfloat16* scale_table, const int32_t* mod_row,
++    int32_t row_offset, const __hip_bfloat16* /*gate*/,
++    int32_t R, int32_t K, int32_t group_size, float eps);
++
+ // Fused final: modulate fp32 + linear proj [R,hidden]x[out_dim,hidden]
+ // -> f32 out [R,out_dim]. One work-item per output element.
+ // WI = R * out_dim (enforced <= 98,304).

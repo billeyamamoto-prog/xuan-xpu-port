@@ -1,0 +1,6 @@
+[te] probed: layers=50 hidden=5120 q_dim=8192 kv_dim=1024 inter=25600 heads=64 kv_heads=8 head_dim=128 vocab=151936 gs=256 rope_theta=5000000 eps=1.0e-06 final_norm=0 output=unnormalized_hidden_after_layer_50
+[te] plan_device_bytes(max_seq=1024) = 26505856000 bytes = 24.686 GiB (budget 28.0 GiB)
+[te] device: Intel(R) Arc(TM) Pro B70 Graphics ; global_mem=31023 MiB
+[te] stage ok: 2.4 s (probe 0.0 s)
+[te] encode ok: S=1024 hidden=5120 time=179.32 s (175.1 ms/token)
+[te] out: n=5242880 finite=yes rms=10.343516 maxabs=15772.0781 -> data/gemmilp_s1024.f32

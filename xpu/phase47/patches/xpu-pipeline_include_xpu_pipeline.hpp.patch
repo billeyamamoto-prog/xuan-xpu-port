@@ -1,0 +1,49 @@
+--- a/xpu-pipeline/include/xpu_pipeline.hpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-pipeline/include/xpu_pipeline.hpp	2026-12-24 15:52:18.717217058 +0800
+@@ -24,9 +24,17 @@
+ #include <vector>
+ #include <memory>
+ 
++// phase 47: under a real SYCL compiler (icpx -fsycl defines SYCL_LANGUAGE_VERSION)
++// the oneAPI headers already declare sycl::queue (sycl::_V1::queue + using
++// namespace _V1); a competing forward declaration in namespace sycl makes the
++// name ambiguous.  Only forward-declare in host builds (no SYCL headers).
++#if defined(SYCL_LANGUAGE_VERSION)
++#include <sycl/sycl.hpp>   // real SYCL compiler: sycl::queue already declared
++#else
+ namespace sycl {
+ class queue;  // forward declaration; full definition in sycl_compat.hpp / <sycl/sycl.hpp>
+ }
++#endif
+ 
+ namespace xpu_pipeline {
+ 
+@@ -72,6 +80,28 @@
+         size_t audio_numel = 0;
+     };
+     std::vector<GuideSpec> guides;
++    // phase 47: deterministic small initial latent pattern (gated smoke only;
++    // false = zero-init).
++    bool seed_initial_latent = false;
++    // phase 47 (item 134): Ref2VA / FL2VA condition latents for the packed
++    // layout cond rows: one CondVideo latent [24, T_c, H/16, W/16] (C-major,
++    // same geometry as the target video latent; a keyframe or a ref image /
++    // ref video frame block) and one RefAudio latent [32, 2, T_a] (C-major,
++    // channel-major stereo — same layout as the target audio latent).  These
++    // are host pointers (copied into the cond buffers at run() start; the
++    // sampler never mutates them — they are conditioning inputs, not targets).
++    // Empty => plain T2VA (implicit [text | audio | video] layout, no cond
++    // rows).  When set, the DiT gets the segments [text | CondVideo |
++    // RefAudio | audio | video] and cond_video/cond_audio pointers via
++    // IDiT::forward_step_cfg_audio (P6DiTBackend embeds them with
++    // embed_batch(0)/(1), cond labels max(t_v,0.999) / max(t_a,1.0)).
++    const float* cond_video_latent = nullptr;
++    size_t cond_video_numel = 0;
++    int32_t cond_video_t = 0, cond_video_h = 0, cond_video_w = 0;
++    int32_t cond_video_sub_index = 0;   // CondVideo keyframe index (RoPE cond_t)
++    const float* cond_audio_latent = nullptr;
++    size_t cond_audio_numel = 0;
++    int32_t cond_audio_t = 0;           // RefAudio latent T (rows = 2*T)
+     std::vector<std::string> ref_images;      // paths (public)
+     std::vector<std::string> ref_videos;      // paths (public)
+     std::vector<std::string> ref_audios;      // paths (public)

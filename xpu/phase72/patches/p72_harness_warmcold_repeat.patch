@@ -1,0 +1,81 @@
+--- a/src/xpu_p57_fused_small_test.cpp
++++ b/src/xpu_p57_fused_small_test.cpp
+@@ -192,6 +192,7 @@
+     bool dump_stages = false;  // PHASE62: per-segment stage summary (nonzero/max/norm)
+     bool dump_rows = false;    // PHASE64: merged (all-rows) summary over the whole R slice
+     int32_t mlp_blocks = 0;    // PHASE64: extra warm MLP kernel calls on the same buffers (timing only)
++    int32_t repeat = 0;        // PHASE72: extra timed warm calls (after the 1st cold call) of BOTH the KV and MLP wrappers; timing only
+     bool reject_test = false;  // PHASE64: static CPU test of the wrapper fail-closed paths (no queue/alloc)
+     bool rehearse = false;     // PHASE64: CPU rehearse of the row-tiling slice/offset/launch plan (no queue)
+     bool xmx_gemm = true;      // PHASE66: cfg.use_xmx_gemm (oneDNN/XMX int8 GEMM default on)
+@@ -516,6 +517,27 @@
+                     kvr.prof_prologue_ms, kvr.prof_gemm_ms, kvr.prof_rope_ms);
+     if (!ok) return 3;
+     stop_or_over_check();
++    // PHASE72 warm vs cold separation (timing only; parity output stays the
++    // FIRST/cold call's result): the SAME device buffers are re-run through the
++    // KV wrapper `repeat` times, so the module is already loaded and the oneDNN
++    // primitive cache is warm.  Each warm call prints its own [P68REP] line with
++    // the wrapper wall and the wrapper profile stage breakdown (same lines the
++    // wrapper prints for the first call).  No new data is touched.
++    for (int32_t rp = 0; rp < cc.repeat; ++rp) {
++        FusedKvResult kw;
++        auto tw0 = std::chrono::high_resolution_clock::now();
++        bool okw = launch_fused_kv_projection(q, d_x, d_dlw, d_shift, d_scale, d_mod,
++                                              d_cos, d_sin, d_q, d_k, d_v,
++                                              R, S, Sp, row_offset, vscale, cfg, &kw);
++        double kw_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tw0).count();
++        std::printf("fused_kv[warm call %d] ok=%d err='%s' launches=%lld wall_ms=%.3f\n", rp, (int)okw,
++                    kw.err.c_str(), (long long)kw.kernel_launches, kw_ms);
++        if (!okw) return 3;
++        std::printf("[P68REP] kind=kv call=warm%d wall_ms=%.3f stages_ms=%.3f prologue=%.3f gemm=%.3f rope=%.3f\n",
++                    rp, kw_ms, kw.prof_prologue_ms + kw.prof_gemm_ms + kw.prof_rope_ms,
++                    kw.prof_prologue_ms, kw.prof_gemm_ms, kw.prof_rope_ms);
++        stop_or_over_check();
++    }
+     std::vector<__hip_half> hq((size_t)R * inner), hk((size_t)Sp * inner), hv((size_t)Sp * inner);
+     STAGE_BEGIN("D2H q/k/v", 5000.0);
+     q.memcpy(hq.data(), d_q, hq.size() * sizeof(__hip_half)).wait();
+@@ -614,6 +636,23 @@
+                     mlpr.prof_prologue_ms, mlpr.prof_gemm_ms, mlpr.prof_epilogue_ms);
+     if (!ok) return 3;
+     stop_or_over_check();
++    // PHASE72 warm vs cold separation (timing only): re-run the MLP wrapper on
++    // the same buffers `repeat` times (first call = cold above).  The gated
++    // parity output is the FIRST call's delta (unchanged); the warm calls
++    // overwrite d_delta in place (the kernel is pure delta, does not read it).
++    for (int32_t rp = 0; rp < cc.repeat; ++rp) {
++        FusedMlpResult mw;
++        auto tw0 = std::chrono::high_resolution_clock::now();
++        bool okw = launch_fused_mlp_swiglu(q, d_x, d_dlw, d_shift, d_scale, d_mod, d_delta, R, row_offset, cfg, &mw);
++        double mw_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tw0).count();
++        std::printf("fused_mlp[warm call %d] ok=%d err='%s' launches=%lld wall_ms=%.3f\n", rp, (int)okw,
++                    mw.err.c_str(), (long long)mw.kernel_launches, mw_ms);
++        if (!okw) return 3;
++        std::printf("[P68REP] kind=mlp call=warm%d wall_ms=%.3f stages_ms=%.3f prologue=%.3f gemm=%.3f epilogue=%.3f\n",
++                    rp, mw_ms, mw.prof_prologue_ms + mw.prof_gemm_ms + mw.prof_epilogue_ms,
++                    mw.prof_prologue_ms, mw.prof_gemm_ms, mw.prof_epilogue_ms);
++        stop_or_over_check();
++    }
+     if (cc.mlp_blocks > 0) {
+         // PHASE64 timing only: the same (already validated, R=1) buffer is
+         // fed to the MLP wrapper again (in place — the kernel is pure delta
+@@ -694,6 +733,7 @@
+         else if (!std::strcmp(argv[i], "--Sp")) cc.Sp = std::atoi(argv[++i]);                            // PHASE64
+         else if (!std::strcmp(argv[i], "--row-offset")) cc.row_offset = std::atoi(argv[++i]);            // PHASE64
+         else if (!std::strcmp(argv[i], "--mlp-blocks")) cc.mlp_blocks = std::atoi(argv[++i]);            // PHASE64
++        else if (!std::strcmp(argv[i], "--repeat")) cc.repeat = std::atoi(argv[++i]);                    // PHASE72 (warm-call timing)
+         else if (!std::strcmp(argv[i], "--reject-test")) cc.reject_test = true;                          // PHASE64 (CPU only)
+         else if (!std::strcmp(argv[i], "--rehearse")) cc.rehearse = true;                                // PHASE64 (CPU only)
+         else if (!std::strcmp(argv[i], "--scalar-gemm")) cc.xmx_gemm = false;                            // PHASE66 (slow fallback)
+@@ -704,8 +744,8 @@
+     { const char* x = std::getenv("P66_SCALAR_GEMM"); if (x && x[0] == '1') cc.xmx_gemm = false; }
+     { const char* x = std::getenv("P67_F32_FC1_OUT"); if (x && x[0] == '0') cc.f32_fc1 = false; }
+     cc.no_gpu = no_gpu;
+-    std::printf("[harness] asan_build=%d no_gpu=%d run_mlp=%d suite=%d R=%d\n",
+-                (int)g_asan_build, (int)no_gpu, (int)cc.run_mlp, (int)suite, cc.R);
++    std::printf("[harness] asan_build=%d no_gpu=%d run_mlp=%d suite=%d R=%d repeat=%d\n",
++                (int)g_asan_build, (int)no_gpu, (int)cc.run_mlp, (int)suite, cc.R, (int)cc.repeat);
+     // PHASE68 (profiling only): report the profile env switches (default off = p67 behaviour).
+     {
+         auto envon = [](const char* n) { const char* p = std::getenv(n); return (p && p[0] != '\0' && p[0] != '0') ? 1 : 0; };

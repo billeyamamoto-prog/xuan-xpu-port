@@ -1,0 +1,3 @@
+probe_lineage 0.30s: blocks=5 d_model=64 latent_dim=2048 C_lat=32 hop=800 nq=4 cs=1024 cd=512 weight_bytes=345474304
+plan: T_lat=124 out_numel=7936 ws_bytes=538459136 (act=159430400 + slack + weights=345474304)
+RESULT samples=99200 T_lat=124 base_ms=1304.0 fast_ms=1249.0 relL2_vs_base=1.732e-03 maxabs=7.316e-03 finite=yes nonzero=yes absmax=3.8463 stage_s=0.04

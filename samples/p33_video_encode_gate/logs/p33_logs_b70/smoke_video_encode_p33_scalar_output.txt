@@ -1,0 +1,11 @@
+[p33] loading...
+[p33] staging...
+[p33] encode start (rep 0) t=17 h=64 w=64 raw=1 unnorm=1
+[p33] encode start (rep 1) t=17 h=64 w=64 raw=1 unnorm=1
+load 0.31s: in_ch=3 base=128 z=24 moments=48 levels=6 blocks=12 spatial=16 temporal=4 clip=17 drop=3
+stage 0.07s  plan_memory_bytes(17,256,256)=1338946624
+rep 0: out [48,5,4,4] wall=1371.6 ms
+rep 1: out [48,5,4,4] wall=1362.8 ms
+rep 0: absmax=11.454880 finite=yes nonzero=yes relL2_vs_rep0=0.000000e+00 maxabs_vs_rep0=0.000000e+00
+rep 1: absmax=11.454880 finite=yes nonzero=yes relL2_vs_rep0=0.000000e+00 maxabs_vs_rep0=0.000000e+00
+RESULT t=17 h=64 w=64 out_c=48 out_t=5 out_h=4 out_w=4 raw=1 unnorm=1 reps=2 ms=1371.6 finite=yes nonzero=yes absmax=11.4549 n=3840

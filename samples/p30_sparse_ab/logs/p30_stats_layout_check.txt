@@ -1,0 +1,5 @@
+sizeof(SparseAttnStats)=256 (kSparseStatsBytes=256)
+S=128 wsb=3328 stats_offset=3072
+S=256 wsb=10752 stats_offset=10496
+S=37740 wsb=44120320 stats_offset=44120064
+offsetof kv_fresh_stages=44

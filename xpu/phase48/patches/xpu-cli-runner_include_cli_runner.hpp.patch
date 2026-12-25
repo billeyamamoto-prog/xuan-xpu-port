@@ -1,0 +1,117 @@
+--- a/xpu-cli-runner/include/cli_runner.hpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-cli-runner/include/cli_runner.hpp	2026-12-24 18:18:04.071207304 +0800
+@@ -100,6 +100,60 @@
+     std::string audio_output_path;  // if set, also write WAV sidecar
+     size_t vram_budget_mib = 32768; // B70 32 GB budget in MiB
+ 
++    // ---------- Phase 48: standalone real-path options ----------
++    // Stage D raw output dumps (f32 video pixels / audio PCM + JSON summary);
++    // the pipeline writes them from its host-visible copies (owner-independent
++    // output: out.mp4 + dump files without any ComfyUI/torch runtime).
++    std::string dump_video_path;
++    std::string dump_audio_path;
++    std::string dump_summary_path;
++    std::string dump_text_embed_path;   // phase 48: Stage A TE hidden f32 dump
++    // Deterministic seeded initial latent (the pipeline's seed_initial_latent
++    // pattern: a small deterministic pattern so the velocity/state is not
++    // trivially zero; the same seed reproduces the same output).
++    bool seed_initial_latent = false;
++    // TE workspace seq cap (Qwen3VLEncoderXpu set_max_seq_len; 0 = checkpoint
++    // default 6144 -> ~27.7 GiB plan).  A minimal standalone sample sets a
++    // small cap (e.g. 256 -> 24.62 GiB plan; validated phase-44 band).
++    int32_t te_max_seq_len = 0;
++    // Sampler / flow knobs (the pipeline defaults: shift_v 12, shift_a 3,
++    // dense_steps 4, cfg 1.0, denoise 1.0).
++    float cfg_scale = 1.0f;
++    float denoise = 1.0f;
++    float shift_v = 12.0f;
++    float shift_a = 3.0f;
++    int32_t dense_steps = 4;
++    bool lock_audio = false;
++    // Ref2VA/FL2VA cond rows (phase 48): either explicit raw f32 latent files
++    // (--cond-video-latent / --cond-audio-latent: [24,T,h,w] / [32,2,T] C-major
++    // f32 little-endian; T derived from the file size and the target h/w
++    // geometry) or the validated refs-layout synthetic smoke blocks
++    // (--ref-cond-dummy): RefImage + RefAudio(T=2) + RefVideo(vt=1, rt=1).
++    std::string cond_video_latent_path;
++    std::string cond_audio_latent_path;
++    bool ref_cond_dummy = false;
++    // Optional video VAE decoder checkpoint (the xpu-av-vd decoder needs the
++    // fp16 video VAE; empty => the --video-vae path is used).
++    std::string video_vae_decoder_path;
++    // phase 48: loaded cond latents / ref blocks (filled by init() from the
++    // paths above; the PipelineConfig points into this storage — it lives in
++    // the runner for the pipeline's lifetime).
++    std::vector<float> cond_video_latent;
++    std::vector<float> cond_audio_latent;
++    std::vector<xpu_pipeline::PipelineConfig::RefSpan> ref_blocks;
++    // Timeout safety: when true the runner rejects a real-module run whose
++    // measured stage plan does not fit the VRAM budget (fail-closed).
++    bool require_stage_plan_fit = true;
++    // Print the measured stage plan + stage transition log (--print-plan).
++    bool print_plan = false;
++    // phase 48: preflight-only (--preflight-only): run init (configure +
++    // inject + bind_queue) + prepare (host probes + measured stage plan, no
++    // device open), print the measured plan, then stop WITHOUT run().  The
++    // caller (gated runner) checks the plan/budget and then launches the real
++    // run as a separate process.  Fail-closed: exits non-zero when the plan
++    // does not fit or a module plan is >= 28 GiB.
++    bool preflight_only = false;
++
+     // ---------- Runtime switches ----------
+     bool use_real_modules = false;  // B70: inject P3 real-module adapters
+     bool use_fusion = true;         // item 31 fusion kernels
+@@ -143,8 +197,9 @@
+ 
+ class CLIRunner {
+ public:
+-    CLIRunner() = default;
+-    ~CLIRunner() { cleanup(); }
++    CLIRunner();    // defined in the .cpp (needs the complete RunnerQueue /
++                    // RealHandleBox types for the unique_ptr members)
++    ~CLIRunner();
+     CLIRunner(const CLIRunner&) = delete;
+     CLIRunner& operator=(const CLIRunner&) = delete;
+ 
+@@ -169,16 +224,40 @@
+     // Current pipeline pointer (for advanced users / testing).
+     xpu_pipeline::Pipeline* pipeline() { return pipeline_.get(); }
+ 
++    // phase 48: the runner's resolved config (after init() loaded the cond
++    // latents / built the refs-layout blocks); diagnostics / tests.
++    const CLIConfig& config() const noexcept { return cfg_; }
++
+     // Entry point: parse_cli + init + run + cleanup (called from main.cpp).
+     static int run_cli_main(int argc, char** argv);
+ 
+ private:
+-    // phase 19: shared ownership so a timeout worker can hold a reference to
++    // phase 48: the real-module path's single in-order sycl::queue must
++    // outlive the pipeline (the pipeline's bind_queue stores a non-owning
++    // pointer; the phase-47 code created a function-local queue in
++    // inject_modules() that dangled after return).  Owned here; declared
++    // BEFORE pipeline_ so it is destroyed AFTER the pipeline (members are
++    // destroyed in reverse declaration order).  Only created for the
++    // real-module path.
++    struct RunnerQueue;
++    std::unique_ptr<RunnerQueue> runner_queue_;
++    bool queue_created_ = false;
++    // phase 42/48: shared ownership so a timeout worker can hold a reference to
+     // the pipeline independently of the runner object; init() fills it.
+     std::shared_ptr<xpu_pipeline::Pipeline> pipeline_;
+     CLIConfig cfg_;
+     bool initialized_ = false;
+     std::string stage_error_;
++    // phase 48: cond latent host storage + the injected real-module handles
++    // (the PipelineConfig::RefSpan pointers in make_pipeline_config point into
++    // this storage, so it must outlive configure()).
++    std::vector<std::vector<float>> cond_storage_;
++    // phase 48: the real-module injection handles (real DiT backend + video
++    // decoder adapter); the pipeline keeps its own ownership of the adapter
++    // objects.  Only meaningful with XPU_CLI_USE_REAL_MODULES.
++    void* real_handles_storage_[2] = {nullptr, nullptr};
++    struct RealHandleBox;   // defined in the .cpp (holds RealModulesHandles)
++    std::unique_ptr<RealHandleBox> real_handles_;
+ 
+     // Build PipelineConfig from CLIConfig.
+     static xpu_pipeline::PipelineConfig make_pipeline_config(const CLIConfig& c);

@@ -1,0 +1,23 @@
+==== Phase 36 incident: xmx_i8_probe (uint8 x uint8 joint_matrix) ====
+Wed Dec 23 11:32:08 PM UTC 2026
+rc=134: terminate after sycl::exception: joint_matrix with parameters matrix_type::sint32, use::accumulator, Rows=16, Cols=64 is not supported on this device
+dmesg: Engine reset bcs at 07:31:06 (log 07:31:12), fault addr 0x0000c001ff8e0000 FaultLevel 4, Fault response -ENOENT
+reset count 26 -> 27; oops 6 -> 6; zombie 0; healthy 3; GPU idle 0% 228 MiB
+                           	EngineClass: 5 ccs
+                           	EngineInstance: 0
+[Thu Dec 24 04:04:13 2026] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[Thu Dec 24 04:04:13 2026] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                           	ASID: 477826
+                           	Faulted Address: 0x0000eaab54262000
+                           	FaultType: 0
+--
+[Thu Dec 24 07:31:06 2026] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10, state=0x289
+[Thu Dec 24 07:31:06 2026] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                           	ASID: 528577
+                           	Faulted Address: 0x0000c001ff8e0000
+                           	FaultType: 0
+                           	AccessType: 0
+                           	FaultLevel: 4
+                           	EngineClass: 3 bcs
+                           	EngineInstance: 0
+[Thu Dec 24 07:31:06 2026] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT

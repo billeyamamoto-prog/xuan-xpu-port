@@ -1,0 +1,113 @@
+[244865.216144] CPU: 2 UID: 1000 PID: 361676 Comm: qgemm_probe Tainted: G           OE       7.0.0-43-generic #43~24.04.1-Ubuntu PREEMPT(lazy) 
+[244865.216148] Tainted: [O]=OOT_MODULE, [E]=UNSIGNED_MODULE
+[244865.216149] Hardware name: Gigabyte Technology Co., Ltd. Z690 AORUS ELITE/Z690 AORUS ELITE, BIOS F30 09/27/2024
+[244865.216151] RIP: 0010:__raw_spin_lock_irqsave+0x27/0x80
+[244865.216155] Code: 90 90 90 55 48 89 e5 41 54 53 48 89 fb 9c 58 0f 1f 40 00 49 89 c4 fa 0f 1f 44 00 00 65 ff 05 60 f1 fe 02 31 c0 ba 01 00 00 00 <f0> 0f b1 13 75 20 4c 89 e0 5b 41 5c 5d 31 d2 31 c9 31 f6 31 ff 45
+[244865.216157] RSP: 0000:ffffd13d0e86fa98 EFLAGS: 00010046
+[244865.216159] RAX: 0000000000000000 RBX: 98ffff8e75029466 RCX: 0000000000000000
+[244865.216161] RDX: 0000000000000001 RSI: 0000000000000000 RDI: 98ffff8e75029466
+[244865.216162] RBP: ffffd13d0e86faa8 R08: 0000000000000000 R09: 0000000000000000
+[244865.216164] R10: 0000000000000000 R11: 0000000000000000 R12: 0000000000000286
+[244865.216165] R13: 98ffff8e7502944e R14: 98ffff8e75029466 R15: 98ffff8e7502946e
+[244865.216166] FS:  000070c13abc5900(0000) GS:ffff8e7c492db000(0000) knlGS:0000000000000000
+[244865.216168] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
+[244865.216169] CR2: 00000000140dbdc0 CR3: 00000004a8048004 CR4: 0000000000f72ef0
+[244865.216171] PKRU: 55555554
+[244865.216172] Call Trace:
+[244865.216173]  <TASK>
+[244865.216175]  _raw_spin_lock_irqsave+0xe/0x20
+[244865.216179]  complete_all+0x26/0xb0
+[244865.216185]  drm_pagemap_zdd_destroy+0x27/0xb0 [drm_gpusvm_helper]
+[244865.216189]  drm_pagemap_folio_free+0x30/0x60 [drm_gpusvm_helper]
+[244865.216192]  free_zone_device_folio+0x10e/0x180
+[244865.216195]  __folio_put+0x101/0x110
+[244865.216198]  __migrate_device_finalize+0x254/0x300
+[244865.216200]  migrate_vma_finalize+0x1e/0x30
+[244865.216202]  __drm_pagemap_migrate_to_ram+0x234/0x460 [drm_gpusvm_helper]
+[244865.216207]  drm_pagemap_migrate_to_ram+0x25/0x40 [drm_gpusvm_helper]
+[244865.216209]  do_swap_page+0xb76/0xe70
+[244865.216211]  ? raw_spin_rq_unlock+0x14/0x50
+[244865.216213]  ? __schedule+0x4f7/0x640
+[244865.216216]  ? __pte_offset_map+0x1c/0x140
+[244865.216219]  handle_pte_fault+0x1c1/0x200
+[244865.216220]  __handle_mm_fault+0x56a/0x760
+[244865.216222]  handle_mm_fault+0x13d/0x3a0
+[244865.216224]  do_user_addr_fault+0x2ce/0x8c0
+[244865.216226]  exc_page_fault+0x81/0x1c0
+[244865.216228]  asm_exc_page_fault+0x27/0x30
+[244865.216230] RIP: 0033:0x70c108788e82
+[244865.216232] Code: e8 83 96 d2 ff 48 89 c1 49 89 c5 48 8b 45 88 48 29 c1 48 b8 cf f7 53 e3 a5 9b c4 20 48 f7 e9 48 c1 f9 3f 48 c1 fa 07 48 29 ca <49> 3b 94 24 60 05 00 00 0f 8c 70 ff ff ff 4c 89 e7 e8 08 5b 42 00
+[244865.216234] RSP: 002b:00007fffe04bbd70 EFLAGS: 00010202
+[244865.216236] RAX: 24dd2f1a9fbfe2a2 RBX: 0000000000000001 RCX: 0000000000000000
+[244865.216237] RDX: 0000000000000264 RSI: 0000000000000000 RDI: 0000000000000000
+[244865.216238] RBP: 00007fffe04bbe30 R08: 0000000000000000 R09: 0000000000000000
+[244865.216240] R10: 0000000000000000 R11: 0000000000000000 R12: 00000000140db860
+[244865.216241] R13: 18f46570db6ed33f R14: 00000000140effb0 R15: 000000001418d620
+[244865.216243]  </TASK>
+[244865.216244] Modules linked in: tcp_diag inet_diag cmac nls_utf8 cifs nls_ucs2_utils libarc4 cifs_md4 netfs tls ipt_REJECT nf_reject_ipv4 xt_REDIRECT nf_conntrack_netlink xt_nat xt_tcpudp veth br_netfilter xt_conntrack xt_MASQUERADE bridge stp llc xfrm_user xfrm_algo xt_set ip_set nft_chain_nat nf_nat nf_conntrack nf_defrag_ipv6 nf_defrag_ipv4 xt_addrtype nft_compat nf_tables vxlan ip6_udp_tunnel udp_tunnel qrtr overlay mei_lb mei_gsc_proxy mei_gsc mtd_intel_dg pmt_crashlog cfg80211 binfmt_misc nls_iso8859_1 snd_sof_pci_intel_tgl snd_hda_codec_intelhdmi snd_sof_pci_intel_cnl snd_hda_codec_hdmi snd_sof_intel_hda_generic soundwire_intel snd_sof_intel_hda_sdw_bpt snd_sof_intel_hda_common snd_soc_hdac_hda snd_sof_intel_hda_mlink snd_sof_intel_hda soundwire_cadence snd_sof_pci snd_sof_xtensa_dsp snd_hda_codec_alc882 snd_sof snd_hda_codec_realtek_lib snd_sof_utils snd_hda_codec_generic snd_soc_acpi_intel_match snd_soc_acpi_intel_sdca_quirks soundwire_generic_allocation snd_soc_sdw_utils snd_soc_acpi intel_rapl_msr
+[244865.216270]  soundwire_bus intel_rapl_common snd_soc_sdca crc8 intel_uncore_frequency intel_uncore_frequency_common snd_soc_avs x86_pkg_temp_thermal intel_powerclamp snd_soc_hda_codec coretemp snd_hda_ext_core snd_hda_intel xe(OE) snd_hda_codec snd_soc_core kvm_intel drm_gpusvm_helper snd_hda_core gpu_sched snd_compress snd_intel_dspcfg i915 snd_intel_sdw_acpi drm_gpuvm ac97_bus snd_hwdep snd_pcm_dmaengine drm_ttm_helper cmdlinepart drm_buddy drm_exec kvm snd_pcm mei_pxp mei_hdcp spi_nor ttm drm_suballoc_helper mtd drm_display_helper irqbypass snd_timer mei_me i2c_i801 rapl snd cec i2c_smbus spi_intel_pci rc_core mei intel_cstate intel_pmc_core spi_intel gigabyte_wmi i2c_mux wmi_bmof soundcore i2c_algo_bit pmt_telemetry pmt_discovery pmt_class intel_pmc_ssram_telemetry intel_hid sparse_keymap intel_vsec acpi_tad acpi_pad mac_hid sch_fq_codel dm_multipath msr efi_pstore nfnetlink dmi_sysfs ip_tables x_tables autofs4 btrfs libblake2b raid10 raid456 async_raid6_recov async_memcpy async_pq async_xor async_tx xor raid6_pq
+[244865.216306]  raid1 raid0 linear hid_generic usbhid hid nvme nvme_core r8169 realtek nvme_keyring ghash_clmulni_intel ahci intel_lpss_pci nvme_auth video phylink intel_lpss libahci hkdf idma64 wmi pinctrl_alderlake aesni_intel
+[244865.216324] ---[ end trace 0000000000000000 ]---
+[244865.220151] ------------[ cut here ]------------
+[244865.220155] refcount_t: underflow; use-after-free.
+[244865.220157] WARNING: lib/refcount.c:28 at refcount_warn_saturate+0x68/0xb0, CPU#16: qgemm_probe/361692
+[244865.220163] Modules linked in: tcp_diag inet_diag cmac nls_utf8 cifs nls_ucs2_utils libarc4 cifs_md4 netfs tls ipt_REJECT nf_reject_ipv4 xt_REDIRECT nf_conntrack_netlink xt_nat xt_tcpudp veth br_netfilter xt_conntrack xt_MASQUERADE bridge stp llc xfrm_user xfrm_algo xt_set ip_set nft_chain_nat nf_nat nf_conntrack nf_defrag_ipv6 nf_defrag_ipv4 xt_addrtype nft_compat nf_tables vxlan ip6_udp_tunnel udp_tunnel qrtr overlay mei_lb mei_gsc_proxy mei_gsc mtd_intel_dg pmt_crashlog cfg80211 binfmt_misc nls_iso8859_1 snd_sof_pci_intel_tgl snd_hda_codec_intelhdmi snd_sof_pci_intel_cnl snd_hda_codec_hdmi snd_sof_intel_hda_generic soundwire_intel snd_sof_intel_hda_sdw_bpt snd_sof_intel_hda_common snd_soc_hdac_hda snd_sof_intel_hda_mlink snd_sof_intel_hda soundwire_cadence snd_sof_pci snd_sof_xtensa_dsp snd_hda_codec_alc882 snd_sof snd_hda_codec_realtek_lib snd_sof_utils snd_hda_codec_generic snd_soc_acpi_intel_match snd_soc_acpi_intel_sdca_quirks soundwire_generic_allocation snd_soc_sdw_utils snd_soc_acpi intel_rapl_msr
+[244865.220193]  soundwire_bus intel_rapl_common snd_soc_sdca crc8 intel_uncore_frequency intel_uncore_frequency_common snd_soc_avs x86_pkg_temp_thermal intel_powerclamp snd_soc_hda_codec coretemp snd_hda_ext_core snd_hda_intel xe(OE) snd_hda_codec snd_soc_core kvm_intel drm_gpusvm_helper snd_hda_core gpu_sched snd_compress snd_intel_dspcfg i915 snd_intel_sdw_acpi drm_gpuvm ac97_bus snd_hwdep snd_pcm_dmaengine drm_ttm_helper cmdlinepart drm_buddy drm_exec kvm snd_pcm mei_pxp mei_hdcp spi_nor ttm drm_suballoc_helper mtd drm_display_helper irqbypass snd_timer mei_me i2c_i801 rapl snd cec i2c_smbus spi_intel_pci rc_core mei intel_cstate intel_pmc_core spi_intel gigabyte_wmi i2c_mux wmi_bmof soundcore i2c_algo_bit pmt_telemetry pmt_discovery pmt_class intel_pmc_ssram_telemetry intel_hid sparse_keymap intel_vsec acpi_tad acpi_pad mac_hid sch_fq_codel dm_multipath msr efi_pstore nfnetlink dmi_sysfs ip_tables x_tables autofs4 btrfs libblake2b raid10 raid456 async_raid6_recov async_memcpy async_pq async_xor async_tx xor raid6_pq
+[244865.220239]  raid1 raid0 linear hid_generic usbhid hid nvme nvme_core r8169 realtek nvme_keyring ghash_clmulni_intel ahci intel_lpss_pci nvme_auth video phylink intel_lpss libahci hkdf idma64 wmi pinctrl_alderlake aesni_intel
+[244865.220264] CPU: 16 UID: 1000 PID: 361692 Comm: qgemm_probe Tainted: G      D    OE       7.0.0-43-generic #43~24.04.1-Ubuntu PREEMPT(lazy) 
+[244865.220269] Tainted: [D]=DIE, [O]=OOT_MODULE, [E]=UNSIGNED_MODULE
+[244865.220270] Hardware name: Gigabyte Technology Co., Ltd. Z690 AORUS ELITE/Z690 AORUS ELITE, BIOS F30 09/27/2024
+[244865.220273] RIP: 0010:refcount_warn_saturate+0x68/0xb0
+[244865.220276] Code: 0f b9 3a 5d 31 f6 31 ff c3 cc cc cc cc 48 8d 3d 8e 69 2b 02 67 48 0f b9 3a 5d 31 f6 31 ff c3 cc cc cc cc 48 8d 3d 88 69 2b 02 <67> 48 0f b9 3a 5d 31 f6 31 ff c3 cc cc cc cc 48 8d 3d 82 69 2b 02
+[244865.220280] RSP: 0000:ffffd13d2043bb18 EFLAGS: 00010246
+[244865.220282] RAX: 0000000000000000 RBX: fffffc9bbf775180 RCX: 0000000000000000
+[244865.220285] RDX: 0000000000000001 RSI: 0000000000000003 RDI: ffffffff95af6660
+[244865.220287] RBP: ffffd13d2043bb18 R08: 0000000000000000 R09: 0000000000000000
+[244865.220289] R10: 0000000000000000 R11: 0000000000000000 R12: 0000000000000001
+[244865.220291] R13: ffff8e74e25c9c00 R14: fffffc9bbf775180 R15: ffff8e75c70c9000
+[244865.220293] FS:  000070c1223fe6c0(0000) GS:ffff8e7c499db000(0000) knlGS:0000000000000000
+[244865.220296] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
+[244865.220298] CR2: 0000000014196aa0 CR3: 00000004a8048001 CR4: 0000000000f72ef0
+[244865.220301] PKRU: 55555554
+[244865.220302] Call Trace:
+[244865.220303]  <TASK>
+[244865.220306]  drm_pagemap_folio_free+0x46/0x60 [drm_gpusvm_helper]
+[244865.220311]  free_zone_device_folio+0x10e/0x180
+[244865.220314]  __folio_put+0x101/0x110
+[244865.220318]  __migrate_device_finalize+0x254/0x300
+[244865.220321]  migrate_vma_finalize+0x1e/0x30
+[244865.220323]  __drm_pagemap_migrate_to_ram+0x234/0x460 [drm_gpusvm_helper]
+[244865.220328]  drm_pagemap_migrate_to_ram+0x25/0x40 [drm_gpusvm_helper]
+[244865.220332]  do_swap_page+0xb76/0xe70
+[244865.220334]  ? arch_exit_to_user_mode_prepare.isra.0+0xc3/0xe0
+[244865.220339]  ? __pte_offset_map+0x1c/0x140
+[244865.220343]  handle_pte_fault+0x1c1/0x200
+[244865.220345]  __handle_mm_fault+0x56a/0x760
+[244865.220348]  handle_mm_fault+0x13d/0x3a0
+[244865.220350]  do_user_addr_fault+0x2ce/0x8c0
+[244865.220353]  exc_page_fault+0x81/0x1c0
+[244865.220355]  asm_exc_page_fault+0x27/0x30
+[244865.220357] RIP: 0033:0x70c139e9c138
+[244865.220360] Code: ff 0f 86 4e fe ff ff 83 c0 16 83 e0 f7 0f 85 8b fe ff ff e9 3d fe ff ff 66 2e 0f 1f 84 00 00 00 00 00 41 89 c0 b8 fe ff ff ff <f0> 41 0f c1 03 83 f8 03 74 3f 8b 8d 70 ff ff ff 8b 95 64 ff ff ff
+[244865.220364] RSP: 002b:000070c1223fdb60 EFLAGS: 00010246
+[244865.220366] RAX: 00000000fffffffe RBX: 0000000014196a90 RCX: 0000000000000000
+[244865.220368] RDX: 0000000000000000 RSI: 0000000000000000 RDI: 000070c1223fdbb0
+[244865.220370] RBP: 000070c1223fdc30 R08: 000000000000006e R09: 00000000ffffffff
+[244865.220372] R10: 000070c1223fdcb0 R11: 0000000014196aa0 R12: 0000000014196ac0
+[244865.220374] R13: 0000000000000000 R14: 0000000014196ab4 R15: 0000000014196ab8
+[244865.220377]  </TASK>
+[244865.220378] ---[ end trace 0000000000000000 ]---
+[244865.274166] RIP: 0010:__raw_spin_lock_irqsave+0x27/0x80
+[244865.274169] Code: 90 90 90 55 48 89 e5 41 54 53 48 89 fb 9c 58 0f 1f 40 00 49 89 c4 fa 0f 1f 44 00 00 65 ff 05 60 f1 fe 02 31 c0 ba 01 00 00 00 <f0> 0f b1 13 75 20 4c 89 e0 5b 41 5c 5d 31 d2 31 c9 31 f6 31 ff 45
+[244865.274172] RSP: 0000:ffffd13d0e86fa98 EFLAGS: 00010046
+[244865.274174] RAX: 0000000000000000 RBX: 98ffff8e75029466 RCX: 0000000000000000
+[244865.274176] RDX: 0000000000000001 RSI: 0000000000000000 RDI: 98ffff8e75029466
+[244865.274178] RBP: ffffd13d0e86faa8 R08: 0000000000000000 R09: 0000000000000000
+[244865.274179] R10: 0000000000000000 R11: 0000000000000000 R12: 0000000000000286
+[244865.274181] R13: 98ffff8e7502944e R14: 98ffff8e75029466 R15: 98ffff8e7502946e
+[244865.274183] FS:  000070c13abc5900(0000) GS:ffff8e7c492db000(0000) knlGS:0000000000000000
+[244865.274185] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
+[244865.274186] CR2: 00000000140dbdc0 CR3: 00000004a8048004 CR4: 0000000000f72ef0
+[244865.274188] PKRU: 55555554
+[244865.274189] note: qgemm_probe[361676] exited with irqs disabled
+[244865.274197] note: qgemm_probe[361676] exited with preempt_count 1

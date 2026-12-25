@@ -1,0 +1,25 @@
+--- a/xpu-lora-upscale-sycl-kernels/src/kernels/xpu_common.cpp
++++ b/xpu-lora-upscale-sycl-kernels/src/kernels/xpu_common.cpp
+@@ -23,7 +23,21 @@
+ }
+ 
+ void ref_hadamard_convrot_f32(float* w, int32_t N, int32_t K, int32_t group) {
+-    const float scale = (group == 64) ? 0.125f : 0.0625f;  // 1/sqrt(G)
++    // phase 19: guard against a group larger than a row (e.g. K=64 with the
++    // spec default convrot_group=256): the old code stepped base=0, processed
++    // `group` elements past the end of every row -> heap corruption (glibc
++    // "malloc(): corrupted top size", exit 134). A group must divide the row;
++    // otherwise fall back to the ConvRot group actually used by the INT8
++    // weight layout (64 when K is a multiple of 64, else K itself).
++    if (group <= 0 || (K % group) != 0 || group > K) {
++        if (group > K || group <= 0) {
++            group = (K % 64 == 0) ? 64 : ((K % 256 == 0) ? 256 : K);
++        }
++        if (group <= 0 || (K % group) != 0) return;  // not rectangular; no-op
++    }
++    if (N <= 0 || K <= 0) return;
++    const float scale = (group == 64) ? 0.125f : ((group == 256) ? 0.0625f
++                                                  : 1.0f / std::sqrt(static_cast<float>(group)));
+     for (int32_t n = 0; n < N; ++n) {
+         float* row = w + static_cast<size_t>(n) * K;
+         for (int32_t base = 0; base < K; base += group) {

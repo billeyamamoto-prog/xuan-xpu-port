@@ -1,0 +1,94 @@
+--- staging/patchtree/p10_long_dit.cpp.micro_full	2026-12-25 11:00:00.599730090 +0000
++++ final/phase10/p10_long_dit.cpp	2026-12-25 11:01:41.663864881 +0000
+@@ -70,9 +70,6 @@
+ 
+ #include <dnnl.hpp>
+ #include <dnnl_sycl.hpp>
+-// Phase-11/53 attention backend toggle (P11_ATTN_BACKEND=new|old|off):
+-// flash-style tiled SDPA + capability probe + host-reference self-test.
+-#include "p11_attn_flash.hpp"
+ // Phase-55 micro-optimizations (P11_ATTN_MICRO: bit 1 = qkv GEMM column skip
+ // via compact outputs + pure-copy scatters; bit 2 = default chunk 16384).
+ #include "p11_attn_micro.hpp"
+@@ -332,40 +329,6 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
+-// Attention backend dispatch (Phase-11/53).  P11_ATTN_BACKEND=new|old|off:
+-//   old (default) = the validated omni lgrf_sdp f16 sidecar path below —
+-//     byte-for-byte identical behavior unless new resolves and passes its
+-//     gates, so this patch is a no-op until the toggle is set;
+-//   new = the flash-style tiled backend in p11_attn_flash.cpp (f16 I/O, f32
+-//     online-softmax accumulators, joint_matrix 16x16 QK^T/PV, no [R,S]
+-//     intermediate).  Fail-closed: p11attn::flash_ready() probes device
+-//     capabilities and runs a one-time device-vs-host-reference self-test;
+-//     any failure (or any per-call guard failure, e.g. ceil64(rows) >
+-//     chunk-buffer rows) falls back to the old sidecar for that call — see
+-//     p11attn::last_error().  P11_ATTN_KV=128 selects the wider K/V block
+-//     (auto-downgraded to 64 when Sp % 128 != 0, e.g. S=38,710 -> Sp=38,720).
+-//   off = skip the attention call entirely (debugging: of is stale and the
+-//     downstream output is INVALID — stage-cost isolation only).
+-// The new backend's output contract equals the sidecar's (pre-scaled-V
+-// domain): V arrives pre-scaled by P10_VSCALE from the KV build and the
+-// existing out_f16_to_bf16 pass applies osc, so nothing downstream changes.
+-// ---------------------------------------------------------------------------
+-static void attn_dispatch(sycl::queue& q, P10Ws& w, int64_t rows, sdp_fn fn,
+-                          float attn_scale) {
+-    const p11attn::Backend be = p11attn::backend_from_env();
+-    if (be == p11attn::Backend::New && p11attn::flash_ready(q, nullptr) &&
+-        p11attn::flash_attention(q, w.qf, w.kf, w.vf, w.of, (int)rows, (int)w.R,
+-                                 (int)w.S, (int)w.Sp, HEADS, INNER, HDIM,
+-                                 attn_scale,
+-                                 p11attn::backend_bkv_from_env()) == 0) {
+-        return;
+-    }
+-    if (be == p11attn::Backend::Off) return;  // skip attention (debug only)
+-    fn(w.qf, w.kf, w.vf, w.alpha, w.of, (int)rows, (int)w.S, HEADS, HEADS,
+-       (void*)&q);
+-}
+-
+-// ---------------------------------------------------------------------------
+ // Chunked block: exact contract of run_block() (p5_dit_run.cpp) but over row
+ // slices, keeping only x [S,hidden] + KV f16 resident.
+ //
+@@ -478,7 +441,7 @@
+             });
+         }
+         double ta = now_ms();
+-        attn_dispatch(q, w, rows, fn, attn_scale);
++        fn(w.qf, w.kf, w.vf, w.alpha, w.of, (int)rows, (int)S, HEADS, HEADS, (void*)&q);
+         q.wait();
+         tm->attn_q_ms += now_ms() - ta;
+         // output f16 -> bf16 [rows, inner] then ConvRot -> qi8 -> wo GEMM -> delta
+@@ -610,17 +573,6 @@
+ }
+ extern "C" const char* p10_omni_error() { return p10::g_sc.err.c_str(); }
+ 
+-// Phase-11/53 additive observability for the attention backend toggle (the
+-// existing p10_* ABI is unchanged; these are new symbols only).
+-extern "C" const char* p11_attn_backend_name() {
+-    switch (p11attn::backend_from_env()) {
+-        case p11attn::Backend::New: return "new";
+-        case p11attn::Backend::Off: return "off";
+-        default: return "old";
+-    }
+-}
+-extern "C" const char* p11_attn_error() { return p11attn::last_error(); }
+-
+ // Opens the phase-6 library (single handle per process; see xe driver rule) and
+ // if it succeeds uses that same handle for p10.  HARD RULE (xe driver list
+ // corruption): only ONE p6/p10 open per process.  A second p10_open in the same
+@@ -796,12 +748,11 @@
+     if (const char* e = std::getenv("P10_ATTN_VARIANT")) variant = std::atoi(e) != 0;
+     p10::sdp_fn fn = variant ? p10::g_sc.fp16_fast : p10::g_sc.fp16;
+     std::vector<double> ts;
+-    const float bench_scale = 1.0f / std::sqrt((float)HDIM);
+     for (int i = 0; i < iters; ++i) {
+         double t = now_ms();
+         for (int64_t r0 = 0; r0 < w.S; r0 += w.R) {
+             const int64_t rows = std::min(w.R, w.S - r0);
+-            attn_dispatch(q, w, rows, fn, bench_scale);  // dispatches by backend
++            fn(w.qf, w.kf, w.vf, w.alpha, w.of, (int)rows, (int)w.S, HEADS, HEADS, (void*)&q);
+         }
+         q.wait();
+         ts.push_back(now_ms() - t);

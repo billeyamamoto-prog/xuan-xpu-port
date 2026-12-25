@@ -1,0 +1,54 @@
+--- a/xpu-superbuild/common/sycl/sycl.hpp	2026-12-23 15:04:40.102566501 +0000
++++ b/xpu-superbuild/common/sycl/sycl.hpp	2026-12-24 02:18:24.356102445 +0000
+@@ -73,6 +73,7 @@
+ #include <type_traits>
+ #include <string>
+ #include <vector>
++#include <cmath>
+ 
+ // phase 17: this host stub now models the SYCL subset that the xpu-* device
+ // kernel sources actually use (queue::submit / parallel_for / nd_range /
+@@ -94,6 +95,20 @@
+ template <typename T> inline T min(const T& a, const T& b) { return (b < a) ? b : a; }
+ template <typename T> inline T max(const T& a, const T& b) { return (a < b) ? b : a; }
+ 
++// phase 40: SYCL 2020 math free functions (device-callable on B70; the host
++// stub forwards them to <cmath>). Modules use sycl::exp/sqrt/sin/cos/pow/
++// tanh/fmax/fmin/log with `using namespace sycl;` on host builds.
++// Only defined for the host stub path (the real oneAPI header provides these).
++template <typename T> inline auto exp(T x) { return std::exp(x); }
++template <typename T> inline auto sqrt(T x) { return std::sqrt(x); }
++template <typename T> inline auto sin(T x) { return std::sin(x); }
++template <typename T> inline auto cos(T x) { return std::cos(x); }
++template <typename T> inline auto tanh(T x) { return std::tanh(x); }
++template <typename T> inline auto pow(T x, T y) { return std::pow(x, y); }
++template <typename T> inline auto log(T x) { return std::log(x); }
++template <typename T> inline T fmax(T a, T b) { return (a > b) ? a : b; }
++template <typename T> inline T fmin(T a, T b) { return (a < b) ? a : b; }
++
+ // oneAPI DPC++ marks device-callable helpers with this attribute macro.
+ #ifndef __sycl_inline__
+ #define __sycl_inline__ inline
+@@ -477,6 +492,22 @@
+     std::free(ptr);
+ }
+ 
++// phase 40: SYCL 2020 typed USM allocators (malloc_device<T>(count, q) ...).
++// The real oneAPI headers provide these templates; the host stub forwards to
++// the untyped allocators declared above.
++template <typename T>
++inline T* malloc_device(size_t n, const queue& q) {
++    return static_cast<T*>(malloc_device(n * sizeof(T), q));
++}
++template <typename T>
++inline T* malloc_host(size_t n, const queue& q) {
++    return static_cast<T*>(malloc_host(n * sizeof(T), q));
++}
++template <typename T>
++inline T* malloc_shared(size_t n, const queue& q) {
++    return static_cast<T*>(malloc_shared(n * sizeof(T), q));
++}
++
+ // phase 22: USM pointer queries (used by xpu-vae-perf-opt's device-pointer
+ // validation). The host stub has no USM allocator: every pointer is 'host'
+ // (never device/shared), so the module's fast paths correctly fall back.

@@ -1,0 +1,36 @@
+diff --git a/xpu-superbuild/cmake/module_config.cmake b/xpu-superbuild/cmake/module_config.cmake
+index 3777b7d..bd4f56c 100644
+--- a/xpu-superbuild/cmake/module_config.cmake
++++ b/xpu-superbuild/cmake/module_config.cmake
+@@ -352,6 +352,23 @@ set(MODULE_xpu_sparse_attn_NEEDS_GOLD       TRUE)
+ set(MODULE_xpu_sparse_attn_ITEM             19)
+ set(MODULE_xpu_sparse_attn_DESC             "Spark/Sol sparse attention")
+ 
++# --- item 91 (phase 22): VAE performance fast paths (oneDNN/XMX) ---
++# Delivered by NIMNIM: xpu-vae-perf-opt (conv3d/conv1d/convT1d/linear/attention/
++# swiglu/rvq/attn_projection oneDNN + helper kernels; all fast paths fail-soft
++# to the caller's scalar kernels). Phase 22 integrates it into the superbuild;
++# host build compiles with the fast paths disabled, the SYCL target uses
++# oneDNN 2026.1 (XPU_USE_ONEDNN / XPU_USE_XMX_KERNELS gates inside the module).
++set(MODULE_xpu_vae_perf_opt_DIR              "xpu-vae-perf-opt")
++set(MODULE_xpu_vae_perf_opt_HAS_CMAKE        TRUE)
++set(MODULE_xpu_vae_perf_opt_STD              20)
++set(MODULE_xpu_vae_perf_opt_BUILD            "host;sycl")
++set(MODULE_xpu_vae_perf_opt_TEST             "host;sycl")
++set(MODULE_xpu_vae_perf_opt_NEEDS_B70        TRUE)
++set(MODULE_xpu_vae_perf_opt_NEEDS_WEIGHTS    FALSE)
++set(MODULE_xpu_vae_perf_opt_NEEDS_GOLD       FALSE)
++set(MODULE_xpu_vae_perf_opt_ITEM             "new")
++set(MODULE_xpu_vae_perf_opt_DESC             "VAE perf fast paths: oneDNN conv3d/conv1d/convT1d/linear/attention + SwiGLU/RVQ/AttnProjection helper kernels")
++
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -420,6 +437,7 @@ set(XPU_SUPERBUILD_MODULES
+     xpu_validation_harness
+     xpu_comfyui_gold_probe
+     xpu_sparse_attn
++    xpu_vae_perf_opt
+ )
+ 
+ # Helper: resolve a module dir to an absolute path.

@@ -1,0 +1,63 @@
+diff -ruN '--exclude=*.tar.gz' xpu-controlnet/include/bf16_rne.hpp /tmp/p17snap/xpu-controlnet/include/bf16_rne.hpp
+--- a/xpu-controlnet/include/bf16_rne.hpp	2026-12-23 04:14:23.000000000 +0000
++++ b/xpu-controlnet/include/bf16_rne.hpp	2026-12-23 06:44:50.149177734 +0000
+@@ -8,15 +8,44 @@
+ #include <cstdint>
+ #include <cstring>
+ 
+-#if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__) && \
+-    !defined(__SYCL_DEVICE_ONLY__) && !defined(__hip_bfloat16__)
++#if !defined(__hip_bfloat16__)
++#define __hip_bfloat16__ 1
++// phase 17: keep ONE portable bf16 storage struct for every toolchain.  Under
++// `icpx -fsycl` the DPC++ SYCL headers have no HIP-style __hip_bfloat16 — this
++// type is the prototype's own storage convention (.bits, 16-bit raw).
+ struct __hip_bfloat16 {
+     uint16_t bits;
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) {
++        uint32_t u = 0;
++        std::memcpy(&u, &v, sizeof(u));
++        if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++            bits = static_cast<uint16_t>((u >> 16) | 0x0040u);
++        } else {
++            u += 0x7fffu + ((u >> 16) & 1u);
++            bits = static_cast<uint16_t>(u >> 16);
++        }
++    }
++    explicit operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float out = 0.0f;
++        std::memcpy(&out, &u, sizeof(out));
++        return out;
++    }
+ };
+-#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+-#endif
++#endif  // !defined(__hip_bfloat16__)
++
++// phase 17: raw-bits access helper (the host struct's .bits member).
++// Guarded: several module headers define the same helpers and can be included
++// in the same TU (they are identical).
++#ifndef XPU_BF16_RAW_BITS_DEFINED
++#define XPU_BF16_RAW_BITS_DEFINED 1
++inline uint16_t bf16_raw_bits(__hip_bfloat16 v) noexcept { return v.bits; }
++inline __hip_bfloat16 bf16_from_raw(uint16_t b) noexcept { return __hip_bfloat16(b); }
++#endif  // XPU_BF16_RAW_BITS_DEFINED
++
++
+ 
+ inline uint16_t f32_to_bf16_rne(float v) noexcept {
+     uint32_t u = 0;
+@@ -34,8 +63,8 @@
+     return out;
+ }
+ inline float bf16_to_f32(const __hip_bfloat16& v) noexcept {
+-    return bf16_to_f32(static_cast<uint16_t>(v.bits));
++    return bf16_to_f32(bf16_raw_bits(v));
+ }
+ inline __hip_bfloat16 f32_to_bf16(float v) noexcept {
+-    return __hip_bfloat16(f32_to_bf16_rne(v));
++    return bf16_from_raw(f32_to_bf16_rne(v));
+ }

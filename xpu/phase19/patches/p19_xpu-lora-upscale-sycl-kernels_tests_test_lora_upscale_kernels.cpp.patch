@@ -1,0 +1,73 @@
+--- a/xpu-lora-upscale-sycl-kernels/tests/test_lora_upscale_kernels.cpp
++++ b/xpu-lora-upscale-sycl-kernels/tests/test_lora_upscale_kernels.cpp
+@@ -44,14 +44,24 @@
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     section("bf16 RNE");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(0.5f)) - 0.0f) < 1e-6f,
+-          "bf16_rne(0.5)==0 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.5f)) - 2.0f) < 1e-6f,
+-          "bf16_rne(1.5)==2 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(2.5f)) - 2.0f) < 1e-6f,
+-          "bf16_rne(2.5)==2 (even)");
+-    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(3.5f)) - 4.0f) < 1e-6f,
+-          "bf16_rne(3.5)==4 (even)");
++    // phase 19: the old expectations treated 0.5/1.5/2.5/3.5 as bf16 ties, but
++    // they are exactly representable in bf16 (8-bit significand) — RNE must
++    // return them unchanged. Real ties-to-even cases: 1+2^-8 (tie between 1.0
++    // and 1+2^-7 -> even = 1.0) and 1+2^-7+2^-8 (tie between 1+2^-7 and
++    // 1+2^-6 -> even = 1+2^-6); same convention as xpu-conditioning's test.
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(0.5f)) - 0.5f) < 1e-6f,
++          "bf16_rne(0.5)==0.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.5f)) - 1.5f) < 1e-6f,
++          "bf16_rne(1.5)==1.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(2.5f)) - 2.5f) < 1e-6f,
++          "bf16_rne(2.5)==2.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(3.5f)) - 3.5f) < 1e-6f,
++          "bf16_rne(3.5)==3.5 (exact)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.0f + 1.0f / 256.0f)) - 1.0f) < 1e-6f,
++          "bf16_rne(1+2^-8)==1 (ties-to-even)");
++    check(std::fabs(bf16_to_f32(f32_to_bf16_rne(1.0f + 1.0f / 128.0f + 1.0f / 256.0f)) -
++                    (1.0f + 1.0f / 64.0f)) < 1e-6f,
++          "bf16_rne(1+2^-7+2^-8)==1+2^-6 (ties-to-even)");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+ 
+@@ -122,24 +132,28 @@
+         lora_B_f[i] = dist(rng) * 0.1f; lora_B[i].bits = f32_to_bf16_rne(lora_B_f[i]);
+     }
+ 
++    // SUT: fold_target_inplace.
++    LoRALinearTarget tgt;
++    tgt.model_prefix = "test";
++    tgt.qdata_device = qdata.data();
++    tgt.weight_scale_device = scale.data();
++    tgt.N = N; tgt.K = K;
++    // phase 19: ConvRot group must divide K (weight layout is 64 when K=64);
++    // the old fixture asked for group=256 > K=64 which made the reference
++    // rotate 256 elements per 64-element row -> heap corruption.
++    tgt.convrot_group = 64;
++
+     // Reference: unrotate w_rot -> add delta -> re-rotate -> quantize.
+     std::vector<float> w_orig = w_rot_ref;
+-    ref_hadamard_convrot_f32(w_orig.data(), N, K, 256);  // unrotate
++    ref_hadamard_convrot_f32(w_orig.data(), N, K, tgt.convrot_group);  // unrotate
+     std::vector<float> delta(N * K, 0.0f);
+     ref_gemm_delta_bf16(lora_A.data(), lora_B.data(), delta.data(),
+                         N, K, rank, alpha / rank);
+     ref_add_delta_inplace(w_orig.data(), delta.data(), N, K);
+-    ref_hadamard_convrot_f32(w_orig.data(), N, K, 256);  // re-rotate
++    ref_hadamard_convrot_f32(w_orig.data(), N, K, tgt.convrot_group);  // re-rotate
+     std::vector<int8_t> q_ref(N * K);
+     ref_quant_pack_int8(q_ref.data(), w_orig.data(), N, K);
+ 
+-    // SUT: fold_target_inplace.
+-    LoRALinearTarget tgt;
+-    tgt.model_prefix = "test";
+-    tgt.qdata_device = qdata.data();
+-    tgt.weight_scale_device = scale.data();
+-    tgt.N = N; tgt.K = K; tgt.convrot_group = 256;
+-
+     sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     LoRAFolderKernels fold;
+     bool ok = fold.fold_target_inplace(q_local, tgt, strength,

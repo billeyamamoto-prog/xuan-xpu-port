@@ -1,0 +1,547 @@
+##### ./xpu_addguide_reinject_sycl_kernels/xpu_addguide_reinject_sycl_kernels_test
+=== sample_ref_video (17k+5 family) ===
+  PASS 5 frames -> latent_t=2 (k=0)
+  PASS 124 -> latent_t=37
+  PASS 243 -> latent_t=72
+  PASS 30 clamped to 22, latent_t=7
+  PASS 3 -> 1 still
+  (passed=5 failed=0)
+=== mask row values ===
+  PASS compute_mask_row_values detects masked region
+  PASS top-left 2x2 mask=0 -> q=0
+  PASS top-right 2x2 mask=1 -> q=1
+  PASS bottom-left 2x2 mask=1 -> q=1
+  PASS bottom-right 2x2 mask=1 -> q=1
+  (passed=10 failed=0)
+=== reinject step ===
+  PASS reinject video mask==0 -> anchor
+  (passed=11 failed=0)
+=== reinject step: keep model output ===
+  PASS reinject video mask==1 -> keep model output
+  (passed=12 failed=0)
+=== reinject audio step ===
+  PASS reinject audio mask==0 -> anchor
+  (passed=13 failed=0)
+=== reinject audio: keep model output ===
+  PASS reinject audio mask==1 -> keep model output
+  (passed=14 failed=0)
+
+=== Results: passed=14 failed=0 ===
+exit=0 for ./xpu_addguide_reinject_sycl_kernels/xpu_addguide_reinject_sycl_kernels_test
+##### ./xpu_audio_vae_encode/xpu_audio_vae_encode_test
+=== encode_workspace_bounds shape sanity ===
+  PASS buf_wave_pad bytes
+  PASS buf_proj bytes
+  PASS buf_latent bytes
+  PASS buf_attn bytes
+  PASS codes bytes
+  PASS total >= activation + slack
+  PASS all slices 256-byte aligned
+  PASS slices ordered non-overlapping
+  activation_bytes=13123330816 total_bytes=13156885248
+  (passed=8 failed=0)
+=== check_workspace_bounds safety ===
+  PASS fits exactly
+  PASS fits with extra slack
+  PASS rejects undersized workspace
+  PASS rejects out-of-bounds slice
+  PASS rejects overlapping slices
+  (passed=13 failed=0)
+=== frame length Ta = ceil(T/hop) ===
+  PASS 320000/800=400
+  PASS 801/800=2
+  PASS 800/800=1
+  PASS 1/800=1
+  (passed=17 failed=0)
+=== worst-case stage buffer dominates ===
+  PASS stage0 > final stage (full-res dominates)
+  PASS buf_down >= stage0 bytes
+  PASS buf_amp >= stage0 bytes
+  stage0_bytes=5242978304 final_bytes=13107200 buf_down=5242978304
+  (passed=20 failed=0)
+=== reference encode output shape ===
+  PASS output shape
+  PASS reshape element 0
+  PASS reshape last element
+  (passed=23 failed=0)
+=== version string ===
+  PASS version string non-empty
+  version: xpu-audio-vae-encode v1.0.0 (2026-12-23)
+  (passed=24 failed=0)
+
+=== Results: passed=24 failed=0 ===
+exit=0 for ./xpu_audio_vae_encode/xpu_audio_vae_encode_test
+##### ./xpu_cli_runner/xpu_cli_runner_test
+=== CLI argument parsing ===
+  PASS parse minimal valid args
+  PASS model_dir set
+  PASS prompt set
+  PASS default frames 124
+  PASS default steps 20
+  PASS default width 1344
+  PASS default height 768
+  PASS default output
+  PASS default use_real_modules false
+  PASS reject missing --model-dir
+  PASS reject missing --prompt
+  PASS parse all optional flags
+  PASS negative_prompt
+  PASS 2 ref images
+  PASS 1 ref video
+  PASS 1 ref audio
+  PASS ref size max
+  PASS addguide frame_idx
+  PASS addguide audio guide
+  PASS controlnet hint joined
+  PASS controlnet scale
+  PASS width 1920
+  PASS height 1088p override
+  PASS frames snapped up to 17k+5 (249 -> 260)
+  PASS seed
+  PASS steps
+  PASS sampler
+  PASS res_multistep
+  PASS two_pass
+  PASS out_1088p
+  PASS allow_fallback
+  PASS custom output
+  PASS custom audio output
+  PASS use_real_modules
+  PASS no_fusion
+  PASS no_longctx
+  PASS no_timings
+  PASS no_vram
+  PASS no_errors
+  PASS timeout 300
+  (passed=40 failed=0)
+=== frame snapping (17k+5 series) ===
+  PASS parse --frames 100
+  PASS frames 100 -> 107 (17k+5)
+  PASS parse --frames 124
+  PASS frames 124 already 17k+5 (17*7+5=124)
+  (passed=44 failed=0)
+=== VRAM budget estimation ===
+  PASS vram budget estimate > 0
+  PASS default vram budget 32768 MiB
+  PASS custom vram budget
+  (passed=47 failed=0)
+=== runner init/run/cleanup (host stub mode) ===
+  PASS runner.init (host stub)
+  PASS pipeline non-null after init
+  PASS run returns success on host stub (partial)
+  PASS out_path set
+  PASS runner.cleanup called (no crash)
+  (passed=52 failed=0)
+=== timeout handling ===
+  PASS run with timeout does not crash
+  (passed=53 failed=0)
+
+=== Results: passed=53 failed=0 ===
+exit=0 for ./xpu_cli_runner/xpu_cli_runner_test
+##### ./xpu_conditioning_elementwise_sycl_kernels/xpu_conditioning_elementwise_sycl_kernels_test
+=== bf16 RNE ===
+  PASS bf16_rne(0.5)==0.5 (exact)
+  PASS bf16_rne(1.5)==1.5 (exact)
+  PASS bf16_rne(2.5)==2.5 (exact)
+  PASS bf16_rne(3.5)==3.5 (exact)
+  PASS bf16_rne(1+2^-8)==1 (ties-to-even)
+  PASS bf16_rne(1+2^-7+2^-8)==1+2^-6 (ties-to-even)
+  (passed=6 failed=0)
+=== RMSNorm bf16 ===
+  PASS rmsnorm_bf16 runs
+  rmsnorm relL2 = 0.000000
+  PASS rmsnorm relL2 < 1e-3
+  (passed=8 failed=0)
+=== QK RMSNorm + RoPE split-half ===
+  PASS qk_rmsnorm_rope runs
+  qk_rope max abs diff = 0.000000e+00
+  PASS qk_rope max abs diff < 2e-3
+  (passed=10 failed=0)
+=== SwiGLU bf16 ===
+  PASS swiglu_bf16 runs
+  swiglu relL2 = 0.000000
+  PASS swiglu relL2 < 1e-3
+  (passed=12 failed=0)
+=== Residual add / gated residual ===
+  PASS residual_add_bf16 runs
+  residual_add max abs diff = 0.000000e+00
+  PASS residual_add max abs diff < 2e-4
+  PASS gated_residual_bf16 runs
+  gated_residual max abs diff = 0.000000e+00
+  PASS gated_residual max abs diff < 2e-4
+  (passed=16 failed=0)
+=== bf16 GEMM FP32 accum + fused bias + bf16 RNE out ===
+  PASS gemm_bf16_f32acc_bias_bf16out runs
+  gemm sequential relL2 = 0.000000e+00
+  PASS gemm sequential bit-exact (~0 relL2)
+  (passed=18 failed=0)
+=== ConditionProj (bf16 GEMM + f32 fused bias + bf16 RNE out) ===
+  condition_proj relL2 = 0.000000
+  PASS condition_proj relL2 < 1e-3
+  (passed=19 failed=0)
+
+=== Results: passed=19 failed=0 ===
+exit=0 for ./xpu_conditioning_elementwise_sycl_kernels/xpu_conditioning_elementwise_sycl_kernels_test
+##### ./xpu_conditioning/xpu_conditioning_test
+=== bf16 RNE ===
+  PASS bf16_rne(1.5)==1.5 exact
+  PASS bf16_rne(0.5)==0.5 exact
+  PASS bf16_rne(2.5)==2.5 exact
+  PASS bf16_rne(3.5)==3.5 exact
+  PASS bf16_rne tie -> even (1.0)
+  PASS bf16_rne tie -> even (1.015625)
+  PASS bf16_rne(NaN) canonical NaN
+  (passed=7 failed=0)
+=== GEMM bf16 (FP32 accum, f32 fused bias, bf16 RNE out) ===
+  relL2 vs reference = 0.000000
+  PASS gemm_bf16 relL2 < 1e-3
+  (passed=8 failed=0)
+=== RMSNorm bf16 ===
+  relL2 vs reference = 0.000000
+  PASS rmsnorm relL2 < 1e-3
+  (passed=9 failed=0)
+=== QK RMSNorm + RoPE ===
+  max abs diff vs reference = 0.000000
+  PASS qk_rope max abs diff < 2e-3
+  (passed=10 failed=0)
+=== ConditionProj (bf16, f32 fused bias, bf16 RNE out) ===
+  relL2 vs reference = 0.000000
+  PASS condition_proj relL2 < 1e-3
+  (passed=11 failed=0)
+
+=== Results: passed=11 failed=0 ===
+exit=0 for ./xpu_conditioning/xpu_conditioning_test
+##### ./xpu_controlnet/xpu_controlnet_test
+=== percent_to_h3_sigma ===
+  PASS pct=0 -> sigma=1.0
+  PASS pct=1 -> sigma=0.0
+  PASS shift=1.0 linear sigma
+  PASS monotonic decreasing
+  (passed=4 failed=0)
+=== compute_controlnet_active_steps ===
+  PASS strength=0 -> no active steps
+  PASS start=0,end=1 -> all steps active
+  PASS start=end -> no active steps
+  PASS start>end -> no active steps
+  (passed=8 failed=0)
+=== parse_request ===
+  PASS valid request parsed
+  PASS strength>1 rejected
+  PASS start_percent>1 rejected
+  PASS start>end rejected
+  PASS no hint rejected
+  PASS inpaint without mask rejected
+  (passed=14 failed=0)
+=== build_active_schedule + strength_at_step ===
+  PASS parse valid request
+  PASS resolve_hint
+  PASS build_active_schedule
+  PASS active steps size = 20
+  PASS at least one active step
+  PASS not all steps active (start>0,end<1)
+  PASS step 0 inactive (sigma=1.0 > start)
+  PASS mid step strength is 0.75 or 0
+  active_count=5
+  (passed=22 failed=0)
+=== compute_hint_video_size ===
+  PASS 4096x2160 -> valid x32 dims
+  PASS never upscale
+  PASS small image not upscaled (x32 nearest -> 96)
+  PASS small image x32 align
+  (passed=26 failed=0)
+=== inject_into_packed_layout ===
+  PASS parse pose request
+  PASS resolve_hint
+  PASS inject_into_packed_layout
+  PASS cond_segment_index set
+  PASS segments size = 8
+  PASS control segment kind_code=1(CondVideo)
+  PASS all img_update=0 (cond/ref)
+  PASS position_ids multiple of 3
+  PASS img_pos count = n_tok
+  n_tok=7200, position_ids=21600
+  (passed=35 failed=0)
+
+=== Results: passed=35 failed=0 ===
+exit=0 for ./xpu_controlnet/xpu_controlnet_test
+##### ./xpu_cross_attn_grounding/xpu_cross_attn_grounding_test
+=== configure / plan_device_bytes ===
+  PASS configure valid config
+  PASS is_configured
+  PASS plan_device_bytes > 0
+  PASS plan_device_bytes covers output + KV cache
+  plan_device_bytes=50331648 expected≈50331648
+  (passed=4 failed=0)
+=== configure rejects invalid dims ===
+  PASS rejects num_heads*head_dim != hidden_size
+  (passed=5 failed=0)
+=== cross_attend vs host reference ===
+  PASS configure for relL2 test
+  PASS stage device buffer
+  PASS cross_attend runs
+  cross_attend relL2 = 1.216415e-07
+  PASS cross_attend relL2 < 1e-4 vs host reference
+  (passed=9 failed=0)
+=== KV cache store ===
+  PASS configure with share_kv
+  PASS stage for KV cache
+  PASS cache_kv_for_self_attn runs
+  PASS cached K matches source
+  PASS cached V matches source
+  PASS kv_cached() true after cache
+  (passed=15 failed=0)
+=== release ===
+  PASS configure
+  PASS stage
+  PASS not staged after release
+  (passed=18 failed=0)
+
+=== Results: passed=18 failed=0 ===
+exit=0 for ./xpu_cross_attn_grounding/xpu_cross_attn_grounding_test
+##### ./xpu_elementwise/xpu_elementwise_test
+=== bf16 RNE (ties-to-even) ===
+  PASS bf16_rne(0.5)==0.5 exact
+  PASS bf16_rne(1.5)==1.5 exact
+  PASS bf16_rne(2.5)==2.5 exact
+  PASS bf16_rne(3.5)==3.5 exact
+  PASS bf16_rne tie -> even (1.0)
+  PASS bf16_rne tie -> even (1.015625)
+  PASS bf16_rne nearest down
+  PASS bf16_rne nearest up
+  PASS bf16_rne(NaN) canonical
+  (passed=9 failed=0)
+=== RMSNorm bf16 ===
+  PASS rmsnorm runs
+  relL2 vs reference = 0.000000
+  PASS rmsnorm relL2 < 1e-4
+  (passed=11 failed=0)
+=== QK RMSNorm + RoPE split-half ===
+  PASS qk_rmsnorm_rope runs
+  max abs diff vs reference = 0.000000e+00
+  PASS qk_rope max abs diff < 7e-5
+  (passed=13 failed=0)
+=== SwiGLU bf16 ===
+  PASS swiglu runs
+  relL2 vs reference = 0.000000
+  PASS swiglu relL2 < 1e-4
+  (passed=15 failed=0)
+=== Residual add / gated residual ===
+  PASS residual_add runs
+  residual_add max abs diff = 0.000000e+00
+  PASS residual_add max abs diff < 2e-4
+  PASS gated_residual runs
+  gated_residual max abs diff = 0.000000e+00
+  PASS gated_residual max abs diff < 2e-4
+  (passed=19 failed=0)
+=== bf16 GEMM FP32 accum + fused bias + bf16 RNE out ===
+  PASS gemm sequential runs
+  sequential relL2 vs reference = 0.000000e+00
+  PASS gemm sequential relL2 ~0 (bit-exact)
+  PASS gemm k-split runs
+  k-split relL2 vs reference = 0.000000e+00
+  PASS gemm k-split relL2 < 5e-4
+  (passed=23 failed=0)
+
+=== Results: passed=23 failed=0 ===
+exit=0 for ./xpu_elementwise/xpu_elementwise_test
+##### ./xpu_lora_upscale_sycl_kernels/xpu_lora_upscale_sycl_kernels_test
+=== bf16 RNE ===
+  PASS bf16_rne(0.5)==0.5 (exact)
+  PASS bf16_rne(1.5)==1.5 (exact)
+  PASS bf16_rne(2.5)==2.5 (exact)
+  PASS bf16_rne(3.5)==3.5 (exact)
+  PASS bf16_rne(1+2^-8)==1 (ties-to-even)
+  PASS bf16_rne(1+2^-7+2^-8)==1+2^-6 (ties-to-even)
+  (passed=6 failed=0)
+=== Hadamard ConvRot round-trip ===
+  ConvRot round-trip max abs diff = 2.384186e-07
+  PASS ConvRot round-trip is identity
+  (passed=7 failed=0)
+=== LoRA fold end-to-end ===
+  PASS fold_target_inplace runs
+  LoRA fold max abs diff (INT8) = 0.000000
+  PASS LoRA fold INT8 diff <= 2 (quant tolerance)
+  (passed=9 failed=0)
+=== strength == 0 short-circuit ===
+  PASS strength==0 short-circuits (no crash, no null deref)
+  (passed=10 failed=0)
+=== Temporal slab plan ===
+  PASS slab plan covers [0,T) contiguously with halo
+  num slabs = 8
+  (passed=11 failed=0)
+=== Stage C 3D upscale ===
+  PASS upscale_gpu runs
+  Stage C output abs sum over full clip = 990618.125000
+  PASS Stage C produces non-zero output
+  (passed=13 failed=0)
+
+=== Results: passed=13 failed=0 ===
+exit=0 for ./xpu_lora_upscale_sycl_kernels/xpu_lora_upscale_sycl_kernels_test
+##### ./xpu_pipeline_integration/xpu_pipeline_integration_test
+=== tokenizer (item 35) ===
+  PASS tokenizer load synthetic vocab
+  PASS tokenizer encode 'a b c' -> 5 ids (incl spaces)
+  PASS tokenizer vocab_size == 21
+  PASS tokenizer is_loaded
+  (passed=4 failed=0)
+=== sampler (item 35) ===
+  PASS sampler build_schedule
+  PASS sigmas length == steps+1
+  PASS sigmas_v decreasing
+  PASS sampler total_steps == 10
+  PASS sampler euler_step runs
+  PASS euler_step x_next = x + (sigma_next-sigma)*v_pred
+  PASS sampler euler_step lock_audio runs
+  PASS euler_step lock_audio leaves audio unchanged
+  (passed=12 failed=0)
+=== preprocess + packed layout (item 42) ===
+  PASS ref image resize Match x32 align
+  PASS ref video sample 124 -> latent_t=37
+  PASS qwen timestamps non-empty
+  PASS audio trim 10->5
+  PASS parse_prompt_tags
+  PASS picture ordinal
+  PASS video ordinal
+  PASS validate_prompt_tags valid
+  PASS validate_prompt_tags rejects out-of-range
+  PASS resolve_multimodal_refs
+  PASS 2 ref blocks (image + video+audio)
+  PASS build_packed_layout
+  PASS layout text_len
+  PASS layout audio_t
+  PASS layout position_ids [S,3]
+  PASS layout has Text segment (kind=0)
+  PASS layout has ref video segment (kind=1)
+  PASS layout has target video segment (kind=4)
+  PASS layout target video img_update=1
+  (passed=31 failed=0)
+=== conditioning + elementwise (items 40 + 44) ===
+  PASS elementwise rmsnorm runs
+  rmsnorm relL2 = 0.000000
+  PASS rmsnorm relL2 < 1e-4
+  PASS elementwise gemm sequential runs
+  gemm sequential relL2 = 0.000000e+00
+  PASS gemm sequential bit-exact (~0 relL2)
+  (passed=35 failed=0)
+=== pipeline orchestration (item 33 + host modules) ===
+  PASS pipeline.configure
+  PASS build_and_inject_host_modules
+  PASS pipeline.prepare
+  PASS pipeline.is_prepared
+  PASS pipeline.run reaches device boundary (stub expected on host)
+  run() stopped at: DiT step 0 failed: HostDiT::forward_step: needs B70/SYCL implementation (host stub only; device module not available in this build)
+  PASS pipeline released after release()
+  (passed=41 failed=0)
+
+=== Results: passed=41 failed=0 ===
+exit=0 for ./xpu_pipeline_integration/xpu_pipeline_integration_test
+##### ./xpu_preprocess/xpu_preprocess_test
+=== compute_ref_image_size ===
+  PASS Max 4096x2160 -> 3872x2048 (short edge 2048)
+  PASS Match downscale positive dims
+  PASS Match never upscale x32 align (96)
+  PASS Max never upscale small image (96, x32 nearest)
+  PASS invalid dims -> error
+  (passed=5 failed=0)
+=== sample_ref_video ===
+  PASS 5 frames -> cf=5, latent_t=2 (k=0)
+  PASS qwen timestamps non-empty
+  PASS 124 -> latent_t=37
+  PASS 243 -> latent_t=72
+  PASS 30 clamped to 22, latent_t=7
+  PASS 3 -> 1 still
+  (passed=11 failed=0)
+=== prep_audio_latent ===
+  PASS pad/trim identity
+  PASS trim 10->5
+  PASS trim keeps first 5 (all 1.0)
+  PASS pad 5->10
+  PASS pad zeros silence
+  (passed=16 failed=0)
+=== parse_prompt_tags ===
+  PASS parse basic tags
+  PASS picture ordinal 1
+  PASS video ordinal 2
+  PASS no audio tags
+  PASS short form tags
+  PASS out-of-range picture -> err
+  PASS malformed <Picture> -> err
+  PASS negative ordinal abs value
+  PASS dedup + sort
+  PASS validate valid
+  PASS validate rejects out-of-range
+  (passed=27 failed=0)
+=== resolve_multimodal_refs + build_packed_layout ===
+  PASS resolve_multimodal_refs
+  PASS 4 presentation items
+  PASS 3 resolved blocks
+  PASS build_packed_layout
+  PASS text_len=128
+  PASS audio_t=100
+  PASS position_ids non-empty
+  PASS position_ids multiple of 3
+  PASS has text segment (kind=0)
+  PASS has target video segment (kind=4)
+  PASS has target audio (update=1)
+  PASS has target image/video (update=1)
+  PASS target_origin_t > 0
+  (passed=40 failed=0)
+
+=== Results: passed=40 failed=0 ===
+exit=0 for ./xpu_preprocess/xpu_preprocess_test
+##### ./xpu_te_vae_stage_runtime/test_stage_runtime
+== dtype_size / tensor_nbytes ==
+== StageContext sub-allocator ==
+== PinnedStaging ==
+== stage_weights ==
+== stage_qwen3vl_encoder (validation) ==
+== stage_video_vae_encoder (validation) ==
+== stage_audio_vae (validation) ==
+== stage_video_vae_decoder (validation) ==
+
+== Results: 45 passed, 0 failed ==
+exit=0 for ./xpu_te_vae_stage_runtime/test_stage_runtime
+##### ./xpu_vmm_staging_allocator/test_vmm_staging_allocator
+== VmmArena basic ==
+== VmmArena alignment ==
+== VmmArena mark/reset ==
+== PinnedStaging ==
+== StageVmmScopeGuard ==
+== MemoryBudgetTracker ==
+== VmmStagingAllocator ==
+== check_memory_budget ==
+
+== Results: 94 passed, 0 failed ==
+exit=0 for ./xpu_vmm_staging_allocator/test_vmm_staging_allocator
+##### ./xpu_xmx_kernels/xpu_xmx_kernels_test
+=== bf16 RNE ===
+  PASS bf16_rne(0.5)==0.5 exact
+  PASS bf16_rne(1.5)==1.5 exact
+  PASS bf16_rne(2.5)==2.5 exact
+  PASS bf16_rne(3.5)==3.5 exact
+  PASS bf16_rne tie -> even (1.0)
+  PASS bf16_rne tie -> even (1.015625)
+  (passed=6 failed=0)
+=== conv3d bf16 ===
+  PASS conv3d_bf16 runs
+  conv3d relL2 = 0.000000
+  PASS conv3d relL2 < 1e-3
+  (passed=8 failed=0)
+=== conv1d bf16 ===
+  PASS conv1d_bf16 runs
+  conv1d relL2 = 0.000000
+  PASS conv1d relL2 < 1e-3
+  (passed=10 failed=0)
+=== gemm_int8_bf16_out (int8 act x int8 weight) ===
+  PASS gemm_int8_bf16_out runs
+  gemm_int8_bf16_out relL2 = 0.000000
+  PASS gemm_int8_bf16_out relL2 < 1e-3
+  (passed=12 failed=0)
+=== snake bf16 ===
+  PASS snake_bf16 runs
+  snake relL2 = 0.000000
+  PASS snake relL2 < 1e-3
+  (passed=14 failed=0)
+
+=== Results: passed=14 failed=0 ===
+exit=0 for ./xpu_xmx_kernels/xpu_xmx_kernels_test

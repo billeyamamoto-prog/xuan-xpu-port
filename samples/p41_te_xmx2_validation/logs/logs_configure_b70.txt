@@ -1,0 +1,84 @@
+-- The CXX compiler identification is IntelLLVM 2026.2.1
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /opt/intel/oneapi/compiler/2026.2/bin/icpx - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- xpu-superbuild: VMM include dir = /tmp/xuan-xpu-p41/snap/xpu-vmm-staging-allocator/include
+-- xpu-superbuild: phase 19 cmake_shim active: /tmp/xuan-xpu-p41/snap/xpu-superbuild/cmake_shim
+-- xpu-superbuild: bot root = /tmp/xuan-xpu-p41/snap/xpu-superbuild/..
+-- xpu-superbuild: host compiler = /usr/bin/g++
+-- xpu-superbuild: SYCL compiler = /opt/intel/oneapi/compiler/2026.2/bin/icpx
+-- xpu-superbuild: BUILD_SYCL=ON BUILD_HOST=ON BUILD_PYTHON=ON
+-- xpu-superbuild: add_subdirectory xpu_vmm_staging_allocator -> /tmp/xuan-xpu-p41/snap/xpu-vmm-staging-allocator
+-- xpu-superbuild: add_subdirectory xpu_te_vae_stage_runtime -> /tmp/xuan-xpu-p41/snap/xpu-te-vae-stage-runtime
+-- xpu-superbuild: add_subdirectory xpu_video_vae_encode -> /tmp/xuan-xpu-p41/snap/xpu-video-vae-encode
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- video-vae-encode: SYCL found (/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so)
+-- xpu-superbuild: add_subdirectory xpu_av_vd -> /tmp/xuan-xpu-p41/snap/xpu-av-vd
+-- xpu-superbuild: add_subdirectory xpu_qwen3vl_encoder -> /tmp/xuan-xpu-p41/snap/xpu-qwen3vl-encoder
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_addguide_multiref -> /tmp/xuan-xpu-p41/snap/xpu-addguide-multiref
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_bf16_attn -> /tmp/xuan-xpu-p41/snap/xpu-bf16-attn
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_longctx -> /tmp/xuan-xpu-p41/snap/xpu-longctx
+-- xpu-superbuild: add_subdirectory xpu_fusion -> /tmp/xuan-xpu-p41/snap/xpu-fusion
+-- xpu-superbuild: add_subdirectory xpu_pipeline -> /tmp/xuan-xpu-p41/snap/xpu-pipeline
+-- xpu_pipeline: VMM include dir = /tmp/xuan-xpu-p41/snap/xpu-vmm-staging-allocator/include
+-- xpu-superbuild: add_subdirectory xpu_missing_modules -> /tmp/xuan-xpu-p41/snap/xpu-missing-modules
+-- xpu-superbuild: add_subdirectory xpu_lora_upscale -> /tmp/xuan-xpu-p41/snap/xpu-lora-upscale
+-- xpu-superbuild: add_subdirectory xpu_conditioning -> /tmp/xuan-xpu-p41/snap/xpu-conditioning
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_preprocess -> /tmp/xuan-xpu-p41/snap/xpu-preprocess
+-- xpu-superbuild: add_subdirectory xpu_elementwise -> /tmp/xuan-xpu-p41/snap/xpu-elementwise
+-- xpu-superbuild: add_subdirectory xpu_pipeline_integration -> /tmp/xuan-xpu-p41/snap/xpu-pipeline-integration
+-- xpu-superbuild: add_subdirectory xpu_cli_runner -> /tmp/xuan-xpu-p41/snap/xpu-cli-runner
+-- xpu-superbuild: add_subdirectory xpu_audio_vae_encode -> /tmp/xuan-xpu-p41/snap/xpu-audio-vae-encode
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_cross_attn_grounding -> /tmp/xuan-xpu-p41/snap/xpu-cross-attn-grounding
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_xmx_kernels -> /tmp/xuan-xpu-p41/snap/xpu-xmx-kernels
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_lora_upscale_sycl_kernels -> /tmp/xuan-xpu-p41/snap/xpu-lora-upscale-sycl-kernels
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_conditioning_elementwise_sycl_kernels -> /tmp/xuan-xpu-p41/snap/xpu-conditioning-elementwise-sycl-kernels
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_addguide_reinject_sycl_kernels -> /tmp/xuan-xpu-p41/snap/xpu-addguide-reinject-sycl-kernels
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: add_subdirectory xpu_controlnet -> /tmp/xuan-xpu-p41/snap/xpu-controlnet
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- xpu-superbuild: inline build for xpu_validation_harness (/tmp/xuan-xpu-p41/snap/xpu-validation-harness)
+-- xpu-superbuild: inline build for xpu_comfyui_gold_probe (/tmp/xuan-xpu-p41/snap/xpu-comfyui-gold-probe)
+-- xpu-superbuild: add_subdirectory xpu_sparse_attn -> /tmp/xuan-xpu-p41/snap/xpu-sparse-attn
+-- xpu-superbuild: add_subdirectory xpu_vae_perf_opt -> /tmp/xuan-xpu-p41/snap/xpu-vae-perf-opt
+-- SYCL Compiler version: 20260201
+-- SYCL_INCLUDE_DIR: /opt/intel/oneapi/compiler/2026.2/include
+-- SYCL_LIBRARY=/opt/intel/oneapi/compiler/2026.2/lib/libsycl.so
+-- Configuring done (4.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/xuan-xpu-p41/snap/xpu-superbuild/build/b70

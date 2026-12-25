@@ -1,0 +1,13 @@
+{
+  "comment": "Synthetic ControlNet spec for host-only pipeline integration testing. No real weights.",
+  "mode": "depth",
+  "strength": 1.0,
+  "start_percent": 0.0,
+  "end_percent": 1.0,
+  "pass2_enabled": false,
+  "has_mask": false,
+  "hint_image_path": "/tmp/public_hint.png",
+  "hint_video_path": "",
+  "inpaint_mask_path": "",
+  "note": "Hint image/video paths must be public; no private data."
+}

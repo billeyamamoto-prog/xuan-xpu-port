@@ -1,0 +1,373 @@
+diff -ruN a/xpu-conditioning/CMakeLists.txt b/xpu-conditioning/CMakeLists.txt
+--- a/xpu-conditioning/CMakeLists.txt	2026-12-22 21:34:08.000000000 +0000
++++ b/xpu-conditioning/CMakeLists.txt	2026-12-23 04:05:19.000000000 +0000
+@@ -9,7 +9,7 @@
+ # ---------------------------------------------------------------------------
+ # Host reference library — compiles on any C++20 host (no GPU needed).
+ # Validates bf16 RNE, GEMM accumulation/rounding, RMSNorm, QK RoPE, condition
+-// proj, patch embed, token refiner, AdaLN against torch/ComfyUI bf16 gold.
++# proj, patch embed, token refiner, AdaLN against torch/ComfyUI bf16 gold.
+ # ---------------------------------------------------------------------------
+ add_library(xpu_conditioning_host STATIC
+     include/conditioning_xpu.hpp
+diff -ruN a/xpu-conditioning/include/bf16_compat.hpp b/xpu-conditioning/include/bf16_compat.hpp
+--- a/xpu-conditioning/include/bf16_compat.hpp	2026-12-22 21:28:01.000000000 +0000
++++ b/xpu-conditioning/include/bf16_compat.hpp	2026-12-23 04:14:41.000000000 +0000
+@@ -16,6 +16,7 @@
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
+ };
++#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+ // Enable assignment from float via helper (not implicit to avoid silent casts).
+ #endif
+ 
+@@ -25,6 +26,15 @@
+     float out = 0.0f;
+     std::memcpy(&out, &u, sizeof(out));
+     return out;
++}
++
++// Overload for raw 16-bit bf16 bits (e.g. loaded from a safetensors F16/BF16
++// buffer without constructing the fallback type first).
++inline float bf16_to_f32_portable(uint16_t bits) noexcept {
++    uint32_t u = static_cast<uint32_t>(bits) << 16;
++    float out = 0.0f;
++    std::memcpy(&out, &u, sizeof(out));
++    return out;
+ }
+ 
+ inline __hip_bfloat16 f32_to_bf16_portable(float v) noexcept {
+diff -ruN a/xpu-conditioning/include/conditioning_xpu.hpp b/xpu-conditioning/include/conditioning_xpu.hpp
+--- a/xpu-conditioning/include/conditioning_xpu.hpp	2026-12-22 21:29:05.000000000 +0000
++++ b/xpu-conditioning/include/conditioning_xpu.hpp	2026-12-23 04:18:23.000000000 +0000
+@@ -287,6 +287,18 @@
+ };
+ 
+ // ===========================================================================
++// Host reference primitives (implemented in src/conditioning_xpu.cpp).
++// Declared here so unit tests / callers can use the exact-bf16 reference path.
++// ===========================================================================
++void gemm_f32_acc_f32_bias_bf16_out(const float* A, const float* W, const float* bias,
++                                    __hip_bfloat16* C, int32_t M, int32_t N, int32_t K);
++void gemm_bf16_acc_f32_bias_bf16_out(const __hip_bfloat16* A, const __hip_bfloat16* W,
++                                     const __hip_bfloat16* bias,
++                                     __hip_bfloat16* C, int32_t M, int32_t N, int32_t K);
++void rmsnorm_bf16(const __hip_bfloat16* x, const __hip_bfloat16* w,
++                  __hip_bfloat16* y, int32_t rows, int32_t cols, float eps);
++
++// ===========================================================================
+ // Chunking helpers — keep every kernel launch <= 98,304 work-items
+ // ===========================================================================
+ 
+diff -ruN a/xpu-conditioning/include/sycl_compat.hpp b/xpu-conditioning/include/sycl_compat.hpp
+--- a/xpu-conditioning/include/sycl_compat.hpp	2026-12-22 21:28:01.000000000 +0000
++++ b/xpu-conditioning/include/sycl_compat.hpp	2026-12-23 00:16:49.000000000 +0000
+@@ -1,15 +1,58 @@
+-// sycl_compat.hpp — minimal sycl::queue forward declaration for host compilation.
+-// On B70 with DPC++, include <sycl/sycl.hpp> instead and remove this shim.
++// sycl_compat.hpp — minimal SYCL subset for host-only compilation (no DPC++).
++// Provides sycl::queue, sycl::malloc_device, sycl::malloc_host, sycl::free.
++// On B70 with real <sycl/sycl.hpp>, this header is NOT used (the real header
++// is found first via the compiler's system include path).
++//
++// Original code, Apache-2.0. Public information only.
++// Label "not compiled here".
++//
++// —— 外鄉人 (Orca), sycl_compat unification (P3).
++
+ #pragma once
+ 
+-#if !defined(__has_include) || !__has_include(<sycl/sycl.hpp>)
++#include <cstdlib>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++#if defined(__has_include) && __has_include(<sycl/sycl.hpp>)
++// Real oneAPI DPC++ path: use the real SYCL headers.
++#include <sycl/sycl.hpp>
++
++#else
+ namespace sycl {
++
+ class queue {
+ public:
+     queue() = default;
+     ~queue() = default;
+     queue(const queue&) = default;
+     queue& operator=(const queue&) = default;
++    queue(queue&&) = default;
++    queue& operator=(queue&&) = default;
++
++    void memcpy(void* dest, const void* src, size_t nbytes) {
++        if (dest && src && nbytes > 0) {
++            std::memcpy(dest, src, nbytes);
++        }
++    }
++    void wait() {}
+ };
++
++inline void* malloc_device(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void* malloc_host(size_t nbytes, const queue& /*q*/) {
++    return nbytes == 0 ? nullptr : std::malloc(nbytes);
++}
++
++inline void free(void* ptr, const queue& /*q*/) {
++    std::free(ptr);
++}
++
+ }  // namespace sycl
+-#endif
++
++using __hip_bfloat16 = uint16_t;
++
++#endif  // __has_include(<sycl/sycl.hpp>)
+diff -ruN a/xpu-conditioning/src/conditioning_xpu.cpp b/xpu-conditioning/src/conditioning_xpu.cpp
+--- a/xpu-conditioning/src/conditioning_xpu.cpp	2026-12-22 21:34:53.000000000 +0000
++++ b/xpu-conditioning/src/conditioning_xpu.cpp	2026-12-23 04:19:19.000000000 +0000
+@@ -65,6 +65,7 @@
+ 
+ class SafetensorsView {
+ public:
++    SafetensorsView() = default;
+     ~SafetensorsView() { close(); }
+     SafetensorsView(const SafetensorsView&) = delete;
+     SafetensorsView& operator=(const SafetensorsView&) = delete;
+@@ -207,6 +208,8 @@
+     std::map<std::string, STEntry> entries_;
+ };
+ 
++}  // namespace
++
+ // ---------------------------------------------------------------------------
+ // Host reference: FP32-accumulated GEMM with f32 fused bias, bf16 RNE output
+ //   C[M,N] = bf16_rne( A[M,K] @ W[N,K]^T + bias[N] )
+@@ -272,8 +275,6 @@
+     }
+ }
+ 
+-}  // namespace
+-
+ // ===========================================================================
+ // ConditioningModuleXpu
+ // ===========================================================================
+@@ -515,8 +516,9 @@
+                                         L, 3 * inner, hidden);
+ 
+         // Per-head QK RMSNorm (no RoPE): in-place on ref_qkv
++        queue q_lazy;  // host-side reference path: queue argument is unused
+         forward_qk_rmsnorm_no_rope(ref_qkv, L, H, D, rw.q_norm_w, rw.k_norm_w,
+-                                   cfg_.qk_norm_eps, /*q=*/sycl::queue{}, err);
++                                   cfg_.qk_norm_eps, q_lazy, err);
+         if (err && !err->empty()) return false;
+ 
+         // Exact FP32-softmax dense attention (L <= ~1024): ref_qkv -> ref_attn [L, inner]
+@@ -651,9 +653,9 @@
+     }
+ 
+     // linear_f32 then bf16 RNE cast per row ("patch proj is bf16 linear, target rows bf16-valued")
+-    const float* W = w_.video_patch_w;
+-    const float* B = w_.video_patch_b;
+-    if (!W) return fail(err, "video_patch_proj.weight not loaded");
++    const float* wp_w = w_.video_patch_w;
++    const float* wp_b = w_.video_patch_b;
++    if (!wp_w) return fail(err, "video_patch_proj.weight not loaded");
+     const auto chunks = chunk_range(n_tok, rows_per_launch(n_tok, hidden));
+     for (const auto& [r0, c_len] : chunks) {
+         const float* Arow = patches.data() + static_cast<size_t>(r0) * patch_dim;
+@@ -662,12 +664,12 @@
+             const float* Ar = Arow + static_cast<size_t>(m) * patch_dim;
+             __hip_bfloat16* Cr = Crow + static_cast<size_t>(m) * hidden;
+             for (int32_t n = 0; n < hidden; ++n) {
+-                const float* Wr = W + static_cast<size_t>(n) * patch_dim;
++                const float* Wr = wp_w + static_cast<size_t>(n) * patch_dim;
+                 float acc = 0.0f;
+                 for (int32_t k = 0; k < patch_dim; ++k) {
+                     acc += Ar[k] * Wr[k];  // FP32 accumulation
+                 }
+-                if (B) acc += B[n];  // f32 fused bias
++                if (wp_b) acc += wp_b[n];  // f32 fused bias
+                 Cr[n] = f32_to_bf16_portable(acc);  // single bf16 RNE cast
+             }
+         }
+@@ -839,7 +841,7 @@
+     const __hip_bfloat16* scale = shift + hidden;
+     for (int32_t r = 0; r < seg_len; ++r) {
+         const __hip_bfloat16* xr = x_bf16 + static_cast<size_t>(seg_start + r) * hidden;
+-        float* or = out_mod_f32 + static_cast<size_t>(r) * hidden;
++        float* orow = out_mod_f32 + static_cast<size_t>(r) * hidden;
+         double sq = 0.0;
+         for (int32_t c = 0; c < hidden; ++c) {
+             float v = bf16_to_f32_portable(xr[c]);
+@@ -851,7 +853,7 @@
+             v = bf16_rne(v);                                 // exact BF16 intermediate rounding
+             v *= (1.0f + bf16_to_f32_portable(scale[c]));   // f32 scale
+             v += bf16_to_f32_portable(shift[c]);             // f32 shift
+-            or[c] = v;                                       // output f32 (.to(torch.float32))
++            orow[c] = v;                                     // output f32 (.to(torch.float32))
+         }
+     }
+     return true;
+diff -ruN a/xpu-conditioning/src/test_conditioning.cpp b/xpu-conditioning/src/test_conditioning.cpp
+--- a/xpu-conditioning/src/test_conditioning.cpp	2026-12-22 21:34:53.000000000 +0000
++++ b/xpu-conditioning/src/test_conditioning.cpp	2026-12-23 04:19:45.000000000 +0000
+@@ -47,23 +47,37 @@
+     return md;
+ }
+ 
++// Convert bf16 storage to f32 values for comparison (phase 16: the delivered
++// test compared raw bf16 storage via reinterpret_cast<const float*>, which is
++// numerically wrong and only type-checks for a uint16_t alias).
++static std::vector<float> to_f32(const std::vector<__hip_bfloat16>& v) {
++    std::vector<float> out(v.size());
++    for (size_t i = 0; i < v.size(); ++i) out[i] = bf16_to_f32_portable(v[i].bits);
++    return out;
++}
++
++// Host reference path: the queue argument is unused by the reference kernels.
++static sycl::queue q_local;
++
+ // ---------------------------------------------------------------------------
+ // bf16 RNE tests vs reference
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     std::printf("=== bf16 RNE ===\n");
+-    // Known boundaries: 1.5 -> rounds to even (2.0), 0.5 -> 0.0 (even), 2.5 -> 2.0 (even)
+-    check(std::fabs(bf16_rne(1.5f) - 2.0f) < 1e-6f, "bf16_rne(1.5)==2.0 (even)");
+-    check(std::fabs(bf16_rne(0.5f) - 0.0f) < 1e-6f, "bf16_rne(0.5)==0.0 (even)");
+-    check(std::fabs(bf16_rne(2.5f) - 2.0f) < 1e-6f, "bf16_rne(2.5)==2.0 (even)");
+-    check(std::fabs(bf16_rne(3.5f) - 4.0f) < 1e-6f, "bf16_rne(3.5)==4.0 (even)");
+-    // Non-boundary: round to nearest
+-    check(std::fabs(bf16_rne(1.3f) - 1.0f) < 1e-6f, "bf16_rne(1.3)==1.0");
+-    check(std::fabs(bf16_rne(1.7f) - 2.0f) < 1e-6f, "bf16_rne(1.7)==2.0");
+-    // NaN -> canonical NaN
++    // Exactly representable bf16 values round-trip.
++    check(std::fabs(bf16_rne(1.5f) - 1.5f) < 1e-6f, "bf16_rne(1.5)==1.5 exact");
++    check(std::fabs(bf16_rne(0.5f) - 0.5f) < 1e-6f, "bf16_rne(0.5)==0.5 exact");
++    check(std::fabs(bf16_rne(2.5f) - 2.5f) < 1e-6f, "bf16_rne(2.5)==2.5 exact");
++    check(std::fabs(bf16_rne(3.5f) - 3.5f) < 1e-6f, "bf16_rne(3.5)==3.5 exact");
++    // Ties-to-even at the bf16 ulp boundary near 1.0 (ulp = 2^-7):
++    //   1+2^-8 -> tie between 1.0 (even) and 1+2^-7 (odd) -> 1.0
++    //   1+2^-7+2^-8 -> tie between odd 0x3F81 and even 0x3F82 -> 1.015625
++    check(f32_to_bf16_portable(1.00390625f).bits == 0x3F80u, "bf16_rne tie -> even (1.0)");
++    check(f32_to_bf16_portable(1.01171875f).bits == 0x3F82u, "bf16_rne tie -> even (1.015625)");
++    // NaN -> canonical bf16 NaN (0x7FC0)
+     float nan_v = std::numeric_limits<float>::quiet_NaN();
+     uint16_t nan_bits = f32_to_bf16_portable(nan_v).bits;
+-    check((nan_bits & 0x7fff) == 0x7f00 | 0x0040, "bf16_rne(NaN) canonical NaN");
++    check(nan_bits == 0x7FC0u, "bf16_rne(NaN) canonical NaN");
+     std::printf("  (passed=%d failed=%d)\n", tests_passed, tests_failed);
+ }
+ 
+@@ -87,8 +101,9 @@
+     for (int32_t m = 0; m < M; ++m) {
+         for (int32_t n = 0; n < N; ++n) {
+             float acc = 0.0f;
+-            for (int32_t k = 0; k < K; ++k) acc += A_f32[m * K + k] * W_f32[n * K + k];
+-            acc += B_f32[n];
++            for (int32_t k = 0; k < K; ++k)
++                acc += bf16_to_f32_portable(A[m * K + k]) * bf16_to_f32_portable(W[n * K + k]);
++            acc += bf16_to_f32_portable(B[n]);
+             C_ref[m * N + n] = f32_to_bf16_portable(acc);
+         }
+     }
+@@ -96,9 +111,7 @@
+     // SUT
+     gemm_bf16_acc_f32_bias_bf16_out(A.data(), W.data(), B.data(), C.data(), M, N, K);
+ 
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(C_ref.data()),
+-                       reinterpret_cast<const float*>(C.data()),
+-                       static_cast<size_t>(M) * N);
++    float rl2 = rel_l2(to_f32(C_ref).data(), to_f32(C).data(), static_cast<size_t>(M) * N);
+     std::printf("  relL2 vs reference = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "gemm_bf16 relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", tests_passed, tests_failed);
+@@ -123,18 +136,19 @@
+     // Reference
+     for (int32_t r = 0; r < rows; ++r) {
+         double sq = 0.0;
+-        for (int32_t c = 0; c < cols; ++c) sq += static_cast<double>(x_f32[r * cols + c]) * x_f32[r * cols + c];
++        for (int32_t c = 0; c < cols; ++c) {
++            float xv = bf16_to_f32_portable(x[r * cols + c]);
++            sq += static_cast<double>(xv) * xv;
++        }
+         float rstd = 1.0f / std::sqrt(static_cast<float>(sq / cols) + eps);
+         for (int32_t c = 0; c < cols; ++c) {
+-            float v = x_f32[r * cols + c] * rstd * w_f32[c];
++            float v = bf16_to_f32_portable(x[r * cols + c]) * rstd * bf16_to_f32_portable(w[c]);
+             y_ref[r * cols + c] = f32_to_bf16_portable(v);
+         }
+     }
+ 
+     rmsnorm_bf16(x.data(), w.data(), y.data(), rows, cols, eps);
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(y_ref.data()),
+-                       reinterpret_cast<const float*>(y.data()),
+-                       static_cast<size_t>(rows) * cols);
++    float rl2 = rel_l2(to_f32(y_ref).data(), to_f32(y).data(), static_cast<size_t>(rows) * cols);
+     std::printf("  relL2 vs reference = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "rmsnorm relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", tests_passed, tests_failed);
+@@ -156,7 +170,7 @@
+     float eps = 1e-5f;
+ 
+     for (int32_t i = 0; i < S * 3 * H * D; ++i) qkv[i] = f32_to_bf16_portable(dist(rng));
+-    for (int32_t i = 0; i < D; ++i) { q_norm_w[i] = f32_to_bfloat16_portable(dist(rng) * 0.5f + 1.0f); k_norm_w[i] = f32_to_bfloat16_portable(dist(rng) * 0.5f + 1.0f); }
++    for (int32_t i = 0; i < D; ++i) { q_norm_w[i] = f32_to_bf16_portable(dist(rng) * 0.5f + 1.0f); k_norm_w[i] = f32_to_bf16_portable(dist(rng) * 0.5f + 1.0f); }
+     for (int32_t s = 0; s < S; ++s) {
+         for (int32_t d = 0; d < half_rot; ++d) {
+             cos_tbl[s * half_rot + d] = dist(rng);
+@@ -172,7 +186,7 @@
+     // Use the module's method via a temporary object with default config
+     // (SUT uses cfg_.num_heads etc.; set them)
+     mod.forward_qk_rmsnorm_rope(qkv.data(), S, H, D, rot_dim,
+-                                cos_tbl.data(), sin_tbl.data(), eps, sycl::queue{}, nullptr);
++                                cos_tbl.data(), sin_tbl.data(), eps, q_local, nullptr);
+ 
+     // Compute reference manually (same algorithm)
+     for (int32_t s = 0; s < S; ++s) {
+@@ -230,34 +244,33 @@
+     ConditioningWeights w;
+     std::vector<__hip_bfloat16> proj_w(hidden * text_dim), proj_b(hidden);
+     std::vector<float> proj_w_f32(hidden * text_dim), proj_b_f32(hidden);
+-    for (int32_t i = 0; i < hidden * text_dim; ++i) { proj_w_f32[i] = dist(rng); proj_w[i] = f32_to_bfloat16_portable(proj_w_f32[i]); }
+-    for (int32_t i = 0; i < hidden; ++i) { proj_b_f32[i] = dist(rng); proj_b[i] = f32_to_bfloat16_portable(proj_b_f32[i]); }
++    for (int32_t i = 0; i < hidden * text_dim; ++i) { proj_w_f32[i] = dist(rng); proj_w[i] = f32_to_bf16_portable(proj_w_f32[i]); }
++    for (int32_t i = 0; i < hidden; ++i) { proj_b_f32[i] = dist(rng); proj_b[i] = f32_to_bf16_portable(proj_b_f32[i]); }
+     w.cond_proj_w = proj_w.data();
+     w.cond_proj_b = proj_b.data();
+ 
+     // We can't easily set private w_; instead test the GEMM helper directly:
+     std::vector<__hip_bfloat16> text_in(L * text_dim), out(L * hidden), out_ref(L * hidden);
+     std::vector<float> text_in_f32(L * text_dim);
+-    for (int32_t i = 0; i < L * text_dim; ++i) { text_in_f32[i] = dist(rng); text_in[i] = f32_to_bfloat16_portable(text_in_f32[i]); }
++    for (int32_t i = 0; i < L * text_dim; ++i) { text_in_f32[i] = dist(rng); text_in[i] = f32_to_bf16_portable(text_in_f32[i]); }
+ 
+     // Reference
+     for (int32_t l = 0; l < L; ++l) {
+         for (int32_t n = 0; n < hidden; ++n) {
+             float acc = 0.0f;
+             for (int32_t k = 0; k < text_dim; ++k) {
+-                acc += text_in_f32[l * text_dim + k] * proj_w_f32[n * text_dim + k];
++                acc += bf16_to_f32_portable(text_in[l * text_dim + k]) *
++                       bf16_to_f32_portable(proj_w[n * text_dim + k]);
+             }
+-            acc += proj_b_f32[n];
+-            out_ref[l * hidden + n] = f32_to_bfloat16_portable(acc);
++            acc += bf16_to_f32_portable(proj_b[n]);
++            out_ref[l * hidden + n] = f32_to_bf16_portable(acc);
+         }
+     }
+ 
+     gemm_bf16_acc_f32_bias_bf16_out(text_in.data(), proj_w.data(), proj_b.data(),
+                                     out.data(), L, hidden, text_dim);
+ 
+-    float rl2 = rel_l2(reinterpret_cast<const float*>(out_ref.data()),
+-                       reinterpret_cast<const float*>(out.data()),
+-                       static_cast<size_t>(L) * hidden);
++    float rl2 = rel_l2(to_f32(out_ref).data(), to_f32(out).data(), static_cast<size_t>(L) * hidden);
+     std::printf("  relL2 vs reference = %.6f\n", rl2);
+     check(rl2 < 1e-3f, "condition_proj relL2 < 1e-3");
+     std::printf("  (passed=%d failed=%d)\n", tests_passed, tests_failed);

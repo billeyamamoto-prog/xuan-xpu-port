@@ -1,0 +1,481 @@
+diff -ruN a/xpu-missing-modules/CMakeLists.txt b/xpu-missing-modules/CMakeLists.txt
+--- a/xpu-missing-modules/CMakeLists.txt	2026-12-22 20:36:40.000000000 +0000
++++ b/xpu-missing-modules/CMakeLists.txt	2026-12-23 04:42:06.000000000 +0000
+@@ -1,6 +1,6 @@
+ cmake_minimum_required(VERSION 3.24)
+ project(xpu_missing_modules LANGUAGES CXX)
+-set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD 20)  # phase 16: weight_converter.cpp uses std::bit_cast (C++20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+@@ -8,15 +8,25 @@
+ 
+ # Host-only modules (no GPU required):
+ #   tokenizer, sampler, muxer, weight_converter
++# Host library so other modules (pipeline-integration, cli-runner) can link
++# the tokenizer/sampler/muxer implementations (phase 16 fix: previously only
++# executables were defined, so dependents had nothing to link).
++add_library(xpu_missing_modules_host STATIC
++    src/tokenizer.cpp
++    src/sampler.cpp
++    src/muxer.cpp
++    src/weight_converter.cpp
++)
++
+ add_executable(tokenize src/tokenizer.cpp tools/tokenize_main.cpp)
+ add_executable(sample_schedule src/sampler.cpp tools/sample_schedule_main.cpp)
+ add_executable(muxer src/muxer.cpp tools/muxer_main.cpp)
+ add_executable(convert_weights src/weight_converter.cpp tools/convert_weights_main.cpp)
+ 
+-target_link_libraries(tokenize PRIVATE)
+-target_link_libraries(sample_schedule PRIVATE)
+-target_link_libraries(muxer PRIVATE)
+-target_link_libraries(convert_weights PRIVATE)
++target_link_libraries(tokenize PRIVATE xpu_missing_modules_host)
++target_link_libraries(sample_schedule PRIVATE xpu_missing_modules_host)
++target_link_libraries(muxer PRIVATE xpu_missing_modules_host)
++target_link_libraries(convert_weights PRIVATE xpu_missing_modules_host)
+ 
+ install(TARGETS tokenize sample_schedule muxer convert_weights RUNTIME DESTINATION bin)
+ install(DIRECTORY include/ DESTINATION include/xpu_missing)
+diff -ruN a/xpu-missing-modules/include/tokenizer.hpp b/xpu-missing-modules/include/tokenizer.hpp
+--- a/xpu-missing-modules/include/tokenizer.hpp	2026-12-22 20:29:40.000000000 +0000
++++ b/xpu-missing-modules/include/tokenizer.hpp	2026-12-23 04:46:59.000000000 +0000
+@@ -9,6 +9,7 @@
+ // Derived from public Qwen tokenizer algorithm (byte-level BPE + byte map).
+ #pragma once
+ 
++#include <array>
+ #include <cstdint>
+ #include <cstddef>
+ #include <string>
+@@ -62,10 +63,12 @@
+ 
+ private:
+     struct ByteMap {
+-        // bytes_to_unicode / unicode_to_bytes for byte-level BPE
+-        std::string bs;              // 256 chars
+-        unsigned char byte_to_char[256];
+-        char char_to_byte[256];      // inverse (for chars in bs)
++        // bytes_to_unicode / unicode_to_bytes for byte-level BPE.
++        // Phase 16: the GPT-2 mapping assigns code points >= 0x100 to some
++        // bytes, so the mapped char cannot be a single byte. Store one UTF-8
++        // string per byte value plus the inverse map (UTF-8 string -> byte).
++        std::array<std::string, 256> bs;   // byte -> UTF-8 char
++        std::unordered_map<std::string, int32_t> to_byte;  // UTF-8 char -> byte
+         bool initialized = false;
+     };
+ 
+@@ -84,6 +87,7 @@
+     std::unordered_map<std::string, int32_t> special_tokens_;  // special -> id
+     ByteMap bm_;
+     bool loaded_ = false;
++    bool add_special_tokens_ = true;   // from QwenTokenizerConfig::add_special_tokens
+ };
+ 
+ // Convenience: tokenize a file or stdin-like prompt.
+diff -ruN a/xpu-missing-modules/include/weight_converter.hpp b/xpu-missing-modules/include/weight_converter.hpp
+--- a/xpu-missing-modules/include/weight_converter.hpp	2026-12-22 20:33:58.000000000 +0000
++++ b/xpu-missing-modules/include/weight_converter.hpp	2026-12-23 04:40:37.000000000 +0000
+@@ -43,6 +43,17 @@
+     bool ok = false;
+ };
+ 
++// Safetensors tensor descriptor (phase 16: moved out of the private section of
++// WeightConverter so the reader/parser helpers in the anonymous namespace in
++// weight_converter.cpp can name it unqualified).
++struct STensor {
++    int dt = -1;            // 0=F32,1=F16,2=BF16,4=I8,5=U8
++    std::vector<int64_t> shape;
++    const uint8_t* data = nullptr;  // points into mmap buffer (reader)
++    size_t nbytes = 0;
++    std::vector<uint8_t> owned;   // owned copy (writer / converted)
++};
++
+ class WeightConverter {
+ public:
+     WeightConverter() = default;
+@@ -63,13 +74,6 @@
+ 
+ private:
+     // ---- safetensors minimal reader/writer (host, pure C++) ----
+-    struct STensor {
+-        int dt = -1;            // 0=F32,1=F16,2=BF16,4=I8,5=U8
+-        std::vector<int64_t> shape;
+-        const uint8_t* data = nullptr;  // points into mmap buffer (reader)
+-        size_t nbytes = 0;
+-        std::vector<uint8_t> owned;   // owned copy (writer / converted)
+-    };
+ 
+     bool read_safetensors(const std::string& path,
+                           std::unordered_map<std::string, STensor>& tensors,
+diff -ruN a/xpu-missing-modules/python/muxer.py b/xpu-missing-modules/python/muxer.py
+--- a/xpu-missing-modules/python/muxer.py	2026-12-22 20:38:47.000000000 +0000
++++ b/xpu-missing-modules/python/muxer.py	2026-12-23 05:19:41.490219207 +0000
+@@ -86,7 +86,11 @@
+         rgb = f.read(W * H * 3 * T)
+     audio = None
+     argi = 5
+-    if len(sys.argv) > argi + 1 and sys.argv[argi + 1].endswith(".mp4"):
++    # phase 16 fix: the delivered condition looked at argv[argi+1] for ".mp4"
++    # and then took argv[argi] as the output path (wrong argument on both
++    # branches). Correct: argv[argi] is either audio.f32le (with out=argv[argi+1])
++    # or out.mp4 directly (no audio).
++    if sys.argv[argi].endswith(".mp4"):
+         out = sys.argv[argi]
+     else:
+         with open(sys.argv[argi], "rb") as f:
+diff -ruN a/xpu-missing-modules/src/muxer.cpp b/xpu-missing-modules/src/muxer.cpp
+--- a/xpu-missing-modules/src/muxer.cpp	2026-12-22 20:33:38.000000000 +0000
++++ b/xpu-missing-modules/src/muxer.cpp	2026-12-23 04:39:50.000000000 +0000
+@@ -13,6 +13,7 @@
+ #include <cstring>
+ #include <fstream>
+ #include <sstream>
++#include <fcntl.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+ 
+@@ -266,7 +267,7 @@
+         "-r", std::to_string(cfg.fps),
+         "-i", tmp_video,
+     };
+-    if (have_audio) {
++    if (have_audio_tmp) {
+         args2.push_back("-f");
+         args2.push_back("f32le");
+         args2.push_back("-ar");
+@@ -286,7 +287,7 @@
+     args2.push_back(cfg.crf);
+     args2.push_back("-pix_fmt");
+     args2.push_back(cfg.pix_fmt);
+-    if (have_audio) {
++    if (have_audio_tmp) {
+         args2.push_back("-map");
+         args2.push_back("1:a");
+         args2.push_back("-c:a");
+diff -ruN a/xpu-missing-modules/src/sampler.cpp b/xpu-missing-modules/src/sampler.cpp
+--- a/xpu-missing-modules/src/sampler.cpp	2026-12-22 20:32:32.000000000 +0000
++++ b/xpu-missing-modules/src/sampler.cpp	2026-12-23 04:39:28.000000000 +0000
+@@ -89,7 +89,11 @@
+     step_maps_.clear();
+ 
+     std::vector<float> table = build_discrete_flow_table_1000(cfg.shift_v);
+-    if (cfg.denoise > 0.9999f) {
++    // Phase 16: sigmas_v is in/out. If the caller supplied an explicit video
++    // sigma schedule, use it; otherwise derive it from the flow table.
++    if (!sigmas_v.empty()) {
++        sigmas_v_ = sigmas_v;
++    } else if (cfg.denoise > 0.9999f) {
+         sigmas_v_ = simple_scheduler_from_table(table, cfg.steps);
+     } else {
+         const int32_t new_steps =
+@@ -232,10 +236,10 @@
+         return false;
+     }
+ 
+-    const std::vector<float> sigmas_v =
++    std::vector<float> sigmas_v =
+         explicit_sigmas_v.empty()
+-            ? build_simple_sigmas(build_discrete_flow_table_1000(cfg.shift_v),
+-                                  cfg.steps)
++            ? simple_scheduler_from_table(build_discrete_flow_table_1000(cfg.shift_v),
++                                          cfg.steps)
+             : explicit_sigmas_v;
+     if (sigmas_v.size() < 2) {
+         if (err) *err = "sampler: sigma schedule must have >= 2 entries";
+diff -ruN a/xpu-missing-modules/src/tokenizer.cpp b/xpu-missing-modules/src/tokenizer.cpp
+--- a/xpu-missing-modules/src/tokenizer.cpp	2026-12-22 20:30:46.000000000 +0000
++++ b/xpu-missing-modules/src/tokenizer.cpp	2026-12-23 04:50:05.000000000 +0000
+@@ -21,21 +21,44 @@
+ 
+ // bytes_to_unicode: every byte 0..255 maps to a unique printable-ish char.
+ // This matches the GPT-2 / Qwen byte-level BPE convention.
++// GPT-2 bytes_to_unicode: returns a 256-entry mapping indexed by BYTE value as a
++// UTF-8 string where byte b maps to the unicode character cs[i] with
++// bs[i] == b (bs = [33..126] + [161..172] + [174..255]; the remaining bytes
++// get code points 256+n in byte order).
++// Phase 16 fix: the delivered version only emitted ~191 chars (missing the
++// control-byte remap), so build_byte_map() indexed bm_.bs[191..255] out of
++// bounds (ASAN heap-buffer-overflow) and the tokenizer crashed at load().
+ std::string build_bytes_to_unicode() {
+-    std::string bs;
+-    // printable ascii
+-    for (int32_t b = 0x21; b < 0x7F; ++b) bs.push_back(static_cast<char>(b));
+-    // latin-1 supplement and extended ranges (non-control)
+-    std::vector<int32_t> extra;
+-    for (int32_t b = 0x80; b <= 0x9F; ++b) extra.push_back(b);
+-    for (int32_t b = 0xAD; b <= 0xAD; ++b) extra.push_back(b);
+-    for (int32_t b = 0xC0; b <= 0xFF; ++b) extra.push_back(b);
++    std::vector<int32_t> bs;
++    for (int32_t b = 0x21; b <= 0x7E; ++b) bs.push_back(b);
++    for (int32_t b = 0xA1; b <= 0xAC; ++b) bs.push_back(b);
++    for (int32_t b = 0xAE; b <= 0xFF; ++b) bs.push_back(b);
++    std::vector<int32_t> cs = bs;
+     int32_t n = 0;
+-    for (int32_t b : extra) {
+-        bs.push_back(static_cast<char>(0x100 + n));
+-        ++n;
++    for (int32_t b = 0; b < 256; ++b) {
++        bool present = false;
++        for (int32_t x : bs) if (x == b) { present = true; break; }
++        if (!present) { bs.push_back(b); cs.push_back(256 + n); ++n; }
++    }
++    // map byte value -> code point
++    std::vector<int32_t> codepoint(256, 0);
++    for (size_t i = 0; i < bs.size(); ++i) codepoint[static_cast<size_t>(bs[i])] = cs[i];
++    std::string out;
++    out.reserve(512);
++    for (int32_t b = 0; b < 256; ++b) {
++        int32_t cp = codepoint[static_cast<size_t>(b)];
++        if (cp < 0x80) {
++            out.push_back(static_cast<char>(cp));
++        } else if (cp < 0x800) {
++            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
++            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
++        } else {
++            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
++            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
++            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
++        }
+     }
+-    return bs;
++    return out;
+ }
+ 
+ inline bool is_space_char(char c) {
+@@ -179,6 +202,7 @@
+     loaded_ = false;
+ 
+     build_byte_map();
++    add_special_tokens_ = cfg.add_special_tokens;
+ 
+     if (!load_vocab_json(cfg.vocab_json, err)) return false;
+     if (!load_merges_txt(cfg.merges_txt, err)) return false;
+@@ -259,14 +283,26 @@
+ }
+ 
+ void QwenTokenizer::build_byte_map() {
+-    bm_.bs = build_bytes_to_unicode();
+-    for (int32_t b = 0; b < 256; ++b) bm_.byte_to_char[b] = bm_.bs[b];
+-    // inverse map: for each char in bs, map char->byte
+-    for (int32_t b = 0; b < 256; ++b) {
+-        bm_.char_to_byte[static_cast<unsigned char>(bm_.bs[b])] =
+-            static_cast<char>(b);
++    // build_bytes_to_unicode() returns the 256-entry GPT-2 mapping as a UTF-8
++    // string where each code point encodes one value; split into per-byte
++    // UTF-8 strings and build the inverse map.
++    const std::string all = build_bytes_to_unicode();
++    bm_.to_byte.clear();
++    size_t pos = 0;
++    int32_t b = 0;
++    while (pos < all.size() && b < 256) {
++        unsigned char c0 = static_cast<unsigned char>(all[pos]);
++        size_t len = 1;
++        if ((c0 & 0xE0) == 0xC0) len = 2;
++        else if ((c0 & 0xF0) == 0xE0) len = 3;
++        else if ((c0 & 0xF8) == 0xF0) len = 4;
++        if (pos + len > all.size()) len = all.size() - pos;
++        bm_.bs[static_cast<size_t>(b)] = all.substr(pos, len);
++        bm_.to_byte[bm_.bs[static_cast<size_t>(b)]] = b;
++        pos += len;
++        ++b;
+     }
+-    bm_.initialized = true;
++    bm_.initialized = (b == 256);
+ }
+ 
+ std::vector<std::pair<int32_t, int32_t>> QwenTokenizer::get_pairs(
+@@ -295,7 +331,7 @@
+     std::vector<int32_t> token_ids;
+     token_ids.reserve(ids.size());
+     for (int32_t b : ids) {
+-        std::string ch(1, static_cast<char>(bm_.bs[b]));
++        const std::string& ch = bm_.bs[static_cast<size_t>(b)];
+         auto it = vocab_.find(ch);
+         if (it == vocab_.end()) return -1;
+         token_ids.push_back(it->second);
+@@ -346,19 +382,19 @@
+     }
+     token_ids.clear();
+     // Add special start token if configured.
+-    if (add_special_tokens) {
++    if (add_special_tokens_) {
+         auto it = special_tokens_.find("<|im_start|>");
+         if (it != special_tokens_.end()) token_ids.push_back(it->second);
+     }
+     // Split text into words by whitespace, then BPE each word.
+     std::string word;
+-    auto flush_word = [&](const std::string& w) {
+-        if (w.empty()) return;
++    auto flush_word = [&](const std::string& w) -> bool {
++        if (w.empty()) return true;
+         // Convert each byte to its unicode char id.
+         std::vector<int32_t> ids;
+         ids.reserve(w.size());
+         for (unsigned char c : w) {
+-            std::string ch(1, bm_.bs[c]);
++            const std::string& ch = bm_.bs[c];
+             auto vit = vocab_.find(ch);
+             if (vit == vocab_.end()) {
+                 if (err) *err = "byte not in vocab: " + std::to_string(c);
+@@ -399,6 +435,7 @@
+             ids = std::move(next);
+         }
+         for (int32_t id : ids) token_ids.push_back(id);
++        return true;
+     };
+     size_t i = 0;
+     while (i < text.size()) {
+@@ -412,7 +449,7 @@
+             auto vit = vocab_.find(sp);
+             if (vit == vocab_.end()) {
+                 // space may map to byte 0x20 via byte map
+-                std::string ch(1, bm_.bs[0x20]);
++                const std::string& ch = bm_.bs[0x20];
+                 vit = vocab_.find(ch);
+                 if (vit == vocab_.end()) {
+                     if (err) *err = "space not in vocab";
+@@ -429,7 +466,7 @@
+     if (!word.empty()) {
+         if (!flush_word(word)) return false;
+     }
+-    if (add_special_tokens) {
++    if (add_special_tokens_) {
+         auto it = special_tokens_.find("<|im_end|>");
+         if (it != special_tokens_.end()) token_ids.push_back(it->second);
+     }
+@@ -466,16 +503,22 @@
+         }
+         text += id_to_token_[static_cast<size_t>(id)];
+     }
+-    // Convert unicode chars back to bytes.
++    // Convert unicode chars back to bytes (greedy UTF-8 code point decode;
++    // each mapped char is looked up in the inverse byte map).
+     std::string out;
+     out.reserve(text.size());
+-    for (char c : text) {
+-        auto b = bm_.char_to_byte[static_cast<unsigned char>(c)];
+-        if (b == 0 && c != bm_.bs[0]) {
+-            // char not in byte map; skip
+-            continue;
+-        }
+-        out.push_back(b);
++    size_t pos = 0;
++    while (pos < text.size()) {
++        unsigned char c0 = static_cast<unsigned char>(text[pos]);
++        size_t len = 1;
++        if ((c0 & 0xE0) == 0xC0) len = 2;
++        else if ((c0 & 0xF0) == 0xE0) len = 3;
++        else if ((c0 & 0xF8) == 0xF0) len = 4;
++        if (pos + len > text.size()) len = text.size() - pos;
++        std::string ch = text.substr(pos, len);
++        auto it = bm_.to_byte.find(ch);
++        if (it != bm_.to_byte.end()) out.push_back(static_cast<char>(it->second));
++        pos += len;
+     }
+     text = out;
+     return true;
+diff -ruN a/xpu-missing-modules/src/weight_converter.cpp b/xpu-missing-modules/src/weight_converter.cpp
+--- a/xpu-missing-modules/src/weight_converter.cpp	2026-12-22 20:36:12.000000000 +0000
++++ b/xpu-missing-modules/src/weight_converter.cpp	2026-12-23 04:41:49.000000000 +0000
+@@ -344,7 +344,7 @@
+         t.shape.clear();
+         for (const auto& d : sv->arr) t.shape.push_back(json_get_int(d, 0));
+         if (ov->type != JValue::Array || ov->arr.size() < 2) {
+-            if (err) *err << "data_offsets bad for " + kv.first;
++            if (err) *err = "data_offsets bad for " + kv.first;
+             return false;
+         }
+         int64_t off0 = json_get_int(ov->arr[0], 0);
+@@ -383,6 +383,14 @@
+     return out.size();
+ }
+ 
++// Convenience overload returning the quoted/escaped string (call sites compose
++// it into a stream). Phase 16: the original only had the out-param form.
++std::string json_escape(const std::string& in) {
++    std::string out;
++    json_escape(in, out);
++    return out;
++}
++
+ bool WeightConverter::write_safetensors(const std::string& path,
+                                         const std::vector<std::pair<std::string, STensor>>& tensors,
+                                         const std::vector<std::pair<std::string, std::string>>& metadata,
+@@ -394,7 +402,7 @@
+     auto field = [&](const std::string& k, const std::string& v) {
+         if (!first) hdr << ",";
+         first = false;
+-        hdr << json_escape(k, std::string()) << ":" << v;
++        hdr << json_escape(k) << ":" << v;
+     };
+     // metadata
+     hdr << "\"__metadata__\":{";
+@@ -402,14 +410,14 @@
+     for (const auto& kv : metadata) {
+         if (!mfirst) hdr << ",";
+         mfirst = false;
+-        hdr << json_escape(kv.first, std::string()) << ":" << json_escape(kv.second, std::string());
++        hdr << json_escape(kv.first) << ":" << json_escape(kv.second);
+     }
+     hdr << "}";
+     for (const auto& kv : tensors) {
+         if (!first) hdr << ",";
+         first = false;
+-        hdr << json_escape(kv.first, std::string()) << ":{";
+-        hdr << "\"dtype\":" << json_escape("F32", std::string()) << ",";
++        hdr << json_escape(kv.first) << ":{";
++        hdr << "\"dtype\":" << json_escape("F32") << ",";
+         hdr << "\"shape\":[";
+         for (size_t d = 0; d < kv.second.shape.size(); ++d) {
+             if (d) hdr << ",";
+@@ -478,7 +486,7 @@
+     out_tiled.nbytes = tiled_elems;
+     out_tiled.owned.assign(tiled_elems, 0);
+     out_tiled.data = out_tiled.owned.data();
+-    const int8_t* src = in.data;
++    const int8_t* src = reinterpret_cast<const int8_t*>(in.data);
+     for (int32_t nt = 0; nt < n_tiles; ++nt) {
+         for (int32_t kt = 0; kt < k_tiles; ++kt) {
+             for (int32_t r = 0; r < tm; ++r) {
+@@ -534,8 +542,8 @@
+     out.nbytes = tiled.nbytes;
+     out.owned.assign(tiled.nbytes, 0);
+     out.data = out.owned.data();
+-    const int8_t* src = tiled.data;
+-    int8_t* dst = out.owned.data();
++    const int8_t* src = reinterpret_cast<const int8_t*>(tiled.data);
++    int8_t* dst = reinterpret_cast<int8_t*>(out.owned.data());
+     for (int32_t nt = 0; nt < n_tiles; ++nt) {
+         for (int32_t kt = 0; kt < k_tiles; ++kt) {
+             for (int32_t r = 0; r < tm; ++r) {
+@@ -573,7 +581,7 @@
+     int32_t tm = static_cast<int32_t>(tiled.shape[2]);
+     int32_t tk = static_cast<int32_t>(tiled.shape[3]);
+     out_rowmajor.assign(static_cast<size_t>(N) * K, 0);
+-    const int8_t* src = tiled.data;
++    const int8_t* src = reinterpret_cast<const int8_t*>(tiled.data);
+     for (int32_t nt = 0; nt < n_tiles; ++nt) {
+         for (int32_t kt = 0; kt < k_tiles; ++kt) {
+             for (int32_t r = 0; r < tm; ++r) {
+diff -ruN a/xpu-missing-modules/tools/muxer_main.cpp b/xpu-missing-modules/tools/muxer_main.cpp
+--- a/xpu-missing-modules/tools/muxer_main.cpp	2026-12-22 20:37:13.000000000 +0000
++++ b/xpu-missing-modules/tools/muxer_main.cpp	2026-12-23 05:19:41.493219206 +0000
+@@ -21,10 +21,14 @@
+     int32_t T = std::atoi(argv[argi++]);
+     const char* audio_path = nullptr;
+     const char* out_path = nullptr;
+-    if (argc > argi + 1 && std::string(argv[argi + 1]).rfind(".mp4") != std::string::npos) {
++    // phase 16 fix: argv[argi] is either the output .mp4 (no audio) or the
++    // audio .f32le followed by the output .mp4. The delivered version tested
++    // argv[argi+1] for ".mp4" and then took argv[argi] as the output path.
++    if (std::string(argv[argi]).rfind(".mp4") != std::string::npos) {
+         out_path = argv[argi++];
+     } else {
+         audio_path = argv[argi++];
++        if (argi >= argc) { std::cerr << "missing output path\n"; return 2; }
+         out_path = argv[argi++];
+     }
+ 

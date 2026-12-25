@@ -1,0 +1,41 @@
+  shape M=1 N=1 K=1
+    ilp  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    ilp2 relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+  shape M=1 N=7 K=5
+    ilp  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    ilp2 relL2=1.049e-07 maxabs=4.768e-07 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+  shape M=3 N=16 K=8
+    ilp  relL2=7.255e-08 maxabs=7.153e-07 bitident=0 finite=1 PASS
+    ilp2 relL2=7.283e-08 maxabs=7.153e-07 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+  shape M=2 N=9 K=33
+    ilp  relL2=1.248e-07 maxabs=9.537e-07 bitident=0 finite=1 PASS
+    ilp2 relL2=8.209e-08 maxabs=7.153e-07 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+  shape M=4 N=13 K=300
+    ilp  relL2=3.731e-07 maxabs=1.431e-05 bitident=0 finite=1 PASS
+    ilp2 relL2=3.488e-07 maxabs=1.526e-05 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=1.984e-07 maxabs=1.144e-05 bitident=0 finite=1 PASS
+  shape M=7 N=64 K=256
+    ilp  relL2=3.394e-07 maxabs=2.289e-05 bitident=0 finite=1 PASS
+    ilp2 relL2=3.171e-07 maxabs=2.289e-05 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+  shape M=16 N=32 K=512
+    ilp  relL2=4.507e-07 maxabs=3.433e-05 bitident=0 finite=1 PASS
+    ilp2 relL2=4.865e-07 maxabs=5.341e-05 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=3.686e-07 maxabs=3.242e-05 bitident=0 finite=1 PASS
+  shape M=7 N=8 K=5120
+    ilp  relL2=1.396e-06 maxabs=2.747e-04 bitident=0 finite=1 PASS
+    ilp2 relL2=1.390e-06 maxabs=3.052e-04 bitident=0 finite=1 PASS
+    vec  relL2=0.000e+00 maxabs=0.000e+00 bitident=1 finite=1 PASS
+    coal relL2=1.322e-06 maxabs=2.213e-04 bitident=0 finite=1 PASS
+RESULT ALL_OK fail=0

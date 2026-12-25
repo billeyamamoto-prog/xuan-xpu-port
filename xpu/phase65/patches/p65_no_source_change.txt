@@ -1,0 +1,15 @@
+Phase 65: NO kernel / wrapper / harness source change.
+The /tmp/xuan-xpu-p65 tree is a byte-identical copy of /tmp/xuan-xpu-p64
+(validated Phase 64 row-tiling tree; only the runner scripts were fixed):
+  src/dit_perf_opt.cpp                 e7099f870659aef9e734c5098ffc0ab1
+  src/xpu_p57_fused_small_test.cpp     a2b90fbc2b097a324eacc53319949074
+  include/xpu_dit_perf_opt/dit_perf_opt.hpp 742bd96e4178a2f6c1cafa5b9b5bfd01
+  src/dit_perf_opt.p63.cpp             bb48427585d3c46a71292f6418812350
+  src/xpu_p57_fused_small_test.p63.cpp b2b8b51eb163be15080d5ffbaf8c89d4
+Rebuilt binaries on B70 (same icpx 2026.2.1 flags as p64):
+  bin/xpu_p65_minharness_native    21d67eab5cc7ec7ddcc8ce011e3a8ffd  (-O2, no sanitizer)
+  bin/xpu_p65_minharness_preflight 94e86b1812d90ed0057654f359f0f933  (ASan -O0)
+Runner script md5 (new):
+  p65_run_minharness.sh       81c7bfbf674bfb263b442ec0ea41a01f  (base p64 efb2efcb80ce8367fa8dc316ca45bc95)
+  p65_build_minharness.sh     b1489eacd5e8d0317f3fa74b07a7502b  (base p64 e02a0af545e413952c57816c9e447370)
+  p65_preflight.sh            c0e6a84201fc6e1b6f549c3653a972ab  (base p64 3f782fcdb13c13578f7c1e0160e40b2e)

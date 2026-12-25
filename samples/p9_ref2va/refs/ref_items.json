@@ -1,0 +1,22 @@
+[
+ {
+  "type": "image",
+  "data_file": "image_0_resized.npy"
+ },
+ {
+  "type": "audio"
+ },
+ {
+  "type": "video",
+  "data_file": "video_0_qwen.npy",
+  "timestamps": [
+   0.0,
+   0.5,
+   1.0,
+   1.5
+  ]
+ },
+ {
+  "type": "audio"
+ }
+]

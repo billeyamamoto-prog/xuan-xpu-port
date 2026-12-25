@@ -1,0 +1,206 @@
+--- a/src/dit_perf_opt.cpp
++++ b/src/dit_perf_opt.cpp
+@@ -78,6 +78,29 @@
+                std::chrono::high_resolution_clock::now().time_since_epoch())
+         .count();
+ }
++// PHASE68: profiling detail (timing only; no arithmetic / sync-point change).
++//   P66_PROFILE=1            -> the p66 stage timers (prologue / gemm / rope / epilogue)
++//   P66_PROFILE_VERBOSE=1    -> additionally prints ONE line per GEMM call with its
++//                               wall ms split into call_ms (get_state + execute +
++//                               stream.wait) and hit/miss from the oneDNN primitive
++//                               cache (xpu_i8_gemm_stats).  Verbose implies the
++//                               stage timers are printed too (the harness checks
++//                               either env var for the profile_ms lines).
++//   P66_PROFILE_MAIN=1       -> prints the row-tile plan (R_t, #tiles, SLM/row, WI).
++static bool p68_profile_verbose() {
++    static const bool on = [] {
++        const char* p = std::getenv("P66_PROFILE_VERBOSE");
++        return p && p[0] != '\0' && p[0] != '0';
++    }();
++    return on;
++}
++static bool p68_profile_main() {
++    static const bool on = [] {
++        const char* p = std::getenv("P66_PROFILE_MAIN");
++        return p && p[0] != '\0' && p[0] != '0';
++    }();
++    return on;
++}
+ 
+ namespace xpu_dit_perf_opt {
+ namespace {
+@@ -912,12 +935,26 @@
+         return false;
+     }
+     const int64_t rt = std::min(rt_pro, rt_rope);
++    // PHASE68 profiling (timing only): stage envelope = whole wrapper wall minus
++    // the measured stages (alloc + frees + final q.wait + loop overhead);
++    // prof_state_ms = the oneDNN side (get_state + execute + stream.wait).
++    const bool p68v = p68_profile_verbose();
++    const double p68_t_entry = p66_now_ms();
++    double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
++    if (p68_profile_main())
++        std::printf("[P68PROF] kv tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
++                    "prologue_wi=%lld rope_wi=%lld\n", (int)R, (long long)rt,
++                    (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
++                    (long long)(rt * 256), (long long)(rt * H));
+     if (static_cast<int64_t>(row_offset) + R > Sp) {
+         if (result) result->err = "kv: row_offset + R exceeds Sp";
+         return false;
+     }
+ 
+     // per-tile scratch (device USM; freed before return)
++    int64_t p68_g_hits0 = 0, p68_g_misses0 = 0, p68_g_entries0 = 0;
++    if (p68v) xpu_i8_gemm_stats(&p68_g_hits0, &p68_g_misses0, &p68_g_entries0);
++    const double p68_a0 = p66_now_ms();
+     int8_t* d_qi8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * hidden, q);
+     float* d_qscale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+     __hip_bfloat16* d_qkv = sycl::malloc_device<__hip_bfloat16>(
+@@ -929,6 +966,7 @@
+         if (result) result->err = "kv: device scratch allocation failed";
+         return false;
+     }
++    p68_alloc_ms += p66_now_ms() - p68_a0;
+     const int32_t rope_tile = static_cast<int32_t>(cap / H >= 1 ? cap / H : 1);
+     int64_t launches = 0;
+     const char* impl = nullptr;
+@@ -966,6 +1004,16 @@
+                 if (impl) result->gemm_impl = impl;
+                 if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+             }
++            if (p68v) {
++                const double gms = p66_now_ms() - tg0;
++                int64_t hh = 0, mm = 0, ee = 0; xpu_i8_gemm_stats(&hh, &mm, &ee);
++                std::printf("[P68PROF] kv gemm call tile=%lld rows=%d M=%lld K=%d N=%d call_ms=%.3f "
++                            "cache_hit=%lld cache_miss=%lld rc=%d impl='%s'\n",
++                            (long long)(r0 / rt), (int)rows, (long long)rows, (int)hidden,
++                            (int)qkv_combined, gms, (long long)(hh - p68_g_hits0),
++                            (long long)(mm - p68_g_misses0), rc, impl ? impl : "?");
++                p68_g_hits0 = hh; p68_g_misses0 = mm; (void)ee;
++            }
+             if (rc != 0) {
+                 sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_qkv, q);
+                 if (result) result->err = "kv: xpu_i8_gemm_bf16 failed rc=" + std::to_string(rc);
+@@ -1001,10 +1049,28 @@
+             if (result) { result->rope_launches += 1; if (prof) result->prof_rope_ms += p66_now_ms() - tr0; }
+         }
+     }
++    const double p68_ww0 = p66_now_ms();
+     q.wait();
++    p68_wait_ms += p66_now_ms() - p68_ww0;
++    const double p68_a1 = p66_now_ms();
+     sycl::free(d_qi8, q);
+     sycl::free(d_qscale, q);
+     sycl::free(d_qkv, q);
++    p68_alloc_ms += p66_now_ms() - p68_a1;
++    if (p68v) {
++        // P66_PROFILE=1 is expected together with P66_PROFILE_VERBOSE=1; the
++        // stage accumulators are zero when prof is off, so the residual 'other'
++        // would then swallow the unmeasured stages.
++        const double p68_wall = p66_now_ms() - p68_t_entry;
++        const double p68_acc = (result ? result->prof_prologue_ms + result->prof_gemm_ms +
++                                         result->prof_rope_ms : 0.0);
++        std::printf("[P68PROF] kv wrapper_ms=%.3f stages_ms=%.3f prologue=%.3f gemm=%.3f rope=%.3f "
++                    "alloc_free=%.3f final_wait=%.3f other=%.3f%s\n", p68_wall, p68_acc,
++                    result ? result->prof_prologue_ms : 0.0, result ? result->prof_gemm_ms : 0.0,
++                    result ? result->prof_rope_ms : 0.0, p68_alloc_ms, p68_wait_ms,
++                    p68_wall - p68_acc - p68_alloc_ms - p68_wait_ms,
++                    prof ? "" : " (P66_PROFILE off: residual includes unmeasured stages)");
++    }
+ 
+     if (result) {
+         result->ok = true;
+@@ -1110,7 +1176,21 @@
+     // bf16 fc1 output from xpu_i8_gemm_bf16 / scalar tiled GEMM.
+     const bool fc1_f32 = cfg.use_xmx_gemm && cfg.f32_fc1_output;
+ 
++    // PHASE68 profiling (timing only): stage envelope = whole wrapper wall minus
++    // the measured stages (alloc + frees + final q.wait + loop overhead).
++    const bool p68v = p68_profile_verbose();
++    const double p68_t_entry = p66_now_ms();
++    double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
++    if (p68_profile_main())
++        std::printf("[P68PROF] mlp tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
++                    "epilogue_slm=%lld B/row fc1_f32=%d\n", (int)R, (long long)rt,
++                    (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
++                    (long long)slm_epilogue_per_wg, (int)fc1_f32);
++    int64_t p68_g_hits0 = 0, p68_g_misses0 = 0, p68_g_entries0 = 0;
++    if (p68v) xpu_i8_gemm_stats(&p68_g_hits0, &p68_g_misses0, &p68_g_entries0);
++
+     // per-tile scratch (device USM; freed before return)
++    const double p68_a0 = p66_now_ms();
+     int8_t* d_qi8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * hidden, q);
+     float* d_qscale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+     __hip_bfloat16* d_fc1 = fc1_f32 ? nullptr
+@@ -1129,6 +1209,7 @@
+         if (result) result->err = "mlp: device scratch allocation failed";
+         return false;
+     }
++    p68_alloc_ms += p66_now_ms() - p68_a0;
+     int64_t launches = 0;
+     const char* impl = nullptr;
+     for (int64_t r0 = 0; r0 < R; r0 += rt) {
+@@ -1168,6 +1249,16 @@
+                 if (impl) result->gemm_impl = impl;
+                 if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+             }
++            if (p68v) {
++                const double gms = p66_now_ms() - tg0;
++                int64_t hh = 0, mm = 0, ee = 0; xpu_i8_gemm_stats(&hh, &mm, &ee);
++                std::printf("[P68PROF] mlp gemm call tile=%lld kind=fc1 M=%lld K=%d N=%d call_ms=%.3f "
++                            "cache_hit=%lld cache_miss=%lld rc=%d impl='%s'\n",
++                            (long long)(r0 / rt), (long long)rows, (int)hidden, (int)fc1_combined,
++                            gms, (long long)(hh - p68_g_hits0), (long long)(mm - p68_g_misses0),
++                            rc, impl ? impl : "?");
++                p68_g_hits0 = hh; p68_g_misses0 = mm; (void)ee;
++            }
+             if (rc != 0) {
+                 sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1_f32, q);
+                 sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
+@@ -1239,6 +1330,16 @@
+                 if (impl) result->gemm_impl = impl;
+                 if (prof) result->prof_gemm_ms += p66_now_ms() - tg0;
+             }
++            if (p68v) {
++                const double gms = p66_now_ms() - tg0;
++                int64_t hh = 0, mm = 0, ee = 0; xpu_i8_gemm_stats(&hh, &mm, &ee);
++                std::printf("[P68PROF] mlp gemm call tile=%lld kind=fc2 M=%lld K=%d N=%d call_ms=%.3f "
++                            "cache_hit=%lld cache_miss=%lld rc=%d impl='%s'\n",
++                            (long long)(r0 / rt), (long long)rows, (int)ffn, (int)hidden,
++                            gms, (long long)(hh - p68_g_hits0), (long long)(mm - p68_g_misses0),
++                            rc, impl ? impl : "?");
++                p68_g_hits0 = hh; p68_g_misses0 = mm; (void)ee;
++            }
+             if (rc != 0) {
+                 sycl::free(d_qi8, q); sycl::free(d_qscale, q);
+                 if (d_fc1) sycl::free(d_fc1, q);
+@@ -1257,13 +1358,28 @@
+         }
+         ++launches;
+     }
++    const double p68_ww0 = p66_now_ms();
+     q.wait();
++    p68_wait_ms += p66_now_ms() - p68_ww0;
++    const double p68_a1 = p66_now_ms();
+     sycl::free(d_qi8, q);
+     sycl::free(d_qscale, q);
+     if (d_fc1) sycl::free(d_fc1, q);
+     if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+     sycl::free(d_sq8, q);
+     sycl::free(d_sq_scale, q);
++    p68_alloc_ms += p66_now_ms() - p68_a1;
++    if (p68v) {
++        const double p68_wall = p66_now_ms() - p68_t_entry;
++        const double p68_acc = (result ? result->prof_prologue_ms + result->prof_gemm_ms +
++                                         result->prof_epilogue_ms : 0.0);
++        std::printf("[P68PROF] mlp wrapper_ms=%.3f stages_ms=%.3f prologue=%.3f gemm=%.3f "
++                    "epilogue=%.3f alloc_free=%.3f final_wait=%.3f other=%.3f%s\n", p68_wall, p68_acc,
++                    result ? result->prof_prologue_ms : 0.0, result ? result->prof_gemm_ms : 0.0,
++                    result ? result->prof_epilogue_ms : 0.0, p68_alloc_ms, p68_wait_ms,
++                    p68_wall - p68_acc - p68_alloc_ms - p68_wait_ms,
++                    prof ? "" : " (P66_PROFILE off: residual includes unmeasured stages)");
++    }
+ 
+     if (result) {
+         result->ok = true;

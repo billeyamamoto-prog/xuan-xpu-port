@@ -1,0 +1,12 @@
+# phase 46 SYCL compile of dit_adapter.cpp (CPU-only, no execution):
+#   icpx -fsycl -O2 -std=c++17 -fPIC -I xpu-pipeline/include -I xpu-superbuild/common \
+#        -c xpu-pipeline/src/dit_adapter.cpp -o dit_adapter_sycl.o
+rc=0 (no output)
+# Smoke build (with libp13bdit.so): icpx -fsycl -O2 -fno-strict-aliasing -std=c++17 \
+#   -DP6DIT_USE_P13B_FP=1 p46_smoke.cpp dit_adapter.cpp dit_p6_sycl_runtime.cpp \
+#   -o p46_smoke_fp libp13bdit.so -ldnnl  => rc 0
+# -fno-strict-aliasing note: icpx 2026.2.1 -O2 mis-compiles the audio-out write
+# loop in P6DiTBackend::forward (writes lost, aout stays 0) when strict aliasing
+# is enabled; -O0/-O1, -fno-strict-aliasing and -fsanitize=undefined builds all
+# give the correct audio out (0.371606...).  g++ -O2 host build passes the same
+# assertions.  The SYCL smoke build therefore uses -fno-strict-aliasing.

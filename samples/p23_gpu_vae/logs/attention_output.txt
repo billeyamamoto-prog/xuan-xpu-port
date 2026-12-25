@@ -1,0 +1,2 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+RESULT op=attention relL2=2.2194e-03 maxabs=9.7656e-04 finite=yes PASS 9.554 ms

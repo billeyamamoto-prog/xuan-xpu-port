@@ -1,0 +1,117 @@
+--- a/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp
++++ b/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp
+@@ -33,7 +33,9 @@
+ 
+ #include "dit_adapter.hpp"
+ 
++#include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <string>
+ #include <vector>
+@@ -58,7 +60,6 @@
+ int p13b_forward_fp(int h, const int32_t* vid_rows, int nv,
+                     const int32_t* aud_rows, int na, void* out_video_f32,
+                     void* out_audio_f32, double* ms);
+-const char* p13b_last_error();
+ #endif
+ }
+ 
+@@ -67,10 +68,54 @@
+ struct RtState {
+     int h = -1;
+     bool fp = false;
++    float inv_freq[16] = {0};
++    bool have_inv_freq = false;
+ };
+ 
+ RtState g_state;
+ 
++// Minimal safetensors header scan for rope.inv_freq (f32 [16]): the file is
++// 8-byte little-endian header length + JSON header (names, dtype, shape,
++// data_offsets).  We only need this one tensor; read it with pread and do not
++// map the 21 GB file.  Original code (same scanner approach as
++// xpu/src/p5_safetensors.hpp) — no third-party code.
++static bool read_rope_inv_freq(const char* path, float* out16) {
++    if (!path || !out16) return false;
++    FILE* f = std::fopen(path, "rb");
++    if (!f) return false;
++    unsigned char hb[8];
++    if (std::fread(hb, 1, 8, f) != 8) { std::fclose(f); return false; }
++    uint64_t hlen = 0;
++    for (int i = 7; i >= 0; --i) hlen = (hlen << 8) | hb[i];
++    if (hlen < 2 || hlen > (64ull << 20)) { std::fclose(f); return false; }
++    std::string hdr(static_cast<size_t>(hlen), '\0');
++    if (std::fread(hdr.data(), 1, hdr.size(), f) != hdr.size()) { std::fclose(f); return false; }
++    // find "rope.inv_freq" then its data_offsets pair
++    const std::string key = "\"rope.inv_freq\"";
++    size_t k = hdr.find(key);
++    if (k == std::string::npos) { std::fclose(f); return false; }
++    size_t ob = hdr.find("data_offsets", k);
++    if (ob == std::string::npos) { std::fclose(f); return false; }
++    ob = hdr.find('[', ob);
++    if (ob == std::string::npos) { std::fclose(f); return false; }
++    const char* p = hdr.c_str() + ob + 1;
++    char* e = nullptr;
++    const long long a = std::strtoll(p, &e, 10);
++    if (e == p) { std::fclose(f); return false; }
++    p = e;
++    while (*p == ',' || *p == ' ') ++p;
++    const long long b = std::strtoll(p, &e, 10);
++    if (e == p || b - a != 16 * 4) { std::fclose(f); return false; }
++    // data section starts after 8 + hlen; data_offsets are relative to it
++    const long long data_start = 8 + static_cast<long long>(hlen);
++    float buf[16];
++    if (std::fseek(f, data_start + a, SEEK_SET) != 0) { std::fclose(f); return false; }
++    if (std::fread(buf, 1, sizeof(buf), f) != sizeof(buf)) { std::fclose(f); return false; }
++    std::fclose(f);
++    for (int i = 0; i < 16; ++i) out16[i] = buf[i];
++    return true;
++}
++
+ int rt_open(void** user_io, const char* ckpt, int nlayers, int with_top,
+             std::string* err) {
+     (void)user_io;
+@@ -79,7 +124,7 @@
+     if (h < 0) {
+         if (err) *err = std::string("p13b_open failed: ") +
+ #ifdef P6DIT_USE_P13B_FP
+-                        p13b_last_error()
++                        p6_last_error()
+ #else
+                         p6_last_error()
+ #endif
+@@ -97,9 +142,16 @@
+     g_state.h = h;
+     g_state.fp = false;
+ #endif
++    g_state.have_inv_freq = read_rope_inv_freq(ckpt, g_state.inv_freq);
+     if (user_io) *user_io = &g_state;
+     return 0;
+ }
++bool rt_rope_inv_freq(void* user, float* inv_freq16) {
++    RtState* s = static_cast<RtState*>(user);
++    if (!s || !inv_freq16 || !s->have_inv_freq) return false;
++    std::memcpy(inv_freq16, s->inv_freq, sizeof(s->inv_freq));
++    return true;
++}
+ int rt_close(void* user) {
+     RtState* s = static_cast<RtState*>(user);
+     if (!s || s->h < 0) return 0;
+@@ -144,7 +196,6 @@
+ }
+ const char* rt_last_error(void*) {
+ #ifdef P6DIT_USE_P13B_FP
+-    if (g_state.fp) return p13b_last_error();
+ #endif
+     return p6_last_error();
+ }
+@@ -164,6 +215,7 @@
+         r.text_rope = rt_text_rope;
+         r.forward = rt_forward;
+         r.forward_fp = nullptr;   // rt_forward dispatches to p13b when built
++        r.rope_inv_freq = rt_rope_inv_freq;
+         r.last_error = rt_last_error;
+         r.user = &g_state;
+         return r;

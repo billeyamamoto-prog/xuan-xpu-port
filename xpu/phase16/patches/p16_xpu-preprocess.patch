@@ -1,0 +1,223 @@
+Binary files orig/xpu-preprocess/python/__pycache__/xpu_preprocess_pipeline.cpython-311.pyc and snapshot/xpu-preprocess/python/__pycache__/xpu_preprocess_pipeline.cpython-311.pyc differ
+diff -ruN a/xpu-preprocess/src/preprocess_xpu.cpp b/xpu-preprocess/src/preprocess_xpu.cpp
+--- a/xpu-preprocess/src/preprocess_xpu.cpp	2026-12-22 21:44:55.000000000 +0000
++++ b/xpu-preprocess/src/preprocess_xpu.cpp	2026-12-23 04:23:44.000000000 +0000
+@@ -235,9 +235,13 @@
+             if (p < prompt.size() && prompt[p] == '-') { neg = true; ++p; }
+             int64_t val = 0;
+             if (!consume_digits(prompt, p, val)) {
+-                i = p; continue;
++                // xuan validate_h3_multimodal_prompt_tags: malformed tag -> error
++                return fail(err, "malformed <Picture> tag: expected digits");
+             }
+-            if (p < prompt.size() && prompt[p] == '>') {
++            if (p >= prompt.size() || prompt[p] != '>') {
++                return fail(err, "malformed <Picture> tag: expected '>'");
++            }
++            {
+                 int64_t absv = neg ? -val : val;
+                 // Map negative ordinals: -n -> count-from-end handled by caller via limit check;
+                 // here we store absolute and flag negative for the validator.
+@@ -252,11 +256,14 @@
+             bool neg = false;
+             if (p < prompt.size() && prompt[p] == '-') { neg = true; ++p; }
+             int64_t val = 0;
+-            if (!consume_digits(prompt, p, val)) { i = p; continue; }
+-            if (p < prompt.size() && prompt[p] == '>') {
+-                if (!record_tag(vids, std::abs(val), "<Video>", err)) return false;
+-                i = p;
++            if (!consume_digits(prompt, p, val)) {
++                return fail(err, "malformed <Video> tag: expected digits");
++            }
++            if (p >= prompt.size() || prompt[p] != '>') {
++                return fail(err, "malformed <Video> tag: expected '>'");
+             }
++            if (!record_tag(vids, std::abs(val), "<Video>", err)) return false;
++            i = p;
+         }
+         // <Audio j> ... >
+         else if (prompt.compare(i, 7, "<Audio ") == 0) {
+@@ -265,31 +272,40 @@
+             bool neg = false;
+             if (p < prompt.size() && prompt[p] == '-') { neg = true; ++p; }
+             int64_t val = 0;
+-            if (!consume_digits(prompt, p, val)) { i = p; continue; }
+-            if (p < prompt.size() && prompt[p] == '>') {
+-                if (!record_tag(auds, std::abs(val), "<Audio>", err)) return false;
+-                i = p;
++            if (!consume_digits(prompt, p, val)) {
++                return fail(err, "malformed <Audio> tag: expected digits");
++            }
++            if (p >= prompt.size() || prompt[p] != '>') {
++                return fail(err, "malformed <Audio> tag: expected '>'");
+             }
++            if (!record_tag(auds, std::abs(val), "<Audio>", err)) return false;
++            i = p;
+         }
+         // @image_i / @video_k / @audio_j (no closing >)
+         else if (prompt.compare(i, 7, "@image_") == 0) {
+             size_t p = i + 7;
+             int64_t val = 0;
+-            if (!consume_digits(prompt, p, val)) { i = p; continue; }
++            if (!consume_digits(prompt, p, val)) {
++                return fail(err, "malformed @image_ tag: expected digits");
++            }
+             if (!record_tag(pics, val, "@image_", err)) return false;
+             i = p - 1;
+         }
+         else if (prompt.compare(i, 7, "@video_") == 0) {
+             size_t p = i + 7;
+             int64_t val = 0;
+-            if (!consume_digits(prompt, p, val)) { i = p; continue; }
++            if (!consume_digits(prompt, p, val)) {
++                return fail(err, "malformed @video_ tag: expected digits");
++            }
+             if (!record_tag(vids, val, "@video_", err)) return false;
+             i = p - 1;
+         }
+         else if (prompt.compare(i, 7, "@audio_") == 0) {
+             size_t p = i + 7;
+             int64_t val = 0;
+-            if (!consume_digits(prompt, p, val)) { i = p; continue; }
++            if (!consume_digits(prompt, p, val)) {
++                return fail(err, "malformed @audio_ tag: expected digits");
++            }
+             if (!record_tag(auds, val, "@audio_", err)) return false;
+             i = p - 1;
+         }
+@@ -470,18 +486,19 @@
+     auto ha = make_axis(hp, p, sq, cfg.coord_scale);
+     auto wa = make_axis(wp, p, sq, cfg.coord_scale);
+     auto st = latent_pixel_frame_starts(vt, cfg);
+-    int32_t s0 = static_cast<int32_t>(out.packed.seq_len / 3);
++    int32_t s0 = static_cast<int32_t>(out.position_ids.size() / 3);
+     for (int32_t t = 0; t < vt; ++t) {
+         double tc = base_t;
+         if (!(vt == 1)) tc += cfg.frame_rescale * static_cast<double>(st[t]);
+         for (double yc : ha) {
+             for (double xc : wa) {
++                const int32_t row = static_cast<int32_t>(out.position_ids.size() / 3);
+                 out.position_ids.push_back(tc);
+                 out.position_ids.push_back(yc);
+                 out.position_ids.push_back(xc);
+-                out.img_pos.push_back(static_cast<int32_t>(out.packed.seq_len / 3));
++                out.img_pos.push_back(row);
+                 out.img_update.push_back(update);
+-                out.packed.seq_len += 3;
++                // (seq_len is derived from position_ids.size(); no separate counter)
+             }
+         }
+     }
+@@ -499,19 +516,20 @@
+                  uint8_t update, double wl, double wh, int32_t kind_code,
+                  const PreprocessConfig& cfg) {
+     int32_t trs = std::max<int32_t>(1, cfg.audio_tracks_per_step);
+-    int32_t s0 = static_cast<int32_t>(out.packed.seq_len / 3);
++    int32_t s0 = static_cast<int32_t>(out.position_ids.size() / 3);
+     for (int32_t tr = 0; tr < trs; ++tr) {
+         double wv;
+         if (trs == 1) wv = wl;
+         else if (trs == 2) wv = (tr == 0) ? wl : wh;
+         else wv = wl + (wh - wl) * (static_cast<double>(tr) / (trs - 1));
+         for (int32_t t = 0; t < at; ++t) {
++            const int32_t row = static_cast<int32_t>(out.position_ids.size() / 3);
+             out.position_ids.push_back(base_t + static_cast<double>(t));
+             out.position_ids.push_back(0.0);
+             out.position_ids.push_back(wv);
+-            out.audio_pos.push_back(static_cast<int32_t>(out.packed.seq_len / 3));
++            out.audio_pos.push_back(row);
+             out.audio_update.push_back(update);
+-            out.packed.seq_len += 3;
++            // (seq_len is derived from position_ids.size(); no separate counter)
+         }
+     }
+     out.segments.push_back(s0);
+@@ -541,7 +559,7 @@
+             out.position_ids.push_back(static_cast<double>(i));
+             out.position_ids.push_back(0.0);
+             out.position_ids.push_back(0.0);
+-            out.packed.seq_len += 3;
++            // (seq_len is derived from position_ids.size(); no separate counter)
+         }
+         out.text_len = text_len;
+         out.segments.push_back(0);
+diff -ruN a/xpu-preprocess/src/test_preprocess.cpp b/xpu-preprocess/src/test_preprocess.cpp
+--- a/xpu-preprocess/src/test_preprocess.cpp	2026-12-22 21:45:34.000000000 +0000
++++ b/xpu-preprocess/src/test_preprocess.cpp	2026-12-23 04:24:03.000000000 +0000
+@@ -6,9 +6,11 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
++#include <string>
+ #include <vector>
+ 
+ using namespace xpu_preprocess;
++using std::string;
+ 
+ static int passed = 0, failed = 0;
+ 
+@@ -26,9 +28,11 @@
+     section("compute_ref_image_size");
+     string err;
+ 
+-    // Max: 4096x2160 -> short edge 2048 -> scale 0.5 -> 2048x1080, already x32
++    // Max: scale = 2048 / short_edge = 2048/2160 = 0.94815 (matches xuan
++    // compute_h3_ref_image_size: H3_REF_IMAGE_MAX_SHORT_EDGE 2048 on the short
++    // edge); 4096*0.94815=3884 -> align x32 nearest = 3872; 2160*0.94815=2048.
+     auto r = compute_ref_image_size(4096, 2160, 1344, 768, RefImageSizeMode::Max, 32, &err);
+-    check(r.first == 2048 && r.second == 1080, "Max 4096x2160 -> 2048x1080");
++    check(r.first == 3872 && r.second == 2048, "Max 4096x2160 -> 3872x2048 (short edge 2048)");
+ 
+     // Match: downscale to target area, never upscale. 4096x2160 into 1344x768:
+     // scale = sqrt(1344*768/(4096*2160)) = sqrt(1032192/8847360) = sqrt(0.11667) = 0.34156
+@@ -38,11 +42,13 @@
+ 
+     // Never upscale: tiny image into huge target -> keep original (aligned up)
+     r = compute_ref_image_size(100, 100, 2048, 2048, RefImageSizeMode::Match, 32, &err);
+-    check(r.first >= 100 && r.first % 32 == 0 && r.second % 32 == 0, "Match never upscale x32 align");
++    // scale=1 (never upscale), then x32 nearest align (align_h3_canvas_dim): 100 -> 96.
++    check(r.first == 96 && r.second == 96 && r.first % 32 == 0 && r.second % 32 == 0,
++          "Match never upscale x32 align (96)");
+ 
+     // Max never upscale either
+     r = compute_ref_image_size(100, 100, 2048, 2048, RefImageSizeMode::Max, 32, &err);
+-    check(r.first == 100 && r.second == 100, "Max never upscale small image");
++    check(r.first == 96 && r.second == 96, "Max never upscale small image (96, x32 nearest)");
+ 
+     // Invalid dims -> err, zeros
+     r = compute_ref_image_size(0, 100, 2048, 2048, RefImageSizeMode::Max, 32, &err);
+@@ -58,8 +64,10 @@
+     string err;
+ 
+     auto s = sample_ref_video(5, 124, 24.0, &err);
+-    check(s.sampled_frames == 5 && s.latent_t == 1 && err.empty(),
+-          "5 frames -> still, latent_t=1");
++    // xuan: cf = rf < 5 ? 1 : 17*((rf-5)/17)+5 ; vt = rf < 5 ? 1 : 2+5*((rf-5)/17).
++    // rf = 5 -> k=0 -> cf=5, latent_t=2 (not a still; still is rf<5).
++    check(s.sampled_frames == 5 && s.latent_t == 2 && err.empty(),
++          "5 frames -> cf=5, latent_t=2 (k=0)");
+     check(!s.qwen_timestamps_sec.empty(), "qwen timestamps non-empty");
+ 
+     s = sample_ref_video(124, 124, 24.0, &err);
+@@ -149,7 +157,8 @@
+     check(ok && tr.pictures.size() == 2 && tr.pictures[0] == 1 && tr.pictures[1] == 2,
+           "dedup + sort");
+ 
+-    // validate wrapper
++    // validate wrapper (clear err first: the earlier negative cases set it)
++    err.clear();
+     ok = validate_prompt_tags("<Picture 1>", 1, 1, 1, &err);
+     check(ok && err.empty(), "validate valid");
+     ok = validate_prompt_tags("<Picture 2>", 1, 1, 1, &err);
+@@ -177,8 +186,9 @@
+                                       std::span<const RefAudioSpec>(&aud, 1),
+                                       pres, blks, cfg, &err);
+     check(ok && err.empty(), "resolve_multimodal_refs");
+-    // 1 picture + (video+audio soundtrack -> 1 audio + 1 video) + 1 audio = 3 presentation items
+-    check(pres.size() == 3, "3 presentation items");
++    // xuan resolve_h3_multimodal_refs: picture(1) + video soundtrack audio(1) +
++    // video(1) + audio ref(1) = 4 presentation items.
++    check(pres.size() == 4, "4 presentation items");
+     // blocks: image(1) + video+audio(1) + audio(1) = 3
+     check(blks.size() == 3, "3 resolved blocks");
+ 

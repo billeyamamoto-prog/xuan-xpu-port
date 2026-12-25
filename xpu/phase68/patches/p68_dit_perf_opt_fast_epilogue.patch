@@ -1,0 +1,255 @@
+--- a/src/dit_perf_opt.cpp (p68b opt tree)
++++ b/src/dit_perf_opt.cpp (p68c fast-epilogue tree)
+@@ -145,6 +145,22 @@
+     return on;
+ }
+ 
++// PHASE68c (reconcile bot-2 PHASE68-NOTES): P68_OPT_FAST=1 selects the
++// "fast epilogue" design (bot-2): SwiGLU writes the row into a caller-provided
++// f32 sw_temp[rows, ffn] (global USM) and ConvRot uses only groupbuf[g]
++// (~1 KB) SLM, so epilogue SLM/row = g*4 = 1,024 B (vs 58,368 B p68b compact
++// / 115,712 B p67) => epilogue no longer limits R_t (MLP R_t limited by the
++// prologue SLM only: 131072/23552=5 with p67 prologue, 131072/2048=64 with
++// P68_OPT_TILE compact prologue).  Implies P68_OPT_TILE (compact prologue).
++// Default OFF => p67/p68b behaviour.  NOT GPU-validated in Phase 68.
++static bool p68_opt_fast() {
++    static const bool on = [] {
++        const char* p = std::getenv("P68_OPT_FAST");
++        return p && p[0] != '\0' && p[0] != '0';
++    }();
++    return on;
++}
++
+ namespace xpu_dit_perf_opt {
+ namespace {
+ 
+@@ -1186,15 +1202,19 @@
+     // no second ffn-sized buffer) => MLP R_t = min(98304/256, 131072/58368) = 2
+     // (p67: 23,552 / 115,712 B => R_t = 1).  Without the option both p67
+     // formulas are unchanged.
+-    const bool opt_tile = p68_opt_tile();
++    const bool opt_fast = p68_opt_fast();
++    const bool opt_tile = p68_opt_tile() || opt_fast;  // fast implies compact prologue
+     const int64_t slm_prologue_per_wg = opt_tile
+         ? (256 + static_cast<int64_t>(group)) * 4
+         : (256 + static_cast<int64_t>(hidden) + static_cast<int64_t>(group)) * 4;
+     // epilogue per-WG SLM: p67 swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
+-    // (p68 opt: swbuf[ffn] f32 + groupbuf[g] f32 only = 58,368 B/WG)
+-    const int64_t slm_epilogue_per_wg = opt_tile
+-        ? (static_cast<int64_t>(ffn) + static_cast<int64_t>(group)) * 4
+-        : (static_cast<int64_t>(ffn) * 2 + static_cast<int64_t>(group)) * 4;
++    // (p68b opt: swbuf[ffn] f32 + groupbuf[g] f32 only = 58,368 B/WG)
++    // (p68c fast epilogue: groupbuf[g] f32 only = 1,024 B/WG; sw_temp global)
++    const int64_t slm_epilogue_per_wg = opt_fast
++        ? static_cast<int64_t>(group) * 4
++        : (opt_tile
++               ? (static_cast<int64_t>(ffn) + static_cast<int64_t>(group)) * 4
++               : (static_cast<int64_t>(ffn) * 2 + static_cast<int64_t>(group)) * 4);
+ 
+     if (slm_prologue_per_wg > slm_cap || slm_epilogue_per_wg > slm_cap) {
+         if (result)
+@@ -1251,9 +1271,10 @@
+     double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
+     if (p68_profile_main())
+         std::printf("[P68PROF] mlp tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+-                    "epilogue_slm=%lld B/row fc1_f32=%d opt_tile=%d\n", (int)R, (long long)rt,
+-                    (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
+-                    (long long)slm_epilogue_per_wg, (int)fc1_f32, (int)opt_tile);
++                    "epilogue_slm=%lld B/row fc1_f32=%d opt_tile=%d opt_fast=%d\n", (int)R,
++                    (long long)rt, (long long)((R + rt - 1) / rt),
++                    (long long)slm_prologue_per_wg, (long long)slm_epilogue_per_wg,
++                    (int)fc1_f32, (int)opt_tile, (int)opt_fast);
+     int64_t p68_g_hits0 = 0, p68_g_misses0 = 0, p68_g_entries0 = 0;
+     if (p68v) xpu_i8_gemm_stats(&p68_g_hits0, &p68_g_misses0, &p68_g_entries0);
+ 
+@@ -1267,13 +1288,19 @@
+         ? sycl::malloc_device<float>(static_cast<size_t>(R) * fc1_combined, q) : nullptr;
+     int8_t* d_sq8 = sycl::malloc_device<int8_t>(static_cast<size_t>(R) * ffn, q);
+     float* d_sq_scale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+-    if (!d_qi8 || !d_qscale || (!d_fc1 && !d_fc1_f32) || !d_sq8 || !d_sq_scale) {
++    // PHASE68c (P68_OPT_FAST=1): SwiGLU row temp in global USM (R*ffn f32 =
++    // 3.67 MB at R=64) so the epilogue needs only groupbuf[g] SLM (~1 KB/WG).
++    float* d_sw_temp = opt_fast
++        ? sycl::malloc_device<float>(static_cast<size_t>(R) * ffn, q) : nullptr;
++    if (!d_qi8 || !d_qscale || (!d_fc1 && !d_fc1_f32) || !d_sq8 || !d_sq_scale ||
++        (opt_fast && !d_sw_temp)) {
+         if (d_qi8) sycl::free(d_qi8, q);
+         if (d_qscale) sycl::free(d_qscale, q);
+         if (d_fc1) sycl::free(d_fc1, q);
+         if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+         if (d_sq8) sycl::free(d_sq8, q);
+         if (d_sq_scale) sycl::free(d_sq_scale, q);
++        if (d_sw_temp) sycl::free(d_sw_temp, q);
+         if (result) result->err = "mlp: device scratch allocation failed";
+         return false;
+     }
+@@ -1338,6 +1365,7 @@
+             if (rc != 0) {
+                 sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1_f32, q);
+                 sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
++                if (d_sw_temp) sycl::free(d_sw_temp, q);
+                 if (result) result->err = "mlp: xpu_i8_gemm_f32 fc1 failed rc=" + std::to_string(rc);
+                 return false;
+             }
+@@ -1360,6 +1388,7 @@
+             if (rc != 0) {
+                 sycl::free(d_qi8, q); sycl::free(d_qscale, q); sycl::free(d_fc1, q);
+                 sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
++                if (d_sw_temp) sycl::free(d_sw_temp, q);
+                 if (result) result->err = "mlp: xpu_i8_gemm_bf16 fc1 failed rc=" + std::to_string(rc);
+                 return false;
+             }
+@@ -1377,7 +1406,19 @@
+         const double te0 = prof ? p66_now_ms() : 0.0;
+         // PHASE68 (P68_OPT_TILE, default off): in-place ConvRot epilogue
+         // (SLM (ffn+g)*4 = 58,368 B/WG => R_t = 2, 32 tiles instead of 64).
+-        sycl::event ev_epi = opt_tile
++        sycl::event ev_epi = opt_fast
++            ? (fc1_f32
++                   ? detail_kernels::launch_fused_mlp_epilogue_tile_fast_f32in(
++                         q, d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
++                         d_sw_temp + static_cast<size_t>(r0) * ffn,
++                         d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                         static_cast<int32_t>(rows), hidden, ffn, group)
++                   : detail_kernels::launch_fused_mlp_epilogue_tile_fast_bf16in(
++                         q, d_fc1 + static_cast<size_t>(r0) * fc1_combined,
++                         d_sw_temp + static_cast<size_t>(r0) * ffn,
++                         d_sq8 + static_cast<size_t>(r0) * ffn, d_sq_scale + r0,
++                         static_cast<int32_t>(rows), hidden, ffn, group))
++            : opt_tile
+             ? (fc1_f32
+                    ? detail_kernels::launch_fused_mlp_epilogue_tile_f32in_compact(
+                          q, d_fc1_f32 + static_cast<size_t>(r0) * fc1_combined,
+@@ -1433,6 +1474,7 @@
+                 if (d_fc1) sycl::free(d_fc1, q);
+                 if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+                 sycl::free(d_sq8, q); sycl::free(d_sq_scale, q);
++                if (d_sw_temp) sycl::free(d_sw_temp, q);
+                 if (result) result->err = "mlp: xpu_i8_gemm_bf16 fc2 failed rc=" + std::to_string(rc);
+                 return false;
+             }
+@@ -1456,6 +1498,7 @@
+     if (d_fc1_f32) sycl::free(d_fc1_f32, q);
+     sycl::free(d_sq8, q);
+     sycl::free(d_sq_scale, q);
++    if (d_sw_temp) sycl::free(d_sw_temp, q);
+     p68_alloc_ms += p66_now_ms() - p68_a1;
+     if (p68v) {
+         const double p68_wall = p66_now_ms() - p68_t_entry;
+@@ -2416,6 +2459,116 @@
+     return ev;
+ }
+ 
++// ---------------------------------------------------------------------------
++// PHASE68c (P68_OPT_FAST=1, default OFF; reconcile bot-2 PHASE68-NOTES):
++// "fast epilogue" — SwiGLU writes the row to caller-provided f32
++// sw_temp[rows, ffn] (global USM; allocated by the wrapper), ConvRot uses only
++// groupbuf[g] f32 SLM (~1 KB/WG at g=256), rowwise max/quant read sw_temp.
++// Arithmetic is identical to the p68b compact epilogue / p67 epilogue (same
++// silu*up, same butterfly order, same nearbyint/clamp/scale); the ONLY change
++// is where the row lives (global sw_temp instead of ffn-sized SLM), so
++// epilogue SLM/row = g*4 = 1,024 B => MLP R_t is limited by the prologue SLM
++// only (with the compact prologue: R_t=64; with the p67 prologue: R_t=5).
++// NOTE: bot-2's tarball version of this kernel has a lost q_out parameter
++// in launch_qk_rmsnorm_rope_gather_tile (pre-p66 signature) — do NOT compile
++// it directly; this is a clean port onto the p67-validated tree.
++// ---------------------------------------------------------------------------
++template <typename TIn>
++sycl::event launch_fused_mlp_epilogue_tile_fast_impl(
++    queue& q, const TIn* fc1_out, float* sw_temp,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    using T = TIn;
++    const int32_t g = (group_size > 0) ? group_size : ffn;
++    const size_t wg_size = 256;
++    // SLM per WG: groupbuf[g] f32 only (ConvRot butterfly scratch) = g*4
++    const size_t slm_per_wg = static_cast<size_t>(g);
++    return q.submit([&](handler& h) {
++        local_accessor<float, 1> slm(range<1>(static_cast<size_t>(rows) * slm_per_wg), h);
++        h.parallel_for(
++            nd_range<1>(range<1>(static_cast<size_t>(rows) * wg_size), range<1>(wg_size)),
++            [=](nd_item<1> item) {
++                auto wg = item.get_group();
++                const size_t lid = wg.get_local_id()[0];
++                const size_t wid = wg.get_group_id()[0];  // row index [0,rows)
++                if (wid >= static_cast<size_t>(rows)) return;
++                const T* fc1r = fc1_out + static_cast<size_t>(wid) * static_cast<size_t>(2 * ffn);
++                float* swr = sw_temp + static_cast<size_t>(wid) * static_cast<size_t>(ffn);
++                float* gbuf = slm.get_multi_ptr<sycl::access::decorated::no>().get() + wid * slm_per_wg;
++                int8_t* sq8r = sq8_out + static_cast<size_t>(wid) * static_cast<size_t>(ffn);
++
++                // ---- 1) SwiGLU: silu(gate[k]) * up[k] -> swr[k] (global) ----
++                const int32_t ffn_per_wi = (ffn + static_cast<int32_t>(wg_size) - 1) / static_cast<int32_t>(wg_size);
++                const int32_t ffn_start = static_cast<int32_t>(lid) * ffn_per_wi;
++                const int32_t ffn_end = std::min(ffn_start + ffn_per_wi, ffn);
++                for (int32_t k = ffn_start; k < ffn_end; ++k) {
++                    float gv = static_cast<float>(fc1r[k]);
++                    float uv = static_cast<float>(fc1r[static_cast<size_t>(ffn) + k]);
++                    swr[k] = (gv / (1.0f + std::exp(-gv))) * uv;
++                }
++                sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                // ---- 2) ConvRot per group on swr (groupbuf[g] scratch, in place) ----
++                const float inv_sqrt_g = 1.0f / std::sqrt(static_cast<float>(g));
++                for (int32_t g0 = 0; g0 < ffn; g0 += g) {
++                    int32_t gn = std::min(g, ffn - g0);
++                    for (int32_t j = static_cast<int32_t>(lid); j < gn; j += static_cast<int32_t>(wg_size)) {
++                        gbuf[j] = swr[g0 + j];
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                    if (lid == 0) {
++                        for (int32_t len = 1; len < gn; len *= 2) {
++                            for (int32_t i = 0; i + 2 * len <= gn; i += 2 * len) {
++                                for (int32_t j = 0; j < len; ++j) {
++                                    float a = gbuf[i + j], b = gbuf[i + j + len];
++                                    gbuf[i + j] = a + b;
++                                    gbuf[i + j + len] = a - b;
++                                }
++                            }
++                        }
++                        for (int32_t j = 0; j < gn; ++j) swr[g0 + j] = gbuf[j] * inv_sqrt_g;
++                    }
++                    sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                }
++                // ---- 3) rowwise max |swr| (lane 0 serial scan) -> gbuf[0] ----
++                if (lid == 0) {
++                    float mmax = 0.0f;
++                    for (int32_t k = 0; k < ffn; ++k) {
++                        float m = std::fabs(swr[k]);
++                        if (m > mmax) mmax = m;
++                    }
++                    gbuf[0] = mmax;
++                }
++                sycl::group_barrier(wg, sycl::memory_scope::work_group);
++                float row_max = gbuf[0];
++                // ---- 4) rowwise int8 quant from swr -> sq8_out ----
++                const float sc = (row_max > 0.0f) ? row_max / 127.0f : 1.0f;
++                sq_scale_out[static_cast<size_t>(wid)] = sc;
++                for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
++                    float qv = std::nearbyint(swr[k] / sc);
++                    if (qv > 127.0f) qv = 127.0f;
++                    if (qv < -127.0f) qv = -127.0f;
++                    sq8r[k] = static_cast<int8_t>(qv);
++                }
++            });
++    });
++}
++
++// PHASE68c fast-epilogue entry points (P68_OPT_FAST=1; default off).
++sycl::event launch_fused_mlp_epilogue_tile_fast_f32in(
++    queue& q, const float* fc1_out, float* sw_temp,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    return launch_fused_mlp_epilogue_tile_fast_impl<float>(
++        q, fc1_out, sw_temp, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
++}
++sycl::event launch_fused_mlp_epilogue_tile_fast_bf16in(
++    queue& q, const __hip_bfloat16* fc1_out, float* sw_temp,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size) {
++    return launch_fused_mlp_epilogue_tile_fast_impl<__hip_bfloat16>(
++        q, fc1_out, sw_temp, sq8_out, sq_scale_out, rows, hidden, ffn, group_size);
++}
++
+ // 5) Fused final tile: modulate(fp32) + linear proj [R,hidden]x[out_dim,hidden]
+ //    -> f32 out [R,out_dim]. One work-item per output element.
+ //

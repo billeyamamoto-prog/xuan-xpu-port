@@ -1,0 +1,9 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics mode=scalar S=128 H=1 D=128 topk=1.000
+device local_mem_size=131072 max_wg=1024
+NQ=2 NK=2 workspace_bytes=3072 xmx_available=0
+DIAG got_rms=2.5969e-02 ref_rms=2.5968e-02 got_nonzero=16384/16384 ref_nonzero=16384/16384
+DIAG got[0]=0.000969 ref[0]=0.000999
+DIAG got[1]=-0.003967 ref[1]=-0.004059
+DIAG got[2]=0.013611 ref[2]=0.013611
+DIAG got[3]=-0.014465 ref[3]=-0.014465
+RESULT mode=scalar relL2=2.2403e-03 maxabs=4.8828e-04 finite=yes PASS 6.300 ms

@@ -1,0 +1,55 @@
+== pre
+2026-12-24T02:48:18Z
+ 10:48:18 up 1 day, 18:08,  2 users,  load average: 0.71, 0.66, 0.54
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Core Temperature         Tile 0: avg: 44, min: 44, max: 44, current: 44                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+zombie=0
+healthy=3
+reset_count=29
+oops_count=6
+terminate called after throwing an instance of 'sycl::_V1::exception'
+  what():  opencl backend failed with error: 68 (UR_RESULT_ERROR_IN_EVENT_LIST_EXEC_STATUS)
+timeout: the monitored command dumped core
+rc=134
+== post
+2026-12-24T02:48:20Z
+ 10:48:20 up 1 day, 18:08,  2 users,  load average: 0.73, 0.67, 0.54
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 91, min: 89, max: 92, current: 89                
+  GPU Core Temperature         Tile 0: avg: 46, min: 46, max: 46, current: 46                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+zombie=0
+healthy=3
+reset_count=30
+oops_count=6
+dmesg Engine reset count: before=29 after=30
+!! NEW xe ENGINE RESET — STOP GPU WORK (phase 26 stop condition)
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[151682.023681] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[151682.023686] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 575235
+                	Faulted Address: 0x0000d556b2807000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[151682.023687] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[151682.023691] xe 0000:03:00.0: [drm] Tile0: GT0: 
+                	ASID: 575235
+                	Faulted Address: 0x0000d556b2807000
+                	FaultType: 0
+                	AccessType: 1
+                	FaultLevel: 1
+                	EngineClass: 3 bcs
+                	EngineInstance: 0
+[151682.023692] xe 0000:03:00.0: [drm] Tile0: GT0: Fault response: Unsuccessful -ENOENT
+[151682.057509] xe 0000:03:00.0: [drm] Xe device coredump has been created
+[151682.057511] xe 0000:03:00.0: [drm] Check your /sys/class/drm/card1/device/devcoredump/data

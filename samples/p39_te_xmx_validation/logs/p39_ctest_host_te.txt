@@ -1,0 +1,14 @@
+Internal ctest changing into directory: /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/host
+Test project /tmp/xuan-xpu-p39/snap/xpu-superbuild/build/host
+    Start 2: kernels_oracle
+1/4 Test #2: kernels_oracle ...................   Passed    0.04 sec
+    Start 3: xmx_tiling
+2/4 Test #3: xmx_tiling .......................   Passed    0.38 sec
+    Start 4: xmx_emulation
+3/4 Test #4: xmx_emulation ....................   Passed    0.03 sec
+    Start 5: end_to_end
+4/4 Test #5: end_to_end .......................   Passed    0.75 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =   1.20 sec

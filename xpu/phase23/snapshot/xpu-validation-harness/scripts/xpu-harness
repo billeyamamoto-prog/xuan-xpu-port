@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# xpu-harness — xuan-XPU unified build/validation harness entry (shell wrapper).
+#
+# Builds and tests xuan-XPU standalone modules (host C++20 / SYCL / Python),
+# handling skip conditions gracefully (no compiler, no B70, no weights, no gold,
+# no ffmpeg → skip, never crash). Pure host shell + Python; no DPC++ / B70 /
+# GPU needed to run the host portions.
+#
+# Usage:
+#   ./xpu-harness [--all] [--module <name>[,<name>...]]
+#       [--build host|sycl|python|all] [--test host|sycl|python|orchestration|all]
+#       [--weights <dir>] [--gold <dir>] [--out <results_dir>] [--timeout ]
+#       [--json] [--verbose] [--report-only]
+#
+# Original code, Apache-2.0. Public information only; no private paths/keys/
+# personal data; does not modify existing xpu/ paths.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HARNESS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+CORE="$HARNESS_DIR/python/harness_core.py"
+
+ALL_MODULES=""
+BUILD_KIND="all"
+TEST_KIND="all"
+WEIGHTS=""
+GOLD=""
+OUT=""
+TIMEOUT=""
+VERBOSE=0
+JSON=0
+REPORT_ONLY=0
+MODULES=""
+
+usage() {
+    cat <<EOF
+Usage: $0 [options]
+Options:
+  --all                          Build/test all discoverable xpu-* modules (default if no --module)
+  --module <name>[,<name>...]    Only these modules (e.g. xpu-conditioning,xpu-elementwise)
+  --build host|sycl|python|all   Build kind filter (default: all)
+  --test host|sycl|python|orchestration|all   Test kind filter (default: all)
+  --weights <dir>                Public model weights dir (XPU_HARNESS_WEIGHTS)
+  --gold <dir>                   ComfyUI/torch gold output dir (XPU_HARNESS_GOLD)
+  --out <dir>                    Results output dir (default: <harness>/results)
+  --timeout <seconds>            Per-step timeout override
+  --json                         Print JSON report to stdout
+  --verbose                      Verbose progress
+  --report-only                  Regenerate REPORT.md from existing results.json (no build/test)
+  -h, --help                     Show this help
+EOF
+    exit 0
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --all) ALL_MODULES=1; shift ;;
+        --module) MODULES="$2"; shift 2 ;;
+        --build) BUILD_KIND="$2"; shift 2 ;;
+        --test) TEST_KIND="$2"; shift 2 ;;
+        --weights) WEIGHTS="$2"; shift 2 ;;
+        --gold) GOLD="$2"; shift 2 ;;
+        --out) OUT="$2"; shift 2 ;;
+        --timeout) TIMEOUT="$2"; shift 2 ;;
+        --json) JSON=1; shift ;;
+        --verbose) VERBOSE=1; shift ;;
+        --report-only) REPORT_ONLY=1; shift ;;
+        -h|--help) usage ;;
+        *) echo "Unknown option: $1" >&2; usage ;;
+    esac
+done
+
+if [[ $REPORT_ONLY -eq 1 ]]; then
+    OUT="${OUT:-$HARNESS_DIR/results}"
+    python3 "$CORE" --root "$HARNESS_DIR/.." --out "$OUT" \
+        ${MODULES:+--modules "$MODULES"} \
+        ${BUILD_KIND:+--build "$BUILD_KIND"} \
+        ${TEST_KIND:+--test "$TEST_KIND"} \
+        ${WEIGHTS:+--weights "$WEIGHTS"} \
+        ${GOLD:+--gold "$GOLD"} \
+        ${JSON:+--json} ${VERBOSE:+--verbose}
+    exit $?
+fi
+
+ARGS=(--root "$HARNESS_DIR/..")
+[[ -n "$OUT" ]] && ARGS+=(--out "$OUT")
+[[ -n "$MODULES" ]] && ARGS+=(--modules "$MODULES")
+[[ -n "$BUILD_KIND" ]] && ARGS+=(--build "$BUILD_KIND")
+[[ -n "$TEST_KIND" ]] && ARGS+=(--test "$TEST_KIND")
+[[ -n "$WEIGHTS" ]] && ARGS+=(--weights "$WEIGHTS")
+[[ -n "$GOLD" ]] && ARGS+=(--gold "$GOLD")
+[[ -n "$TIMEOUT" ]] && ARGS+=(--timeout "$TIMEOUT")
+[[ $JSON -eq 1 ]] && ARGS+=(--json)
+[[ $VERBOSE -eq 1 ]] && ARGS+=(--verbose)
+
+python3 "$CORE" "${ARGS[@]}"

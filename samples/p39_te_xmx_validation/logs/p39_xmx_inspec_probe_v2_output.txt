@@ -1,0 +1,8 @@
+terminate called after throwing an instance of 'sycl::_V1::exception'
+  what():  The program was built for 1 devices
+Build program log for 'Intel(R) Arc(TM) Pro B70 Graphics':
+
+error: in function '__builtin_spriv_OpJointMatrixLoadINTEL_PackedB_ColumnMajor_SG16_32x64_i16_64_global_v8i8_pi32_i32' called by kernel 'typeinfo name for bool xpu_qwen3vl::xmx::(anonymous namespace)::bf16_gemm_impl<32, 64, 32>(sycl::_V1::queue&, sycl::_V1::ext::oneapi::bfloat16 const*, sycl::_V1::ext::oneapi::bfloat16 const*, float const*, float*, int, int, int, int, void*, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char>>*)::'lambda'(sycl::_V1::handler&)::operator()(sycl::_V1::handler&) const::'lambda'(sycl::_V1::nd_item<1>)': undefined reference to `__builtin_spriv_OpJointMatrixLoadINTEL_PackedB_ColumnMajor_SG16_32x64_i16_64_global_v8i8_pi32_i32'
+error: backend compiler failed build.
+
+timeout: the monitored command dumped core

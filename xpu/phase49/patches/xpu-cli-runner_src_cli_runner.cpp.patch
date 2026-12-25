@@ -1,0 +1,27 @@
+--- /tmp/xuan-xpu-p48/xpu-cli-runner/src/cli_runner.cpp	2026-12-24 18:32:02.921896957 +0800
++++ /tmp/xuan-xpu-p49/xpu-cli-runner/src/cli_runner.cpp	2026-12-24 20:05:36.153193243 +0800
+@@ -191,6 +191,7 @@
+         else if (a == "--dump-audio" && i + 1 < argc) { cfg.dump_audio_path = argv[++i]; }
+         else if (a == "--dump-summary" && i + 1 < argc) { cfg.dump_summary_path = argv[++i]; }
+         else if (a == "--dump-text-embed" && i + 1 < argc) { cfg.dump_text_embed_path = argv[++i]; }
++        else if (a == "--dump-latent" && i + 1 < argc) { cfg.dump_latent_path = argv[++i]; }
+         else if (a == "--seed-initial-latent") { cfg.seed_initial_latent = true; }
+         else if (a == "--te-max-seq-len" && i + 1 < argc) { cfg.te_max_seq_len = std::stoi(argv[++i]); }
+         else if (a == "--cfg" && i + 1 < argc) { cfg.cfg_scale = std::stof(argv[++i]); }
+@@ -299,6 +300,7 @@
+   --dump-audio PATH     Write the Stage D audio PCM (raw f32 [2,N])
+   --dump-summary PATH   Write a small JSON summary (shapes / stage_ms)
+   --dump-text-embed PATH Write the Stage A TE hidden state (raw f32 [text_len,5376])
++  --dump-latent PATH    Write the final latents (raw f32 [video_numel+audio_numel])
+   --seed-initial-latent Deterministic seeded initial latent (smoke / repeat runs)
+   --te-max-seq-len N    TE workspace seq cap (0 = checkpoint default 6144)
+   --cfg F --denoise F --shift-v F --shift-a F --dense-steps N --lock-audio
+@@ -591,6 +593,8 @@
+         }
+         if (!cfg_.dump_text_embed_path.empty())
+             pipeline_->set_text_embed_dump_path(cfg_.dump_text_embed_path);
++        if (!cfg_.dump_latent_path.empty())
++            pipeline_->set_latent_dump_path(cfg_.dump_latent_path);
+         return true;
+     }
+ #endif  // XPU_CLI_USE_REAL_MODULES

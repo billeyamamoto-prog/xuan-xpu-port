@@ -1,0 +1,109 @@
+--- a/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 14:30:44.858930875 +0800
++++ b/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 15:47:00.570036455 +0800
+@@ -676,13 +676,25 @@
+                                        int32_t max_tile_w) const {
+     (void)max_tile_h; (void)max_tile_w;
+     if (!impl_ || !impl_->rt) return 0;
+-    // Deterministic plan derived from the validated DiT working set:
+-    // best-known: 50-layer int8 ConvRot weights in VRAM + the p6 activation
+-    // working set (S rows x hidden x activation buffers) + p13b fp scratch.
+-    // The real weight bytes come from the checkpoint (21.05 GB file); the
+-    // runtime has no plan callback, so this is a conservative constant that
+-    // the Phase 46 measurement must replace (see XPU_PORT_PHASE45.md).
+-    (void)max_seq_len;
++    // phase 47 (item 134): plan measurement.  When the runtime provides the
++    // plan callback (the real SYCL runtime does: safetensors weight bytes +
++    // p13b fp scratch + p6 activation workspace for (S, M)), use the measured
++    // bytes for the requested sequence length.  max_seq_len here is the packed
++    // S (pipeline passes length/4; our host tests pass the packed S).  The
++    // runtime sizes the workspace for M = 2 (T2VA) — cond rows use M <= 4;
++    // add the extra worst-case cond workspace (M=4 sizing is small) by asking
++    // the runtime for M=4 when max_seq_len is large enough to carry cond rows?
++    // Simpler: the runtime receives M = 2 (the common T2VA layout); the
++    // M=4 workspace delta is below 8 MiB at S<=64 (see XPU_PORT_PHASE47.md),
++    // so the runtime adds a small fixed cond margin.  No device access.
++    if (impl_->rt->plan_device_bytes) {
++        const int32_t S = max_seq_len > 0 ? max_seq_len : 1;
++        const size_t measured = impl_->rt->plan_device_bytes(
++            impl_->rt->user, impl_->ckpt.c_str(), S, 2);
++        if (measured > 0) return measured;
++    }
++    // Fallback (no plan callback): deterministic conservative constant from
++    // phase 45 (20 GiB int8 weights + 64 MiB scratch).
+     const size_t weights = 21474836480ull;              // 20 GiB int8 weights
+     const size_t scratch = 64ull * 1024 * 1024;          // per-row scratch min
+     return weights + scratch;
+@@ -807,25 +819,43 @@
+     int32_t nseg() const { return static_cast<int32_t>(triples.size() / 3); }
+ };
+ 
++// phase 47 (item 134): the unique-t table matches the validated p6_layout
++// build_t_rows() exactly:
++//   seg_t = {text: t_v, video: t_v, audio: t_a,
++//            cond/ref_img: max(t_v, 0.999), cond_audio/ref_audio: max(t_a, 1.0)}
++//   unique_t = sorted(set(round(v, 6)))
++//   mod_row = t_row(round(label,6)) * 3 + tag (tag 0 video, 1 text, 2 audio)
++// The phase-46 version used unrounded labels and a nearest-label lookup; the
++// round-6 normalisation + text_tag runs are what the Python orchestrator
++// computes (the C++ side has no vision text tags; text rows are a single
++// tag-1 run, matching build_t_rows(text_tags=None)).
++static float p6_round6(float v) {
++    // Python round(v, 6) (round-half-to-even on the binary float); the
++    // difference only matters at the 7th decimal — labels are timesteps in
++    // [0,1] and the cond labels are constants 0.999/1.0.
++    char buf[64];
++    std::snprintf(buf, sizeof(buf), "%.6f", static_cast<double>(v));
++    return std::strtof(buf, nullptr);
++}
++
+ P6ModTable p6_make_mod_table(const DiTForwardArgs& args, int32_t text_len,
+                              int32_t audio_rows, int32_t video_rows) {
+     (void)text_len; (void)audio_rows; (void)video_rows;
+     P6ModTable t;
+     const float tv = args.t_v, ta = args.t_a;
++    // phase 47: the validated build_t_rows() unique_t is ALWAYS the sorted
++    // set of all six seg_t values (text/video t_v, audio t_a, cond/ref_img
++    // max(t_v,0.999), cond_audio/ref_audio max(t_a,1.0)) — the labels are
++    // part of the static table, not conditional on which segments exist (the
++    // adapter's mod rows pick the same labels for the rows it has).  The
++    // phase-46 version only added the cond labels when a cond segment existed
++    // (M=2/3), which disagreed with the Python orchestrator's table (M=4)
++    // whenever t_a or t_v is distinct from the cond labels.
+     std::vector<float> labels;
+-    labels.push_back(tv);
+-    if (std::fabs(tv - ta) > 1e-6f) labels.push_back(ta);
+-    // cond labels (only if the caller supplies conditioning rows): validated
+-    // p6_layout build_t_rows: cond/ref_img rows use max(t_v, VISUAL_COND=0.999),
+-    // cond_audio/ref_audio rows use max(t_a, AUDIO_COND=1.0).
+-    bool have_cond_video = false, have_cond_audio = false;
+-    for (int32_t i = 0; i < args.n_segments; ++i) {
+-        const auto k = static_cast<H3SegmentKind>(args.segments[i].kind_code);
+-        if (k == H3SegmentKind::CondVideo) have_cond_video = true;
+-        if (k == H3SegmentKind::RefAudio) have_cond_audio = true;
+-    }
+-    if (have_cond_video) labels.push_back(std::max(tv, 0.999f));
+-    if (have_cond_audio) labels.push_back(std::max(ta, 1.0f));
++    labels.push_back(p6_round6(tv));
++    labels.push_back(p6_round6(ta));
++    labels.push_back(p6_round6(std::max(tv, 0.999f)));
++    labels.push_back(p6_round6(std::max(ta, 1.0f)));
+     // unique sorted
+     std::sort(labels.begin(), labels.end());
+     labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
+@@ -833,12 +863,10 @@
+     t.tvals = labels;
+     t.M = static_cast<int32_t>(labels.size());
+     auto t_row = [&](float lab) -> int32_t {
+-        int32_t best = 0; float bd = 1e9f;
+-        for (int32_t i = 0; i < t.M; ++i) {
+-            const float d = std::fabs(t.tvals[i] - lab);
+-            if (d < bd) { bd = d; best = i; }
+-        }
+-        return best;
++        const float r = p6_round6(lab);
++        for (int32_t i = 0; i < t.M; ++i)
++            if (t.tvals[i] == r) return i;
++        return 0;
+     };
+     auto push = [&](int a, int b, float lab, int tag) {
+         t.triples.push_back(a); t.triples.push_back(b);

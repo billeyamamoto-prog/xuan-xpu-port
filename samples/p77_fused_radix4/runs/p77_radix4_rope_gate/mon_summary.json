@@ -1,0 +1,14 @@
+{
+ "raw_samples": 6,
+ "power_peak_w": 143,
+ "power_avg_w": 93.5,
+ "vram_peak_mib": 21034,
+ "vram_avg_mib": 11289.3,
+ "temp_core_peak_c": 47,
+ "temp_mem_peak_c": 46,
+ "util_peak_pct": 67,
+ "util_avg_pct": 35.0,
+ "host_avail_min_mib": 28675,
+ "host_avail_max_mib": 28951,
+ "host_samples": 7
+}

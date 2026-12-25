@@ -1,0 +1,8 @@
+open 0
+base: vs gold audio 0.00152 video 0.00016
+flip1-all: vs base audio 0.00024 video 0.00027 | vs gold audio 0.00151
+flip100-audio: vs base audio 0.00039 video 0.00028 | vs gold audio 0.00153
+flip100-video: vs base audio 0.00031 video 0.00032 | vs gold audio 0.00152
+flip10000-all: vs base audio 0.00452 video 0.00123 | vs gold audio 0.00476
+field-state L16 input: vs gold after17 audio 0.01995 video 0.00477
+done b''

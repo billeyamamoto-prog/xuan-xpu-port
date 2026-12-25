@@ -1,0 +1,18 @@
+--- dit_perf_opt.cpp.orig	2026-12-25 12:00:46.752654615 +0000
++++ dit_perf_opt.cpp	2026-12-25 12:36:10.335186167 +0000
+@@ -1786,6 +1786,7 @@
+ 
+ 
+ namespace detail_kernels {
++namespace {
+ 
+ 
+ 
+@@ -3040,6 +3041,7 @@
+     });
+ }
+ 
++}  // namespace (anonymous detail_kernels)
+ }  // namespace detail_kernels
+ 
+ }  // namespace xpu_dit_perf_opt

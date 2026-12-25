@@ -1,0 +1,196 @@
+--- a/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 16:31:20.089310278 +0800
++++ b/xpu-pipeline/src/xpu_pipeline.cpp	2026-12-24 18:31:50.342083531 +0800
+@@ -171,8 +171,15 @@
+     int32_t cond_video_t = 0, cond_video_h = 0, cond_video_w = 0;
+     int32_t cond_video_sub_index = 0, cond_audio_t = 0;
+     std::vector<H3SegmentDesc> cond_segments;
++    // phase 48: refs-style cond blocks (cfg.ref_blocks) host copies.  The
++    // video blocks are stacked into cond_video_host in segment order (one
++    // video_numel block each) and the audio blocks into cond_audio_host
++    // (channel-major stereo rows); cond_segments carries the packed layout.
++    std::vector<float> ref_video_host, ref_audio_host;
++    bool ref_blocks_active = false;
+     StageDOutputs outputs;
+     std::string dump_video_path, dump_audio_path, dump_summary_path;
++    std::string dump_text_embed_path;   // phase 48
+ };
+ 
+ // ===========================================================================
+@@ -801,8 +808,25 @@
+             // phase 47: optional deterministic small pattern (gated smoke: the
+             // flow state is not trivially zero so the velocity/state are
+             // observable).  Same for audio.
+-            for (size_t i = 0; i < latent_total; ++i)
+-                video_x_device[i] = 0.05f * static_cast<float>(static_cast<int>(i % 11) - 5);
++            // phase 48: a nonzero cfg.seed switches to a deterministic seeded
++            // PRNG pattern (splitmix64 of seed ^ i, mapped to [-0.25, 0.25]);
++            // the same seed reproduces the same latent on every run/process.
++            if (im.cfg.seed == 0) {
++                for (size_t i = 0; i < latent_total; ++i)
++                    video_x_device[i] = 0.05f * static_cast<float>(static_cast<int>(i % 11) - 5);
++            } else {
++                uint64_t st = im.cfg.seed;
++                for (size_t i = 0; i < latent_total; ++i) {
++                    st += 0x9e3779b97f4a7c15ull;
++                    uint64_t z = st;
++                    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
++                    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
++                    z = z ^ (z >> 31);
++                    // map the top 24 bits to [0,1) then to [-0.25, 0.25)
++                    const float u = static_cast<float>(z >> 40) / 16777216.0f;
++                    video_x_device[i] = 0.5f * u - 0.25f;
++                }
++            }
+         }
+         owned_latents = true;
+     } else {
+@@ -868,7 +892,97 @@
+     const H3SegmentDesc* seg_ptr = nullptr;
+     int32_t n_seg = 0;
+     im.cond_segments.clear();
+-    if (im.cfg.cond_video_latent && im.cfg.cond_video_numel > 0) {
++    im.ref_blocks_active = false;
++    // phase 48 (item 136): refs-style cond blocks (cfg.ref_blocks).  Build
++    // the validated p6_layout packed layout [text | keyframe cond blocks |
++    // ref blocks | audio | video]: each block contributes its segment rows
++    // (CondVideo/CondAudio keyframe blocks use sub_index = resolved frame
++    // index; RefImage = one frame block; RefVideo = its ref audio rows (2*rt,
++    // sub_index = rt) followed by its video frame blocks; RefAudio = 2*T
++    // rows).  The video latent blocks are stacked in segment order into the
++    // cond_video pointer, the audio blocks into cond_audio (the P6 backend
++    // reads them in the same segment order).
++    if (!im.cfg.ref_blocks.empty()) {
++        im.ref_video_host.clear();
++        im.ref_audio_host.clear();
++        im.cond_segments.clear();
++        int32_t cur = text_len;
++        for (const auto& rb : im.cfg.ref_blocks) {
++            const auto k = static_cast<H3SegmentKind>(rb.kind);
++            if (k == H3SegmentKind::CondVideo || k == H3SegmentKind::RefImage) {
++                const int32_t lt = rb.latent_t > 0 ? rb.latent_t : latent_t;
++                const int32_t lh = rb.latent_h > 0 ? rb.latent_h : latent_h;
++                const int32_t lw = rb.latent_w > 0 ? rb.latent_w : latent_w;
++                if (rb.video_latent && rb.video_numel > 0) {
++                    im.ref_video_host.insert(im.ref_video_host.end(),
++                                             rb.video_latent,
++                                             rb.video_latent + rb.video_numel);
++                }
++                const int32_t rows = lt * (lh / 2) * (lw / 2);
++                H3SegmentDesc sd{cur, cur + rows, rb.kind, rb.sub_index};
++                im.cond_segments.push_back(sd);
++                cur += rows;
++            } else if (k == H3SegmentKind::RefVideo) {
++                const int32_t lt = rb.latent_t > 0 ? rb.latent_t : latent_t;
++                const int32_t lh = rb.latent_h > 0 ? rb.latent_h : latent_h;
++                const int32_t lw = rb.latent_w > 0 ? rb.latent_w : latent_w;
++                const int32_t rt = rb.audio_t > 0 ? rb.audio_t : rb.sub_index;
++                if (rt > 0 && rb.audio_latent && rb.audio_numel > 0) {
++                    im.ref_audio_host.insert(im.ref_audio_host.end(),
++                                             rb.audio_latent,
++                                             rb.audio_latent + rb.audio_numel);
++                }
++                if (rb.video_latent && rb.video_numel > 0) {
++                    im.ref_video_host.insert(im.ref_video_host.end(),
++                                             rb.video_latent,
++                                             rb.video_latent + rb.video_numel);
++                }
++                const int32_t rows = rt * 2 + lt * (lh / 2) * (lw / 2);
++                H3SegmentDesc sd{cur, cur + rows, rb.kind, rt};
++                im.cond_segments.push_back(sd);
++                cur += rows;
++            } else if (k == H3SegmentKind::RefAudio ||
++                       k == H3SegmentKind::CondAudio) {
++                const int32_t rt = rb.audio_t > 0 ? rb.audio_t : rb.sub_index;
++                if (rb.audio_latent && rb.audio_numel > 0) {
++                    im.ref_audio_host.insert(im.ref_audio_host.end(),
++                                             rb.audio_latent,
++                                             rb.audio_latent + rb.audio_numel);
++                }
++                const int32_t rows = rt * 2;
++                H3SegmentDesc sd{cur, cur + rows, rb.kind, rb.sub_index};
++                im.cond_segments.push_back(sd);
++                cur += rows;
++            } else {
++                fail(err, "cond ref_blocks: invalid block kind");
++                return false;
++            }
++        }
++        // target audio + video segments
++        {
++            const int32_t arows = static_cast<int32_t>(audio_numel / 32);
++            im.cond_segments.push_back(H3SegmentDesc{cur, cur + arows,
++                static_cast<int32_t>(H3SegmentKind::Audio), 0});
++            cur += arows;
++            const int32_t vrows = static_cast<int32_t>(video_numel / 96);
++            im.cond_segments.push_back(H3SegmentDesc{cur, cur + vrows,
++                static_cast<int32_t>(H3SegmentKind::Video), 0});
++            cur += vrows;
++        }
++        std::vector<H3SegmentDesc> all;
++        all.push_back(H3SegmentDesc{0, text_len,
++            static_cast<int32_t>(H3SegmentKind::Text), 0});
++        all.insert(all.end(), im.cond_segments.begin(), im.cond_segments.end());
++        im.cond_segments = std::move(all);
++        seg_ptr = im.cond_segments.data();
++        n_seg = static_cast<int32_t>(im.cond_segments.size());
++        if (!im.ref_video_host.empty())
++            cond_video_ptr = im.ref_video_host.data();
++        if (!im.ref_audio_host.empty())
++            cond_audio_ptr = im.ref_audio_host.data();
++        im.ref_blocks_active = true;
++    }
++    if (im.cfg.cond_video_latent && im.cfg.cond_video_numel > 0 && !im.ref_blocks_active) {
+         im.cond_video_host.assign(im.cfg.cond_video_latent,
+                                   im.cfg.cond_video_latent + im.cfg.cond_video_numel);
+         im.cond_video_numel = im.cfg.cond_video_numel;
+@@ -883,7 +997,7 @@
+         im.cond_audio_numel = im.cfg.cond_audio_numel;
+         im.cond_audio_t = im.cfg.cond_audio_t;
+     }
+-    if (im.cond_video_numel > 0 || im.cond_audio_numel > 0) {
++    if (!im.ref_blocks_active && (im.cond_video_numel > 0 || im.cond_audio_numel > 0)) {
+         // CondVideo rows: the cond latent is [24, T_c, h, w] with the same
+         // patch geometry as the target: rows = T_c * (h/2) * (w/2).  RefAudio
+         // rows: 2*T rows (channel-major stereo).  Both must have the geometry
+@@ -1282,7 +1396,7 @@
+     // host from the captured host-visible copies; fail-closed (a requested
+     // dump that cannot be written is an error).
+     if (!im.dump_video_path.empty() || !im.dump_audio_path.empty() ||
+-        !im.dump_summary_path.empty()) {
++        !im.dump_summary_path.empty() || !im.dump_text_embed_path.empty()) {
+         auto write_f32 = [](const std::string& path, const std::vector<float>& v) -> bool {
+             std::FILE* f = std::fopen(path.c_str(), "wb");
+             if (!f) return false;
+@@ -1290,6 +1404,15 @@
+             std::fclose(f);
+             return n == v.size();
+         };
++        // phase 48: Stage A TE hidden state host copy (text_embed_host is the
++        // relayout'ed [text_len, 5376] f32: the first 5120 columns are the TE
++        // hidden, zero-padded to the DiT hidden size).  Empty when no TE run.
++        if (!im.dump_text_embed_path.empty()) {
++            if (im.text_embed_host.empty() ||
++                !write_f32(im.dump_text_embed_path, im.text_embed_host)) {
++                return fail(err, "output dump: text embed write failed");
++            }
++        }
+         if (!im.dump_video_path.empty()) {
+             if (!im.outputs.has_video ||
+                 !write_f32(im.dump_video_path, im.outputs.video_pixels)) {
+@@ -1387,6 +1510,16 @@
+     static const StageDOutputs kEmpty;
+     return impl_ ? impl_->outputs : kEmpty;
+ }
++const std::vector<float>& Pipeline::last_text_embed() const noexcept {
++    static const std::vector<float> kEmpty;
++    return impl_ ? impl_->text_embed_host : kEmpty;
++}
++int32_t Pipeline::last_text_len() const noexcept {
++    return impl_ ? impl_->stage_a.text_len : 0;
++}
++void Pipeline::set_text_embed_dump_path(const std::string& path) {
++    if (impl_) impl_->dump_text_embed_path = path;
++}
+ void Pipeline::set_output_dump_paths(const std::string& video_path,
+                                      const std::string& audio_path,
+                                      const std::string& summary_path) {

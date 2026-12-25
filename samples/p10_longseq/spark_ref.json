@@ -1,0 +1,13 @@
+{
+  "note": "xuan-style Spark/Sol block-sparse attention reference (torch, CPU) — quality only, not the XMX kernel; scaffolded in xpu/phase10/spark_ref.py + spark_ref_real.py",
+  "synthetic_N0181_S1024_topk1.0": {"relL2": 4.09e-07},
+  "synthetic_S1024_topk0.5": {"relL2": 0.4816},
+  "synthetic_S1024_topk0.2": {"relL2": 0.6553},
+  "synthetic_S1024_topk0.1": {"relL2": 0.6826},
+  "real_layer0_qkv_S884_topk1.0": {"relL2": 3.15e-07, "cos": 1.000000},
+  "real_layer0_qkv_S884_topk0.5": {"relL2": 0.0891, "cos": 0.996480},
+  "real_layer0_qkv_S884_topk0.2": {"relL2": 0.2168, "cos": 0.976659},
+  "real_layer0_qkv_S884_topk0.1": {"relL2": 0.2489, "cos": 0.969207},
+  "exact_block_fraction_S149184": "topk 0.20 => k_select 466 of nk 2331 + diag 3 -> ~20% blocks exact => attention FLOPs ~5x less (would take 256 s -> ~51 s + proxy/select overhead, round-2 estimate)",
+  "not_ported": "SYCL Spark kernel (preprocess/proxy/select/tail + block-list dense + online merge) not implemented; see XPU_PORT_PHASE10.md §Spark"
+}

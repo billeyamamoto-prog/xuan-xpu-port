@@ -1,0 +1,18 @@
+--- a/xpu-audio-vae-encode/tests/test_audio_vae_encode.cpp
++++ b/xpu-audio-vae-encode/tests/test_audio_vae_encode.cpp
+@@ -131,9 +131,13 @@
+     int32_t bs = batch * stereo_ch;  // 4
+     int32_t Ta = (T_samples + cfg.hop_length - 1) / cfg.hop_length;  // 400
+ 
+-    // buf_wave_pad: [bs, 1, T+6]
++    // buf_wave_pad: [bs, 1, T+6]; WorkspaceSlice::bytes is the 256-byte-aligned
++    // slice size (encode_workspace_bounds uses align_up_sz on every slice, see
++    // the "all slices 256-byte aligned" check below); align_up_sz(raw,256).
++    // phase 19: the old expectation compared against the raw unaligned count
++    // (5120096 != 5120256).
+     check(b.buf_wave_pad.bytes ==
+-              static_cast<size_t>(bs) * 1 * (T_samples + 6) * 4,
++              ((static_cast<size_t>(bs) * 1 * (T_samples + 6) * 4 + 255) & ~size_t(255)),
+           "buf_wave_pad bytes");
+     // buf_proj: [bs, enc_dim, T+6]
+     check(b.buf_proj.bytes ==

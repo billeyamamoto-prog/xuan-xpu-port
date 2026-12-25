@@ -1,0 +1,9 @@
+# phase 46 SYCL compile (CPU-only, no execution):
+#   icpx -fsycl -O2 -std=c++20 -fPIC -I xpu-pipeline/include -I xpu-superbuild/common \
+#        -c xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp -o dit_p6_sycl_runtime.o
+rc=0 (no output)
+#   icpx -fsycl -O2 -std=c++20 -fPIC -DP6DIT_USE_P13B_FP=1 ... (same file)
+rc=0 (no output)
+# NOTE: the p13b_last_error declaration was removed: p13b_dit.cpp has no such
+# symbol (errors go through p6_last_error); the runtime TU now uses p6_last_error
+# for both paths.

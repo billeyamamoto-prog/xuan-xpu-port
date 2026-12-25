@@ -1,0 +1,10 @@
+== post
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 100, min: 99, max: 101, current: 101             
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+ 06:00:54 up 1 day, 13:20,  2 users,  load average: 3.50, 5.13, 2.68
+zombie=0
+healthy=3
+reset_count=26
+oops_count=0

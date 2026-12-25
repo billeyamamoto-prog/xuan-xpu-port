@@ -1,0 +1,1602 @@
+diff -ruN a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp
+--- a/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 13:31:13.997005241 +0000
++++ b/xpu-qwen3vl-encoder/include/qwen3vl_encoder_xpu.hpp	2026-12-23 14:31:02.806863583 +0000
+@@ -85,18 +85,27 @@
+     std::vector<QuantWeightView> gate_proj, up_proj, down_proj;
+ 
+     // Activations / workspace (device)
+-    float* hidden_f32 = nullptr;            // [max_seq, hidden]  (fp32 residual stream; kernels take float*)
+-    __hip_bfloat16* norm_buf = nullptr;     // [max_seq, hidden]
+-    int8_t* quant_a = nullptr;              // [pad(S), max(hidden,q_dim,inter)]
+-    float* quant_scale = nullptr;           // [pad(S)]
+-    __hip_bfloat16* q = nullptr;            // [max_seq, q_dim]
+-    __hip_bfloat16* k = nullptr;            // [max_seq, kv_dim]
+-    __hip_bfloat16* v = nullptr;            // [max_seq, kv_dim]
+-    __hip_bfloat16* attn_out = nullptr;     // [max_seq, q_dim]
+-    __hip_bfloat16* proj_out = nullptr;     // [max_seq, hidden]
+-    __hip_bfloat16* mlp_gate = nullptr;     // [max_seq, intermediate]
+-    __hip_bfloat16* mlp_up = nullptr;       // [max_seq, intermediate]
+-    __hip_bfloat16* mlp_act = nullptr;      // [max_seq, intermediate]
++    // phase 26: the ComfyUI gold runs the TE hidden stream in fp32 (int8 linear
++    // out_dtype = x.dtype = fp32; RMSNorm / RoPE / SDPA all fp32), so every
++    // activation buffer is fp32 here.
++    float* hidden_f32 = nullptr;            // [max_seq, hidden]  (fp32 residual stream)
++    __hip_bfloat16* norm_buf = nullptr;     // [max_seq, hidden]  (unused legacy; kept 2B/el)
++    int8_t* quant_a = nullptr;              // [max(S, 128-padded), max(hidden,q_dim,inter)]
++    float* quant_scale = nullptr;           // [max(S, inter)? no: S] -> S*4 bytes
++    // phase 26: rotated fp32 activation for the gold-faithful path.  ComfyUI's
++    // int8_tensorwise layout has quantize_input=False: the gold DEQUANTISES the
++    // int8 ConvRot weight to fp32 and does an fp32 linear — i.e. it rotates the
++    // activation (x @ H) and dots it with the int8 weight * w_scale, WITHOUT
++    // int8-quantising the activation.  arot_f32 [max_seq, maxK] holds x @ H.
++    float* arot_f32 = nullptr;
++    float* q = nullptr;                     // [max_seq, q_dim] fp32
++    float* k = nullptr;                     // [max_seq, kv_dim] fp32
++    float* v = nullptr;                     // [max_seq, kv_dim] fp32
++    float* attn_out = nullptr;              // [max_seq, q_dim] fp32
++    float* proj_out = nullptr;              // [max_seq, hidden] fp32
++    float* mlp_gate = nullptr;              // [max_seq, intermediate] fp32
++    float* mlp_up = nullptr;                // [max_seq, intermediate] fp32
++    __hip_bfloat16* mlp_act = nullptr;      // [max_seq, intermediate] (unused legacy)
+     int32_t* token_ids = nullptr;           // [max_seq]
+     int64_t* pos_ids_3xs = nullptr;         // [3, max_seq]
+     float* rope_cos = nullptr;              // [max_seq, head_dim/2]
+@@ -127,6 +136,12 @@
+     bool open_and_probe(const std::string& safetensors_path, std::string* err = nullptr);
+     bool is_probed() const noexcept { return probed_; }
+     const Qwen3VLConfig& config() const noexcept { return cfg_; }
++    // phase 26: set the workspace seq length before plan_device_bytes()/stage()
++    // (stage() requires device_bytes >= plan_device_bytes(cfg_.max_seq_len)).
++    void set_max_seq_len(int32_t n) noexcept { if (n > 0) cfg_.max_seq_len = n; }
++    // phase 26 debug: if >= 0, stop after this layer and return that hidden
++    // state (for layer-wise parity debugging against the gold).
++    int32_t stop_after_layer = -1;
+ 
+     // Worst-case device bytes for (max_seq_len). Caller allocates one device
+     // buffer and passes it to stage(). Includes weights + activations.
+@@ -150,6 +165,7 @@
+     bool probed_ = false;
+     bool staged_ = false;
+     queue* q_ = nullptr;
++    std::string path_;   // phase 26: safetensors path kept for stage()
+ 
+     // Sub-ranges inside the caller's device buffer (computed by stage()).
+     RuntimeBuffers rb_;
+diff -ruN a/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp b/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp
+--- a/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 13:31:13.997005241 +0000
++++ b/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp	2026-12-23 14:46:23.283678545 +0000
+@@ -200,6 +200,7 @@
+             if (fk == "dtype") {
+                 if (!pstr(s, i, fv)) return false;
+                 t.dt = dtype_of(fv);
++                ++i;  // phase 26: pstr leaves i AT the closing quote; step past it
+             } else if (fk == "shape") {
+                 if (i >= s.size() || s[i] != '[') return false;
+                 ++i;
+@@ -226,8 +227,15 @@
+         }
+         size_t elems = 1;
+         for (int64_t d : t.shape) elems *= static_cast<size_t>(d < 0 ? 0 : d);
+-        t.nbytes = elems * static_cast<size_t>(kDtBytes[t.dt < 0 ? 0 : t.dt]);
+-        if (off1 < off0 || off1 - off0 != t.nbytes) return fail(nullptr, "bad offsets");
++        if (t.dt < 0) {
++            // phase 26: the TE file also carries visual.* tensors in dtypes we do
++            // not model (F8_E4M3 block scales, etc.).  Size them from the file
++            // offsets instead of rejecting the whole header.
++            t.nbytes = static_cast<size_t>(off1 - off0);
++        } else {
++            t.nbytes = elems * static_cast<size_t>(kDtBytes[t.dt]);
++            if (off1 < off0 || off1 - off0 != t.nbytes) return fail(nullptr, "bad offsets");
++        }
+         t.data = data_base_ + off0;
+         order_.push_back(key);
+         tensors_[key] = t;
+@@ -264,6 +272,7 @@
+ // ===========================================================================
+ bool Qwen3VLEncoderXpu::open_and_probe(const std::string& path, std::string* err) {
+     probed_ = false;
++    path_ = path;
+     cfg_ = Qwen3VLConfig{};
+     SafetensorsView st;
+     if (!st.open(path, err)) return false;
+@@ -369,12 +378,39 @@
+             ++p;
+             while (p < qjson.size() && qjson[p] != '"') { p++; }  // value not needed beyond format check
+         }
+-        // require int8_tensorwise convrot (xuan policy); parse groupsize loosely
++        // require int8_tensorwise convrot (xuan policy); parse groupsize from json
+         if (qjson.find("int8_tensorwise") == std::string::npos ||
+             qjson.find("convrot") == std::string::npos) {
+             return fail(err, "expected int8_tensorwise convrot comfy_quant: " + qjson);
+         }
+-        cfg_.convrot_groupsize = 64;  // default; could parse from json
++        // phase 26: real MiniMax-H3 TE comfy_quant is
++        //   {"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 256}
++        // The ConvRot rotation is the *regular* Hadamard matrix (comfy-kitchen
++        // _build_hadamard: h4 kron h4 ... / sqrt(gs)), NOT the Sylvester/Walsh
++        // butterfly the prototype used (fixed in sycl_kernels.cpp). Parse gs.
++        double gsd = 256.0;
++        size_t gp = 0;
++        if (find_key(qjson, "convrot_groupsize", gp)) gsd = std::strtod(qjson.c_str() + gp, nullptr);
++        cfg_.convrot_groupsize = static_cast<int32_t>(gsd);
++        if (cfg_.convrot_groupsize != 64 && cfg_.convrot_groupsize != 256)
++            return fail(err, "unsupported convrot_groupsize: " + std::to_string(cfg_.convrot_groupsize));
++        // all layers must use the same quant spec / have their comfy_quant present
++        for (int32_t i = 1; i < layers; ++i) {
++            for (const char* qk : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
++                                   "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}) {
++                const std::string kk = lk(i, std::string(qk) + ".comfy_quant");
++                if (!st.has(kk)) return fail(err, "missing " + kk);
++                const std::string qj = st.read_utf8_tensor(kk);
++                if (qj.find("int8_tensorwise") == std::string::npos || qj.find("convrot") == std::string::npos ||
++                    qj.find(std::to_string(cfg_.convrot_groupsize)) == std::string::npos)
++                    return fail(err, "mixed/invalid comfy_quant at " + kk + ": " + qj);
++            }
++        }
++        // q_proj.weight must be int8 [q_dim, hidden] (I8) and its weight_scale f32 [q_dim,1]
++        const STensor& qw0 = st.at(l0 + "self_attn.q_proj.weight");
++        if (qw0.dt != kDtI8 || qw0.shape.size() != 2 || qw0.shape[1] != cfg_.hidden_size)
++            return fail(err, "q_proj.weight must be int8 [q_dim, hidden]");
++        if (!st.has(l0 + "self_attn.q_proj.weight_scale")) return fail(err, "missing weight_scale");
+     }
+     cfg_.rope_theta = 5000000.0f;
+     cfg_.mrope_section = {24, 20, 20};
+@@ -386,52 +422,57 @@
+ size_t Qwen3VLEncoderXpu::plan_device_bytes(int32_t max_seq_len) const {
+     if (!probed_) return 0;
+     const Qwen3VLConfig& c = cfg_;
++    // phase 26: exact accounting of the stage() layout (every sub-allocation
++    // 256-byte aligned inside ONE device buffer):
++    //   embed [vocab,hidden] bf16
++    //   per layer (x50): input_ln, post_attn_ln [hidden] bf16; q_norm, k_norm
++    //     [head_dim] bf16; 7 x (int8 weight [N,K] + f32 weight_scale [N])
++    //   activations (one reused fp32 set, max_seq): hidden_f32, norm_buf,
++    //     quant_a, quant_scale, q/k/v/attn_out/proj_out/mlp_gate/mlp_up (fp32),
++    //     mlp_act (bf16 legacy), token_ids, pos, rope cos/sin, attn workspace
+     size_t bytes = 0;
+-    // embed tokens [vocab, hidden] bf16
+-    bytes += static_cast<size_t>(c.vocab_size) * c.hidden_size * 2;
+-    // per layer: norms (4 x hidden bf16) + 7 quant weights (qweight int8 [N,K] + w_scale f32 [N])
+-    const size_t per_layer_weights =
+-        4 * static_cast<size_t>(c.hidden_size) * 2;  // norms
+-    const size_t qw[] = {
+-        static_cast<size_t>(c.q_dim) * c.hidden_size,      // q_proj
+-        static_cast<size_t>(c.kv_dim) * c.hidden_size,     // k_proj
+-        static_cast<size_t>(c.kv_dim) * c.hidden_size,     // v_proj
+-        static_cast<size_t>(c.hidden_size) * c.q_dim,      // o_proj
+-        static_cast<size_t>(c.intermediate_size) * c.hidden_size,  // gate
+-        static_cast<size_t>(c.intermediate_size) * c.hidden_size,  // up
+-        static_cast<size_t>(c.hidden_size) * c.intermediate_size,  // down
+-    };
+-    for (size_t w : qw) {
+-        bytes += w * 1;                          // int8 weight
+-        bytes += (w / c.hidden_size) * 4;        // w_scale f32 [N]  (N = w/hidden_size? not exactly; use N out)
+-    }
+-    // simpler: w_scale [N] where N = first dim of each weight
+-    // (approx above fine for budgeting)
+-    bytes *= static_cast<size_t>(c.num_hidden_layers);
+-    // activations per layer (max_seq)
++    auto al = [&](size_t n) { bytes = (bytes + 255) & ~size_t(255); bytes += n; };
++    al(static_cast<size_t>(c.vocab_size) * c.hidden_size * 2);
++    for (int32_t i = 0; i < c.num_hidden_layers; ++i) {
++        al(static_cast<size_t>(c.hidden_size) * 2);          // input_ln
++        al(static_cast<size_t>(c.hidden_size) * 2);          // post_attn_ln
++        al(static_cast<size_t>(c.head_dim) * 2);             // q_norm
++        al(static_cast<size_t>(c.head_dim) * 2);             // k_norm
++        const size_t Ns[7] = {static_cast<size_t>(c.q_dim), static_cast<size_t>(c.kv_dim),
++                              static_cast<size_t>(c.kv_dim), static_cast<size_t>(c.hidden_size),
++                              static_cast<size_t>(c.intermediate_size),
++                              static_cast<size_t>(c.intermediate_size),
++                              static_cast<size_t>(c.hidden_size)};
++        const size_t Ks[7] = {static_cast<size_t>(c.hidden_size), static_cast<size_t>(c.hidden_size),
++                              static_cast<size_t>(c.hidden_size), static_cast<size_t>(c.q_dim),
++                              static_cast<size_t>(c.hidden_size), static_cast<size_t>(c.hidden_size),
++                              static_cast<size_t>(c.intermediate_size)};
++        for (int k = 0; k < 7; ++k) {
++            al(Ns[k] * Ks[k]);   // int8 weight
++            al(Ns[k] * 4);       // f32 weight_scale
++        }
++    }
+     const size_t S = static_cast<size_t>(max_seq_len);
+-    const size_t act_per_layer =
+-        S * c.hidden_size * 4 +   // hidden_f32
+-        S * c.hidden_size * 2 +   // norm_buf bf16
+-        S * c.q_dim * 2 +         // q
+-        S * c.kv_dim * 2 +        // k
+-        S * c.kv_dim * 2 +        // v
+-        S * c.q_dim * 2 +         // attn_out
+-        S * c.hidden_size * 2 +   // proj_out
+-        S * c.intermediate_size * 2 +  // mlp_gate
+-        S * c.intermediate_size * 2 +  // mlp_up
+-        S * c.intermediate_size * 2; // mlp_act
+-    bytes += act_per_layer;  // reused across layers (single buffer set)
+-    // quant_a [pad(S,128), max(K)] int8 + scale [S] f32
+-    size_t maxK = std::max({static_cast<size_t>(c.hidden_size), static_cast<size_t>(c.q_dim), static_cast<size_t>(c.intermediate_size)});
+-    bytes += ((S + 127) / 128) * 128 * maxK * 1 + S * 4;
+-    // rope cos/sin [S, head_dim/2] f32 x2
+-    bytes += 2 * S * (c.head_dim / 2) * 4;
+-    // token ids [S] int32 + pos [3,S] int64
+-    bytes += S * 4 + 3 * S * 8;
+-    // attention scratch
+-    bytes += 32ull * 1024 * 1024;
+-    // align
++    al(S * c.hidden_size * 4);                                // hidden_f32
++    al(S * c.hidden_size * 2);                                // norm_buf (legacy bf16)
++    const size_t maxK = std::max({static_cast<size_t>(c.hidden_size), static_cast<size_t>(c.q_dim),
++                                  static_cast<size_t>(c.intermediate_size)});
++    al(((S + 127) / 128) * 128 * maxK);                       // quant_a
++    al(S * 4);                                                // quant_scale
++    al(S * maxK * 4);                                         // arot_f32 (phase 26 gold-faithful path)
++    al(S * c.q_dim * 4);                                      // q fp32
++    al(S * c.kv_dim * 4);                                     // k fp32
++    al(S * c.kv_dim * 4);                                     // v fp32
++    al(S * c.q_dim * 4);                                      // attn_out fp32
++    al(S * c.hidden_size * 4);                                // proj_out fp32
++    al(S * c.intermediate_size * 4);                          // mlp_gate fp32
++    al(S * c.intermediate_size * 4);                          // mlp_up fp32
++    al(S * c.intermediate_size * 2);                          // mlp_act (legacy bf16)
++    al(S * 4);                                                // token_ids
++    al(3 * S * 8);                                            // pos_ids_3xs
++    al(S * (c.head_dim / 2) * 4);                             // rope_cos
++    al(S * (c.head_dim / 2) * 4);                             // rope_sin
++    al(32ull * 1024 * 1024);                                  // attn_workspace
+     return (bytes + 255) & ~255;
+ }
+ 
+@@ -440,11 +481,147 @@
+     if (!probed_) return fail(err, "not probed");
+     if (!device_buffer || device_bytes < plan_device_bytes(cfg_.max_seq_len))
+         return fail(err, "device buffer too small");
++    // phase 26: real sub-allocator + single device copy of every weight tensor.
++    // All views are offsets inside the caller's ONE device buffer; weights are
++    // copied once through a small pinned staging chunk (64 MiB) so host RAM
++    // stays tiny (the mmap file is read in place, no full host copy).
++    SafetensorsView st;
++    if (!st.open(path_, err)) return false;
++    const Qwen3VLConfig& c = cfg_;
++    uint8_t* base = static_cast<uint8_t*>(device_buffer);
++    const size_t total = device_bytes;
++    size_t off = 0;
++    auto al = [&](size_t n) -> void* {
++        off = (off + 255) & ~size_t(255);
++        if (off + n > total) return nullptr;
++        void* p = base + off;
++        off += n;
++        return p;
++    };
++
++    // pinned staging chunk (one allocation, reused per tensor)
++    const size_t kChunk = 64ull * 1024 * 1024;
++    // (non-template form so both real SYCL and the superbuild host stub compile)
++    uint8_t* stage_buf = static_cast<uint8_t*>(sycl::malloc_host(kChunk, q));
++    if (!stage_buf) return fail(err, "malloc_host staging failed");
++    auto copy_tensor = [&](const std::string& key, void* dst, size_t nbytes, size_t elem_bytes) -> bool {
++        const STensor& t = st.at(key);
++        const uint8_t* src = t.data;
++        size_t done = 0;
++        while (done < nbytes) {
++            const size_t n = std::min(kChunk, nbytes - done);
++            std::memcpy(stage_buf, src + done, n);
++            q.memcpy(static_cast<uint8_t*>(dst) + done, stage_buf, n);
++            q.wait();
++            done += n;
++        }
++        (void)elem_bytes;
++        return true;
++    };
++
++    RuntimeBuffers rb{};
++    // embed_tokens bf16 [vocab, hidden]
++    {
++        const STensor& e = st.at("model.embed_tokens.weight");
++        if (e.dt != kDtBF16) return fail(err, "embed_tokens must be BF16");
++        const size_t nb = static_cast<size_t>(c.vocab_size) * c.hidden_size * 2;
++        void* p = al(nb);
++        if (!p) { sycl::free(stage_buf, q); return fail(err, "device buffer overflow (embed)"); }
++        copy_tensor("model.embed_tokens.weight", p, nb, 2);
++        rb.embed_tokens = static_cast<const __hip_bfloat16*>(p);
++    }
++    // per-layer weights
++    rb.input_ln_w.resize(c.num_hidden_layers);
++    rb.post_attn_ln_w.resize(c.num_hidden_layers);
++    rb.q_norm_w.resize(c.num_hidden_layers);
++    rb.k_norm_w.resize(c.num_hidden_layers);
++    rb.q_proj.resize(c.num_hidden_layers); rb.k_proj.resize(c.num_hidden_layers);
++    rb.v_proj.resize(c.num_hidden_layers); rb.o_proj.resize(c.num_hidden_layers);
++    rb.gate_proj.resize(c.num_hidden_layers); rb.up_proj.resize(c.num_hidden_layers);
++    rb.down_proj.resize(c.num_hidden_layers);
++    auto lk = [&](int32_t i, const std::string& k) {
++        return "model.layers." + std::to_string(i) + "." + k;
++    };
++    auto stage_norm = [&](int32_t i, const std::string& k, size_t n) -> const __hip_bfloat16* {
++        void* p = al(n * 2);
++        if (!p) return nullptr;
++        copy_tensor(lk(i, k), p, n * 2, 2);
++        return static_cast<const __hip_bfloat16*>(p);
++    };
++    auto stage_qw = [&](int32_t i, const std::string& k, int32_t N, int32_t K, QuantWeightView& w) -> bool {
++        void* pq = al(static_cast<size_t>(N) * K * 1);
++        void* ps = al(static_cast<size_t>(N) * 4);
++        if (!pq || !ps) return false;
++        copy_tensor(lk(i, k + ".weight"), pq, static_cast<size_t>(N) * K, 1);
++        // weight_scale is [N, 1] f32 in the file; store contiguous f32 [N]
++        {
++            const STensor& t = st.at(lk(i, k + ".weight_scale"));
++            if (t.dt != kDtF32 || t.numel() != static_cast<size_t>(N)) return false;
++            copy_tensor(lk(i, k + ".weight_scale"), ps, static_cast<size_t>(N) * 4, 4);
++        }
++        w.qweight = static_cast<const int8_t*>(pq);
++        w.w_scale = static_cast<const float*>(ps);
++        w.N = N; w.K = K;
++        return true;
++    };
++    bool ok = true;
++    for (int32_t i = 0; i < c.num_hidden_layers && ok; ++i) {
++        rb.input_ln_w[i] = stage_norm(i, "input_layernorm.weight", c.hidden_size);
++        rb.post_attn_ln_w[i] = stage_norm(i, "post_attention_layernorm.weight", c.hidden_size);
++        rb.q_norm_w[i] = stage_norm(i, "self_attn.q_norm.weight", c.head_dim);
++        rb.k_norm_w[i] = stage_norm(i, "self_attn.k_norm.weight", c.head_dim);
++        ok = rb.input_ln_w[i] && rb.post_attn_ln_w[i] && rb.q_norm_w[i] && rb.k_norm_w[i];
++        ok = ok && stage_qw(i, "self_attn.q_proj", c.q_dim, c.hidden_size, rb.q_proj[i]);
++        ok = ok && stage_qw(i, "self_attn.k_proj", c.kv_dim, c.hidden_size, rb.k_proj[i]);
++        ok = ok && stage_qw(i, "self_attn.v_proj", c.kv_dim, c.hidden_size, rb.v_proj[i]);
++        ok = ok && stage_qw(i, "self_attn.o_proj", c.hidden_size, c.q_dim, rb.o_proj[i]);
++        ok = ok && stage_qw(i, "mlp.gate_proj", c.intermediate_size, c.hidden_size, rb.gate_proj[i]);
++        ok = ok && stage_qw(i, "mlp.up_proj", c.intermediate_size, c.hidden_size, rb.up_proj[i]);
++        ok = ok && stage_qw(i, "mlp.down_proj", c.hidden_size, c.intermediate_size, rb.down_proj[i]);
++    }
++    if (!ok) { sycl::free(stage_buf, q); return fail(err, "device buffer overflow (weights)"); }
++
++    // activations (one reused set; max_seq_len = cfg_.max_seq_len)
++    const size_t S = static_cast<size_t>(c.max_seq_len);
++    auto alloc_act = [&](size_t n) -> void* {
++        void* p = al(n);
++        return p;
++    };
++    rb.hidden_f32 = static_cast<float*>(alloc_act(S * c.hidden_size * 4));
++    rb.norm_buf = static_cast<__hip_bfloat16*>(alloc_act(S * c.hidden_size * 2));
++    rb.quant_a = static_cast<int8_t*>(alloc_act(((S + 127) / 128) * 128 *
++                                                std::max({static_cast<size_t>(c.hidden_size),
++                                                          static_cast<size_t>(c.q_dim),
++                                                          static_cast<size_t>(c.intermediate_size)})));
++    rb.quant_scale = static_cast<float*>(alloc_act(S * 4));
++    rb.arot_f32 = static_cast<float*>(alloc_act(S * std::max({static_cast<size_t>(c.hidden_size),
++                                                               static_cast<size_t>(c.q_dim),
++                                                               static_cast<size_t>(c.intermediate_size)}) * 4));
++    // phase 26: fp32 activation stream (the gold computes the TE in fp32)
++    rb.q = static_cast<float*>(alloc_act(S * c.q_dim * 4));
++    rb.k = static_cast<float*>(alloc_act(S * c.kv_dim * 4));
++    rb.v = static_cast<float*>(alloc_act(S * c.kv_dim * 4));
++    rb.attn_out = static_cast<float*>(alloc_act(S * c.q_dim * 4));
++    rb.proj_out = static_cast<float*>(alloc_act(S * c.hidden_size * 4));
++    rb.mlp_gate = static_cast<float*>(alloc_act(S * c.intermediate_size * 4));
++    rb.mlp_up = static_cast<float*>(alloc_act(S * c.intermediate_size * 4));
++    rb.mlp_act = static_cast<__hip_bfloat16*>(alloc_act(S * c.intermediate_size * 2));
++    rb.token_ids = static_cast<int32_t*>(alloc_act(S * 4));
++    rb.pos_ids_3xs = static_cast<int64_t*>(alloc_act(3 * S * 8));
++    rb.rope_cos = static_cast<float*>(alloc_act(S * (c.head_dim / 2) * 4));
++    rb.rope_sin = static_cast<float*>(alloc_act(S * (c.head_dim / 2) * 4));
++    rb.attn_workspace = alloc_act(32ull * 1024 * 1024);
++    if (!rb.hidden_f32 || !rb.norm_buf || !rb.quant_a || !rb.quant_scale || !rb.arot_f32 || !rb.q || !rb.k ||
++        !rb.v || !rb.attn_out || !rb.proj_out || !rb.mlp_gate || !rb.mlp_up || !rb.mlp_act ||
++        !rb.token_ids || !rb.pos_ids_3xs || !rb.rope_cos || !rb.rope_sin || !rb.attn_workspace) {
++        sycl::free(stage_buf, q);
++        return fail(err, "device buffer overflow (activations)");
++    }
++    sycl::free(stage_buf, q);
++    q.wait();
++    rb_ = rb;
+     q_ = &q;
+     staged_ = true;
+-    // TODO(B70): sub-allocate device_buffer into rb_ views and issue one
+-    // q.memcpy per weight tensor (single device copy). This is a compile-checked
+-    // skeleton; fill in the sub-allocator + memcpy on the B70 with oneAPI 2026.2.
+     return true;
+ }
+ 
+@@ -458,208 +635,134 @@
+                                const int64_t* mrope_pos_3xs,
+                                EncodeResult& out, std::string* err) {
+     if (!staged_) return fail(err, "not staged");
+-    if (!rb_.embed_tokens)
+-        return fail(err, "device weights not bound — implement stage() sub-allocation + memcpy on B70");
++    if (!rb_.embed_tokens) return fail(err, "device weights not bound");
+     const Qwen3VLConfig& c = cfg_;
+     const int32_t gs = c.convrot_groupsize;
+-    const bool a_tiled = (S > 8);
++    if (S <= 0 || S > c.max_seq_len) return fail(err, "S out of range");
+     const float attn_scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
+     queue& q = *q_;
+-
+-    // ---- XMX fast path instance (B70 only; compiled out without
+-    //      -DXPU_USE_XMX_KERNELS) ----
+-#ifdef XPU_USE_XMX_KERNELS
+-    xpu_xmx::XmxConfig xcfg;
+-    xpu_xmx::XmxKernels xmx(xcfg);
+-    std::string xerr;
+-    const bool xmx_enabled = c.use_xmx;
+-#else
+-    const bool xmx_enabled = false;
+-#endif  // XPU_USE_XMX_KERNELS
++    // phase 26 debug: TE_DBG_DUMP=dir dumps layer-0 intermediates (fp32) for parity triage.
++    const char* dbg_dir = std::getenv("TE_DBG_DUMP");
++    auto dbg_dump = [&](const char* name, const void* dev, size_t nbytes, size_t elem) {
++        if (!dbg_dir) return;
++        q.wait();
++        const size_t n = nbytes / elem;
++        std::vector<uint8_t> h(nbytes);
++        q.memcpy(h.data(), dev, nbytes);
++        q.wait();
++        std::string fp = std::string(dbg_dir) + "/" + name + ".bin";
++        std::ofstream f(fp, std::ios::binary);
++        f.write(reinterpret_cast<const char*>(h.data()), static_cast<std::streamsize>(nbytes));
++        (void)n;
++    };
+ 
+     // 1. embed lookup -> hidden [S, hidden] fp32
+     q.memcpy(rb_.token_ids, token_ids, S * 4);
++    q.wait();
+     kernels::launch_embed_lookup_bf16_to_f32(q, rb_.embed_tokens, rb_.token_ids,
+                                              rb_.hidden_f32, S, c.vocab_size, c.hidden_size);
+ 
+-    // 2. M-RoPE cos/sin
+-    kernels::launch_build_mrope_cos_sin_f32(q, mrope_pos_3xs,
++    // 2. M-RoPE cos/sin. mrope_pos_3xs is a HOST pointer [3,S] int64; stage it
++    //    into the device pos_ids_3xs buffer (kernel only sees device pointers).
++    //    nullptr -> kernel uses 0..S-1 (correct for text-only prompts: all 3 axes
++    //    = position index).
++    const int64_t* pos_dev = nullptr;
++    if (mrope_pos_3xs) {
++        q.memcpy(rb_.pos_ids_3xs, mrope_pos_3xs, 3 * S * 8);
++        q.wait();
++        pos_dev = rb_.pos_ids_3xs;
++    }
++    kernels::launch_build_mrope_cos_sin_f32(q, pos_dev,
+                                             rb_.rope_cos, rb_.rope_sin,
+                                             S, c.head_dim, c.rope_theta,
+                                             c.mrope_section[0], c.mrope_section[1],
+                                             c.mrope_section[2], true);
+ 
+-    for (int32_t l = 0; l < c.num_hidden_layers; ++l) {
+-        // input layernorm -> norm_buf (bf16)
+-        kernels::launch_rmsnorm_f32_convrot_quant_i8(
+-            q, rb_.hidden_f32, rb_.input_ln_w[l], rb_.quant_a, rb_.quant_scale,
+-            S, c.hidden_size, gs, c.rms_norm_eps, a_tiled);
+-        // Q/K/V proj (int8 ConvRot gemm). Try XMX gemm_int8_bf16_out first.
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                xmx_ok = xmx.gemm_int8_bf16_out(
+-                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+-                    rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
+-                    nullptr, rb_.q, c.q_dim, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
+-                                             rb_.q, S, c.q_dim, c.hidden_size, a_tiled);
+-            }
+-        }
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                xmx_ok = xmx.gemm_int8_bf16_out(
+-                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+-                    rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
+-                    nullptr, rb_.k, c.kv_dim, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
+-                                             rb_.k, S, c.kv_dim, c.hidden_size, a_tiled);
+-            }
+-        }
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                xmx_ok = xmx.gemm_int8_bf16_out(
+-                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+-                    rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
+-                    nullptr, rb_.v, c.kv_dim, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
+-                                             rb_.v, S, c.kv_dim, c.hidden_size, a_tiled);
+-            }
+-        }
+-        // QK RMSNorm + M-RoPE (scalar only — XMX rmsnorm_rope_inplace with
+-        // rot_dim=0 does RMSNorm but not RoPE, and TE needs RoPE; keep scalar
+-        // to avoid double-RMSNorm / missing-RoPE bugs).
+-        kernels::launch_qk_rmsnorm_mrope_bf16(
+-            q, rb_.q, rb_.k, rb_.q_norm_w[l], rb_.k_norm_w[l],
+-            rb_.rope_cos, rb_.rope_sin,
+-            S, c.num_heads, c.num_kv_heads, c.head_dim, c.rms_norm_eps, c.mrope_section);
+-        // GQA causal attention
+-        kernels::launch_gqa_causal_attn_wmma_bf16(
+-            q, rb_.q, rb_.k, rb_.v, rb_.attn_out,
+-            S, c.num_heads, c.num_kv_heads, attn_scale, true);
+-        // o_proj + residual. Try XMX gemm_convrot_int8_bf16_out (bf16 act).
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                xmx_ok = xmx.gemm_convrot_int8_bf16_out(
+-                    rb_.attn_out, S, c.q_dim,
+-                    rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
+-                    nullptr, rb_.proj_out, c.hidden_size, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                // phase 18: the int8 ConvRot GEMM needs an int8 activation; the
+-                // attention output is bf16, so rotate+quantize it first (same
+-                // treatment as the XMX convrot path applies on the fly).
+-                kernels::launch_convrot_quant_i8_bf16(q, rb_.attn_out, rb_.quant_a,
+-                                                      rb_.quant_scale, S, c.q_dim, gs, a_tiled);
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
+-                                             rb_.proj_out, S, c.hidden_size, c.q_dim, a_tiled);
+-            }
+-        }
+-        kernels::launch_residual_add_bf16_to_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
+-
+-        // post-attn layernorm -> quant
+-        kernels::launch_rmsnorm_f32_convrot_quant_i8(
+-            q, rb_.hidden_f32, rb_.post_attn_ln_w[l], rb_.quant_a, rb_.quant_scale,
+-            S, c.hidden_size, gs, c.rms_norm_eps, a_tiled);
+-        // gate + up
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                xmx_ok = xmx.gemm_int8_bf16_out(
+-                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+-                    rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
+-                    nullptr, rb_.mlp_gate, c.intermediate_size, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
+-                                             rb_.mlp_gate, S, c.intermediate_size, c.hidden_size, a_tiled);
+-            }
+-        }
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                xmx_ok = xmx.gemm_int8_bf16_out(
+-                    rb_.quant_a, S, c.hidden_size, rb_.quant_scale,
+-                    rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
+-                    nullptr, rb_.mlp_up, c.intermediate_size, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
+-                                             rb_.mlp_up, S, c.intermediate_size, c.hidden_size, a_tiled);
+-            }
+-        }
+-        // swiglu + convrot + quant -> down_proj. Try XMX swiglu_gated_residual for
+-        // the silu(gate)*up part, then scalar ConvRot+quant+down_proj.
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                // XMX swiglu_gated_residual: out = bf16_rne(silu(gate)*up)
+-                // writes to a temp bf16 buffer; we reuse mlp_act as the swiglu out.
+-                xmx_ok = xmx.swiglu_gated_residual(
+-                    rb_.mlp_gate, rb_.mlp_up, nullptr, nullptr, nullptr,
+-                    rb_.mlp_act, static_cast<int64_t>(S) * c.intermediate_size,
+-                    q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_swiglu_convrot_quant_i8(q, rb_.mlp_gate, rb_.mlp_up,
+-                                                        rb_.quant_a, rb_.quant_scale,
+-                                                        S, c.intermediate_size, gs, a_tiled);
+-            }
+-        }
+-        {
+-            bool xmx_ok = false;
+-#ifdef XPU_USE_XMX_KERNELS
+-            if (xmx_enabled) {
+-                // down_proj: int8 act (quant_a) after swiglu+convrot+quant.
+-                xmx_ok = xmx.gemm_int8_bf16_out(
+-                    rb_.quant_a, S, c.intermediate_size, rb_.quant_scale,
+-                    rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
+-                    nullptr, rb_.proj_out, c.hidden_size, q, &xerr);
+-            }
+-#endif
+-            if (!xmx_ok) {
+-                kernels::launch_gemm_i8_bf16(q, rb_.quant_a, rb_.quant_scale,
+-                                             rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
+-                                             rb_.proj_out, S, c.hidden_size, c.intermediate_size, a_tiled);
+-            }
+-        }
+-        kernels::launch_residual_add_bf16_to_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
++    // 3. 50 LM layers, fp32 hidden stream (mirrors ComfyUI gold):
++    //    input_layernorm -> ConvRot quant -> Q/K/V gemm ->
++    //    QK RMSNorm + M-RoPE -> GQA causal attn -> o_proj (convrot quant + gemm) ->
++    //    residual -> post_attn_layernorm -> convrot quant -> gate/up gemm ->
++    //    swiglu+convrot+quant -> down_proj gemm -> residual.
++    const int32_t n_layers = (stop_after_layer == -2) ? 0 : c.num_hidden_layers;  // -2: embed only (debug)
++    // phase 26: GOLD-FAITHFUL numeric path.  ComfyUI int8_tensorwise has
++    // quantize_input=False -> the gold dequantises the int8 ConvRot weight to
++    // fp32 and runs an fp32 linear (no activation int8 quant).  Algebraically:
++    //   y = x @ dequant(W)^T = (x @ H) @ (int8 qweight)^T * w_scale
++    // so we rotate the fp32 activation (regular Hadamard, groupsize 256) and
++    // dot it against the int8 weight in fp32.  (The old xuan-style int8
++    // activation-quant path differs from the gold by ~2.6e-3 on q_proj output.)
++    for (int32_t l = 0; l < n_layers; ++l) {
++        kernels::launch_rmsnorm_f32_convrot_f32(
++            q, rb_.hidden_f32, rb_.input_ln_w[l], rb_.arot_f32,
++            S, c.hidden_size, gs, c.rms_norm_eps);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.q_proj[l].qweight, rb_.q_proj[l].w_scale,
++                                     rb_.q, S, c.q_dim, c.hidden_size);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.k_proj[l].qweight, rb_.k_proj[l].w_scale,
++                                     rb_.k, S, c.kv_dim, c.hidden_size);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.v_proj[l].qweight, rb_.v_proj[l].w_scale,
++                                     rb_.v, S, c.kv_dim, c.hidden_size);
++        if (l == 0) {
++            dbg_dump("d_hidden_after_embed", rb_.hidden_f32, static_cast<size_t>(S) * c.hidden_size * 4, 4);
++            dbg_dump("d_arot", rb_.arot_f32, static_cast<size_t>(S) * c.hidden_size * 4, 4);
++            dbg_dump("d_q", rb_.q, static_cast<size_t>(S) * c.q_dim * 4, 4);
++            dbg_dump("d_k", rb_.k, static_cast<size_t>(S) * c.kv_dim * 4, 4);
++            dbg_dump("d_v", rb_.v, static_cast<size_t>(S) * c.kv_dim * 4, 4);
++            dbg_dump("d_rope_cos", rb_.rope_cos, static_cast<size_t>(S) * (c.head_dim / 2) * 4, 4);
++            dbg_dump("d_rope_sin", rb_.rope_sin, static_cast<size_t>(S) * (c.head_dim / 2) * 4, 4);
++        }
++        // QK RMSNorm + M-RoPE (per head, in place)
++        kernels::launch_qk_rmsnorm_mrope_f32(q, rb_.q, rb_.k,
++                                             rb_.q_norm_w[l], rb_.k_norm_w[l],
++                                             rb_.rope_cos, rb_.rope_sin,
++                                             S, c.num_heads, c.num_kv_heads, c.head_dim,
++                                             c.rms_norm_eps);
++        // GQA causal attention (fp32)
++        kernels::launch_gqa_causal_attn_f32(q, rb_.q, rb_.k, rb_.v, rb_.attn_out,
++                                            S, c.num_heads, c.num_kv_heads, c.head_dim,
++                                            attn_scale, true);
++        if (l == 0) dbg_dump("d_attn_out", rb_.attn_out, static_cast<size_t>(S) * c.q_dim * 4, 4);
++        // o_proj: attn_out fp32 -> rotate -> gemm (f32 x i8 weight) -> proj_out
++        kernels::launch_convrot_rotate_f32(q, rb_.attn_out, rb_.arot_f32, S, c.q_dim, gs);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.o_proj[l].qweight, rb_.o_proj[l].w_scale,
++                                     rb_.proj_out, S, c.hidden_size, c.q_dim);
++        kernels::launch_residual_add_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
++        if (l == 0) {
++            dbg_dump("d_proj_out_attn", rb_.proj_out, static_cast<size_t>(S) * c.hidden_size * 4, 4);
++            dbg_dump("d_hidden_after_attn_res", rb_.hidden_f32, static_cast<size_t>(S) * c.hidden_size * 4, 4);
++        }
++
++        // post-attn layernorm -> rotate -> gate/up gemm
++        kernels::launch_rmsnorm_f32_convrot_f32(
++            q, rb_.hidden_f32, rb_.post_attn_ln_w[l], rb_.arot_f32,
++            S, c.hidden_size, gs, c.rms_norm_eps);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.gate_proj[l].qweight, rb_.gate_proj[l].w_scale,
++                                     rb_.mlp_gate, S, c.intermediate_size, c.hidden_size);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.up_proj[l].qweight, rb_.up_proj[l].w_scale,
++                                     rb_.mlp_up, S, c.intermediate_size, c.hidden_size);
++        if (l == 0) {
++            dbg_dump("d_mlp_gate", rb_.mlp_gate, static_cast<size_t>(S) * c.intermediate_size * 4, 4);
++            dbg_dump("d_mlp_up", rb_.mlp_up, static_cast<size_t>(S) * c.intermediate_size * 4, 4);
++        }
++        // swiglu -> rotate -> down_proj gemm -> residual
++        kernels::launch_swiglu_convrot_f32(q, rb_.mlp_gate, rb_.mlp_up, rb_.arot_f32,
++                                           S, c.intermediate_size, gs);
++        kernels::launch_gemm_f32_i8w(q, rb_.arot_f32, rb_.down_proj[l].qweight, rb_.down_proj[l].w_scale,
++                                     rb_.proj_out, S, c.hidden_size, c.intermediate_size);
++        kernels::launch_residual_add_f32(q, rb_.hidden_f32, rb_.proj_out, S, c.hidden_size);
++        if (stop_after_layer == l) break;
+     }
+ 
+-    // final hidden -> bf16 on host
++    // final hidden -> bf16 on host (matches xuan EncodeResult) AND fp32 host
++    // (phase 26: gold is fp32 — compare fp32-to-fp32 for the parity number).
+     const size_t total = static_cast<size_t>(S) * c.hidden_size;
+-    kernels::launch_f32_to_bf16(q, rb_.hidden_f32, rb_.proj_out, total);
++    // phase 26: drain the queue BEFORE host-visible copies; the host std::vector
++    // pointers are not USM, so we copy only after the device work is complete.
++    kernels::launch_f32_to_bf16(q, rb_.hidden_f32, rb_.norm_buf, total);  // bf16 copy via the (legacy) norm_buf
++    q.wait();
++    out.hidden_f32.resize(total);
++    q.memcpy(out.hidden_f32.data(), rb_.hidden_f32, total * 4);
+     out.hidden_bf16.resize(total);
+-    q.memcpy(out.hidden_bf16.data(), rb_.proj_out, total * 2);
++    q.memcpy(out.hidden_bf16.data(), rb_.norm_buf, total * 2);
+     q.wait();
+     out.seq_len = S;
+     out.hidden_size = c.hidden_size;
+diff -ruN a/xpu-qwen3vl-encoder/src/sycl_kernels.cpp b/xpu-qwen3vl-encoder/src/sycl_kernels.cpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 13:31:13.997005241 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.cpp	2026-12-23 14:46:43.383740670 +0000
+@@ -1,4 +1,16 @@
+-// sycl_kernels.cpp — Qwen3-VL text encoder SYCL kernel bodies (Intel XPU prototype).
++// sycl_kernels.cpp — Qwen3-VL text encoder SYCL kernel bodies (phase 26).
++//
++// Correctness-first scalar SYCL for the REAL MiniMax-H3 TE weights:
++//   * ConvRot = REGULAR Hadamard (comfy-kitchen / xuan had4_f32):
++//       h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]]
++//       H(gs) = h4 kron h4 ... (log4(gs) times) / sqrt(gs),  gs in {64,256}
++//     applied as a 4-point butterfly at strides 1,4(,16(,64)) — equals x @ H.
++//     The phase-25 prototype used an unnormalised Sylvester (Walsh) butterfly,
++//     which is the WRONG orthogonal transform for these weights.
++//   * fp32 activation stream (ComfyUI gold: int8 linear out_dtype = x.dtype =
++//     fp32; RMSNorm, RoPE, SDPA all fp32).
++//   * no 16384-element stack buffer: quantize kernels recompute the rotated
++//     value per group on the fly (pass 1 absmax, pass 2 quantize).
+ #include "sycl_kernels.hpp"
+ 
+ #include <bit>
+@@ -11,40 +23,51 @@
+ using namespace sycl;
+ 
+ namespace {
+-// Hadamard ConvRot (Walsh-Hadamard) over a group of `gs` elements, in place,
+-// purely register/LDS-free per element via recursive butterfly. Orthogonal &
+-// involutory: H(H(x)) == x. Matches xuan's convrot_quant.hip & comfy-kitchen.
+-void hadamard_convrot_inplace(float* data, int32_t len, int32_t group_size) {
+-    // len must be a multiple of group_size; process group by group.
+-    for (int32_t g = 0; g < len; g += group_size) {
+-        float* d = data + g;
+-        // iterative butterfly: stride 1,2,4,... group_size/2
+-        for (int32_t stride = 1; stride < group_size; stride <<= 1) {
+-            for (int32_t i = 0; i < group_size; i += stride * 2) {
+-                for (int32_t j = 0; j < stride; ++j) {
+-                    float a = d[i + j];
+-                    float b = d[i + j + stride];
+-                    d[i + j] = a + b;
+-                    d[i + j + stride] = a - b;
+-                }
++
++// Apply the regular-Hadamard 4x4 core to (a0,a1,a2,a3) — rows of h4.
++inline void had4(float& a0, float& a1, float& a2, float& a3) {
++    const float s = a0 + a1 + a2 + a3;
++    const float o0 = s - 2.0f * a3;
++    const float o1 = s - 2.0f * a2;
++    const float o2 = s - 2.0f * a1;
++    const float o3 = s - 2.0f * a0;
++    a0 = o0; a1 = o1; a2 = o2; a3 = o3;
++}
++
++// Regular Hadamard of size 64 or 256 via 4-point butterflies at strides
++// 1, 4, 16 and (for 256) 64, normalized by 1/sqrt(gs).
++template <int GS>
++inline void convrot_group_inplace(float* x) {
++    constexpr int kLevels = (GS == 256) ? 4 : 3;   // 4^1=4 ... 4^4=256
++    int stride = 1;
++    for (int lv = 0; lv < kLevels; ++lv) {
++        const int blk = stride * 4;
++        for (int base = 0; base < GS; base += blk) {
++            for (int off = 0; off < stride; ++off) {
++                float a0 = x[base + off];
++                float a1 = x[base + off + stride];
++                float a2 = x[base + off + 2 * stride];
++                float a3 = x[base + off + 3 * stride];
++                had4(a0, a1, a2, a3);
++                x[base + off] = a0;
++                x[base + off + stride] = a1;
++                x[base + off + 2 * stride] = a2;
++                x[base + off + 3 * stride] = a3;
+             }
+         }
++        stride *= 4;
+     }
++    const float norm = (GS == 256) ? 0.0625f : 0.125f;  // 1/sqrt(GS)
++    for (int i = 0; i < GS; ++i) x[i] *= norm;
+ }
+ 
+-float round_bf16(float v) {
+-    // round to nearest even bf16 (xuan cpu_ref::round_bf16)
+-    const uint32_t u = std::bit_cast<uint32_t>(v);
+-    const uint32_t mask = 0x7FFF0000u;
+-    const uint32_t round_bit = 0x00008000u;
+-    uint32_t r = u + round_bit;
+-    if ((r & mask) < (u & mask)) r = u;  // overflowed into sign/exp -> keep
+-    // ties-to-even: if the dropped bits are exactly half, round to even
+-    uint32_t dropped = r & 0x0000FFFFu;
+-    if (dropped == 0x00008000u) r &= ~0x0000FFFFu;  // clear -> even (LSB of kept = 0)
+-    // note: simplified; sufficient for prototype parity at 1e-3 relL2
+-    return std::bit_cast<float>(r & mask);
++// int8 rintf+clamp (matches comfy-kitchen _round_int8: rintf, clamp [-127,127]).
++inline int8_t q_i8(float v, float inv_scale) {
++    float q = std::rint(v * inv_scale);
++    q = std::fmin(std::fmax(q, -127.0f), 127.0f);
++    return static_cast<int8_t>(static_cast<int>(q));
+ }
++
+ }  // namespace
+ 
+ // ===========================================================================
+@@ -56,7 +79,7 @@
+     const int64_t numel = static_cast<int64_t>(S) * hidden_size;
+     for_each_1d(q, numel, [=](int64_t g, int64_t /*total*/) {
+         const int32_t s = static_cast<int32_t>(g / hidden_size);
+-        const int32_t d = static_cast<int32_t>(g - s * hidden_size);
++        const int32_t d = static_cast<int32_t>(g - static_cast<int64_t>(s) * hidden_size);
+         const int32_t tok = token_ids[s];
+         float v = 0.0f;
+         if (tok >= 0 && tok < vocab_size) {
+@@ -67,295 +90,374 @@
+ }
+ 
+ // ===========================================================================
+-// rmsnorm_f32_convrot_quant_i8 (fused)
++// rmsnorm_f32_convrot_quant_i8 (fused; fp32 stream, regular Hadamard gs)
++//   1 work-item per row (S is small in phase 26: 7..32 tokens).
+ // ===========================================================================
+ void launch_rmsnorm_f32_convrot_quant_i8(queue& q,
+     const float* x_f32, const __hip_bfloat16* norm_w,
+     int8_t* out_q_i8, float* out_scale_f32,
+     int32_t S, int32_t K, int32_t group_size, float eps, bool /*tiled_a*/) {
+-    // Per row: rmsnorm (fp32) -> Hadamard ConvRot -> rowwise int8 quant.
+-    // One thread per row; K is small (<= intermediate), fine for correctness.
+-    for_each_1d(q, S, [=](int64_t g, int64_t /*total*/) {
+-        const int32_t s = static_cast<int32_t>(g);
+-        const float* x = x_f32 + static_cast<size_t>(s) * K;
+-        // rmsnorm
++    for_each_1d(q, S, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi);
++        const float* x = x_f32 + static_cast<int64_t>(s) * K;
+         float sum_sq = 0.0f;
+         for (int32_t d = 0; d < K; ++d) {
+-            float v = static_cast<float>(x[d]) * static_cast<float>(norm_w[d]);
++            const float v = x[d];
+             sum_sq += v * v;
+         }
+-        float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(K) + eps);
+-        // normalized + Hadamard ConvRot into a local buffer (K up to ~11008; stack ok)
+-        // Use heap-free fixed max via std::vector is not allowed in device lambda;
+-        // instead process in place on a stack array sized at compile-time max.
+-        // We cap K at 16384 for the prototype stack buffer.
+-        float buf[16384];
+-        if (K > 16384) return;  // guard; real build should heap-alloc or tile
+-        float max_abs = 0.0f;
+-        for (int32_t d = 0; d < K; ++d) {
+-            float v = static_cast<float>(x[d]) * static_cast<float>(norm_w[d]) * rstd;
+-            buf[d] = v;
++        const float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(K) + eps);
++        int8_t* qrow = out_q_i8 + static_cast<int64_t>(s) * K;
++        const int32_t ng = K / group_size;
++        float row_max = 0.0f;
++        float gq[256];
++        // pass 1: row absmax of the normalized+rotated values
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) {
++                gq[i] = x[base + i] * rstd * static_cast<float>(norm_w[base + i]);
++            }
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) row_max = std::fmax(row_max, std::fabs(gq[i]));
+         }
+-        hadamard_convrot_inplace(buf, K, group_size);
+-        for (int32_t d = 0; d < K; ++d) {
+-            float av = std::fabs(buf[d]);
+-            if (av > max_abs) max_abs = av;
++        const float row_scale = std::fmax(row_max / 127.0f, 1e-30f);
++        out_scale_f32[s] = row_scale;
++        const float inv = 1.0f / row_scale;
++        // pass 2: quantize
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) {
++                gq[i] = x[base + i] * rstd * static_cast<float>(norm_w[base + i]);
++            }
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) qrow[base + i] = q_i8(gq[i], inv);
+         }
+-        float row_scale = max_abs / 127.0f;
+-        if (row_scale < 1e-30f) row_scale = 1e-30f;
++    });
++}
++
++// ===========================================================================
++// convrot_quant_i8_f32: fp32 x [S, K] -> regular Hadamard -> rowwise int8
++// ===========================================================================
++void launch_convrot_quant_i8_f32(queue& q,
++    const float* x_f32, int8_t* out_q_i8, float* out_scale_f32,
++    int32_t S, int32_t K, int32_t group_size, bool /*tiled_a*/) {
++    for_each_1d(q, S, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi);
++        const float* x = x_f32 + static_cast<int64_t>(s) * K;
++        int8_t* qrow = out_q_i8 + static_cast<int64_t>(s) * K;
++        const int32_t ng = K / group_size;
++        float row_max = 0.0f;
++        float gq[256];
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) gq[i] = x[base + i];
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) row_max = std::fmax(row_max, std::fabs(gq[i]));
++        }
++        const float row_scale = std::fmax(row_max / 127.0f, 1e-30f);
+         out_scale_f32[s] = row_scale;
+-        float inv_scale = 1.0f / row_scale;
+-        int8_t* qrow = out_q_i8 + static_cast<size_t>(s) * K;
+-        for (int32_t d = 0; d < K; ++d) {
+-            int q = static_cast<int>(std::rintf(buf[d] * inv_scale));
+-            if (q < -127) q = -127;
+-            if (q > 127) q = 127;
+-            qrow[d] = static_cast<int8_t>(q);
++        const float inv = 1.0f / row_scale;
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) gq[i] = x[base + i];
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) qrow[base + i] = q_i8(gq[i], inv);
+         }
+     });
+ }
+ 
+ // ===========================================================================
+-// gemm_i8_bf16 : y[M,N] = (a_i8[M,K] * a_scale[M]) x (w_i8[N,K] * w_scale[N])
+-//   Weight already Hadamard-rotated; activation rotated on the fly per row.
+-//   Output bf16, fp32 acc.
++// gemm_i8_f32: y[M,N] fp32 = (a_i8[M,K]*a_scale[M]) x (w_i8[N,K]*w_scale[N])
++//   work-item = one output element (m,n); K-dot in fp32.
++//   Activation ALREADY rotated+quantized; weight ALREADY rotated.
+ // ===========================================================================
+-void launch_gemm_i8_bf16(queue& q,
++void launch_gemm_i8_f32(queue& q,
+     const int8_t* a_i8, const float* a_scale,
+     const int8_t* w_i8, const float* w_scale,
+-    __hip_bfloat16* y_bf16,
+-    int32_t M, int32_t N, int32_t K, bool /*tiled_a*/) {
+-    // One thread per output row (M). For each row: Hadamard-rotate a, then dot
+-    // with each weight row. Correct-first scalar; B70 build should use
+-    // joint_matrix bf16/int8 WMMA or oneDNN matmul.
+-    for_each_1d(q, M, [=](int64_t g, int64_t /*total*/) {
+-        const int32_t m = static_cast<int32_t>(g);
+-        const int8_t* arow = a_i8 + static_cast<size_t>(m) * K;
+-        float scale_a = a_scale[m];
+-        // Rotate activation row once into a stack buffer.
+-        float arot[16384];
+-        if (K > 16384) return;
+-        for (int32_t d = 0; d < K; ++d) arot[d] = static_cast<float>(arow[d]);
+-        hadamard_convrot_inplace(arot, K, 64);  // prototype: fixed gs=64
+-        __hip_bfloat16* yrow = y_bf16 + static_cast<size_t>(m) * N;
+-        for (int32_t n = 0; n < N; ++n) {
+-            const int8_t* wrow = w_i8 + static_cast<size_t>(n) * K;
+-            float acc = 0.0f;
+-            for (int32_t d = 0; d < K; ++d) {
+-                acc += arot[d] * static_cast<float>(wrow[d]);
++    float* y_f32,
++    int32_t M, int32_t N, int32_t K) {
++    const int64_t total = static_cast<int64_t>(M) * N;
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int32_t m = static_cast<int32_t>(g / N);
++        const int32_t n = static_cast<int32_t>(g - static_cast<int64_t>(m) * N);
++        const int8_t* arow = a_i8 + static_cast<int64_t>(m) * K;
++        const int8_t* wrow = w_i8 + static_cast<int64_t>(n) * K;
++        float acc = 0.0f;
++        for (int32_t d = 0; d < K; ++d) {
++            acc += static_cast<float>(arow[d]) * static_cast<float>(wrow[d]);
++        }
++        y_f32[g] = acc * (a_scale[m] * w_scale[n]);
++    });
++}
++
++// ===========================================================================
++// phase 26 gold-faithful path
++// ===========================================================================
++// rmsnorm (fp32) -> regular Hadamard ConvRot -> out_rot [S,K] fp32 (1 work-item
++// per row; no stack cap — per-group array of gs floats only).
++void launch_rmsnorm_f32_convrot_f32(queue& q,
++    const float* x_f32, const __hip_bfloat16* norm_w, float* out_rot_f32,
++    int32_t S, int32_t K, int32_t group_size, float eps) {
++    for_each_1d(q, S, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi);
++        const float* x = x_f32 + static_cast<int64_t>(s) * K;
++        float* o = out_rot_f32 + static_cast<int64_t>(s) * K;
++        float sum_sq = 0.0f;
++        for (int32_t d = 0; d < K; ++d) sum_sq += x[d] * x[d];
++        const float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(K) + eps);
++        const int32_t ng = K / group_size;
++        float gq[256];
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i)
++                gq[i] = x[base + i] * rstd * static_cast<float>(norm_w[base + i]);
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) o[base + i] = gq[i];
++        }
++    });
++}
++
++void launch_convrot_rotate_f32(queue& q,
++    const float* x_f32, float* out_rot_f32,
++    int32_t S, int32_t K, int32_t group_size) {
++    for_each_1d(q, S, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi);
++        const float* x = x_f32 + static_cast<int64_t>(s) * K;
++        float* o = out_rot_f32 + static_cast<int64_t>(s) * K;
++        const int32_t ng = K / group_size;
++        float gq[256];
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) gq[i] = x[base + i];
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) o[base + i] = gq[i];
++        }
++    });
++}
++
++void launch_swiglu_convrot_f32(queue& q,
++    const float* gate_f32, const float* up_f32, float* out_rot_f32,
++    int32_t S, int32_t I, int32_t group_size) {
++    for_each_1d(q, S, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi);
++        const float* grow = gate_f32 + static_cast<int64_t>(s) * I;
++        const float* urow = up_f32 + static_cast<int64_t>(s) * I;
++        float* o = out_rot_f32 + static_cast<int64_t>(s) * I;
++        const int32_t ng = I / group_size;
++        float gq[256];
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) {
++                const float gv = grow[base + i];
++                gq[i] = (gv / (1.0f + std::exp(-gv))) * urow[base + i];
+             }
+-            acc *= (scale_a * w_scale[n]);
+-            yrow[n] = static_cast<__hip_bfloat16>(acc);
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) o[base + i] = gq[i];
+         }
+     });
+ }
+ 
++// y[m,n] = sum_k a_f32[m,k] * (float(w_i8[n,k]) * w_scale[n])
++// (== linear(x, dequant(w)) when a_f32 = x @ H and w is the rotated weight).
++void launch_gemm_f32_i8w(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K) {
++    const int64_t total = static_cast<int64_t>(M) * N;
++    for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int32_t m = static_cast<int32_t>(g / N);
++        const int32_t n = static_cast<int32_t>(g - static_cast<int64_t>(m) * N);
++        const float* arow = a_f32 + static_cast<int64_t>(m) * K;
++        const int8_t* wrow = w_i8 + static_cast<int64_t>(n) * K;
++        float acc = 0.0f;
++        for (int32_t d = 0; d < K; ++d) acc += arow[d] * static_cast<float>(wrow[d]);
++        y_f32[g] = acc * w_scale[n];
++    });
++}
++
+ // ===========================================================================
+-// qk_rmsnorm_mrope_bf16 : per-head QK rmsnorm + 3D M-RoPE (split-half,
+-//   interleaved, sections mrope_section) in place.
++// qk_rmsnorm_mrope_f32: per-head QK RMSNorm (fp32) + 3D M-RoPE (split-half,
++//   interleaved). q [S, H*D] and k [S, KVH*D] fp32, in place.
++//   ComfyUI: RMSNorm over D with weight (bf16→f32); apply_rope split-half:
++//     out[d]      = x[d]*cos[d] - x[d+half]*sin[d]
++//     out[d+half] = x[d]*sin[d] + x[d+half]*cos[d]
++//   (cos/sin tables [S, half] = cos/sin of freq idx d).
+ // ===========================================================================
+-void launch_qk_rmsnorm_mrope_bf16(queue& q,
+-    __hip_bfloat16* q_bf16, __hip_bfloat16* k_bf16,
++static void qk_rmsnorm_mrope_impl(queue& q,
++    float* x_f32, int32_t rows, int32_t nheads, int32_t head_dim,
++    const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32, float eps) {
++    const int32_t half = head_dim / 2;
++    const int64_t jobs = static_cast<int64_t>(rows) * nheads;
++    for_each_1d(q, jobs, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi / nheads);
++        const int32_t h = static_cast<int32_t>(gi - static_cast<int64_t>(s) * nheads);
++        float* xh = x_f32 + (static_cast<int64_t>(s) * nheads + h) * head_dim;
++        float sum_sq = 0.0f;
++        for (int32_t d = 0; d < head_dim; ++d) sum_sq += xh[d] * xh[d];
++        const float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(head_dim) + eps);
++        const float* c = cos_f32 + static_cast<int64_t>(s) * half;
++        const float* sn = sin_f32 + static_cast<int64_t>(s) * half;
++        for (int32_t d = 0; d < half; ++d) {
++            const float x0 = xh[d] * rstd * static_cast<float>(norm_w[d]);
++            const float x1 = xh[d + half] * rstd * static_cast<float>(norm_w[d + half]);
++            const float c0 = c[d], s0 = sn[d];
++            xh[d] = x0 * c0 - x1 * s0;
++            xh[d + half] = x0 * s0 + x1 * c0;
++        }
++    });
++}
++
++void launch_qk_rmsnorm_mrope_f32(queue& q,
++    float* q_f32, float* k_f32,
+     const __hip_bfloat16* q_norm_w, const __hip_bfloat16* k_norm_w,
+     const float* cos_f32, const float* sin_f32,
+     int32_t S, int32_t num_heads, int32_t num_kv_heads, int32_t head_dim,
+-    float eps, const std::vector<int32_t>& mrope_section) {
+-    const int32_t half = head_dim / 2;
+-    // rmsnorm per head, then apply rope. One thread per (s, head, half-dim pair).
+-    const int64_t jobs = static_cast<int64_t>(S) * num_heads * half;
+-    for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+-        const int32_t s = static_cast<int32_t>(g / (num_heads * half));
+-        const int32_t rem = static_cast<int32_t>(g - s * num_heads * half);
+-        const int32_t h = rem / half;
+-        const int32_t pair = rem % half;
+-        // determine if this head is a KV head (for k) — we process q and k
+-        // in separate passes via two jobs spaces is cleaner; here do q only,
+-        // caller launches twice. Simplify: this kernel does q AND k by also
+-        // accepting a flag. We'll instead process q here; k done by a second
+-        // call with different base pointers. To keep single launch, process q
+-        // when h < num_heads and k when h >= num_heads is wrong (dim differs).
+-        // Simplest correct: this kernel handles Q only; K handled identically
+-        // by caller launching with k buffers. (See host code.)
+-        (void)h; (void)pair;
+-    });
+-    // NOTE: host splits into two launches (q then k). Kept signature for that.
+-    (void)q_bf16; (void)k_bf16; (void)q_norm_w; (void)k_norm_w;
+-    (void)cos_f32; (void)sin_f32; (void)eps; (void)mrope_section;
++    float eps) {
++    qk_rmsnorm_mrope_impl(q, q_f32, S, num_heads, head_dim, q_norm_w, cos_f32, sin_f32, eps);
++    qk_rmsnorm_mrope_impl(q, k_f32, S, num_kv_heads, head_dim, k_norm_w, cos_f32, sin_f32, eps);
+ }
+ 
+ // ===========================================================================
+ // build_mrope_cos_sin_f32 : 3D M-RoPE tables [S, head_dim/2]
+-//   position_ids [3, S]; section sizes [sec0, sec1, sec2]; theta.
+-//   Matches ComfyUI precompute_freqs_cis (interleaved split-half).
++//   pos [3, S] (device).  ComfyUI interleaved mrope:
++//     freqs = inv_freq * pos[0]   (T default, inv_freq[i] = theta^(-2i/D))
++//     freqs_inter[..., idx] = freqs[1][idx]  for idx = slice(1, sec1*3, 3)
++//     freqs_inter[..., idx] = freqs[2][idx]  for idx = slice(2, sec2*3, 3)
++//   cos/sin = cos/sin(freqs_inter)  (half = D/2 entries)
+ // ===========================================================================
+ void launch_build_mrope_cos_sin_f32(queue& q,
+     const int64_t* position_ids_3xs,
+     float* cos_out, float* sin_out,
+     int32_t S, int32_t head_dim, float rope_theta,
+-    int32_t sec0, int32_t sec1, int32_t sec2, bool /*interleaved*/) {
++    int32_t sec0, int32_t sec1, int32_t sec2, bool interleaved) {
+     const int32_t half = head_dim / 2;
+     const int64_t numel = static_cast<int64_t>(S) * half;
+     for_each_1d(q, numel, [=](int64_t g, int64_t /*total*/) {
+         const int32_t s = static_cast<int32_t>(g / half);
+-        const int32_t d = static_cast<int32_t>(g - s * half);
+-        // Determine which 3D section this dim belongs to.
+-        int32_t pos_idx = 0;
+-        int64_t pos_val = 0;
+-        if (d < sec0) { pos_idx = 0; pos_val = position_ids_3xs ? position_ids_3xs[s] : s; }
+-        else if (d < sec0 + sec1) { pos_idx = 1; pos_val = position_ids_3xs ? position_ids_3xs[S + s] : s; }
+-        else { pos_idx = 2; pos_val = position_ids_3xs ? position_ids_3xs[2 * S + s] : s; }
+-        // inv_freq for this dim within its section: 1 / theta^(2i/dim_section)
+-        int32_t d_in_sec = d;
+-        int32_t sec_dim = sec0;
+-        if (pos_idx == 1) { d_in_sec = d - sec0; sec_dim = sec1; }
+-        else if (pos_idx == 2) { d_in_sec = d - sec0 - sec1; sec_dim = sec2; }
+-        float inv_freq = 1.0f / std::pow(rope_theta, static_cast<float>(2 * (d_in_sec / 2)) / static_cast<float>(sec_dim));
+-        float angle = static_cast<float>(pos_val) * inv_freq;
+-        cos_out[g] = std::cos(angle);
+-        sin_out[g] = std::sin(angle);
++        const int32_t d = static_cast<int32_t>(g - static_cast<int64_t>(s) * half);
++        int32_t axis = 0;
++        if (position_ids_3xs) {
++            if (interleaved) {
++                const int32_t mod3 = d % 3;
++                if (mod3 == 1 && d < sec1 * 3) axis = 1;
++                else if (mod3 == 2 && d < sec2 * 3) axis = 2;
++            } else {
++                if (d >= sec0 && d < sec0 + sec1) axis = 1;
++                else if (d >= sec0 + sec1 && d < sec0 + sec1 + sec2) axis = 2;
++            }
++        }
++        const int64_t pos = position_ids_3xs ? position_ids_3xs[static_cast<int64_t>(axis) * S + s] : s;
++        const float inv_freq = 1.0f / std::pow(rope_theta, static_cast<float>(2 * d) / static_cast<float>(head_dim));
++        const float ang = static_cast<float>(pos) * inv_freq;
++        cos_out[g] = std::cos(ang);
++        sin_out[g] = std::sin(ang);
+     });
+ }
+ 
+ // ===========================================================================
+-// gqa_causal_attn_wmma_bf16 : scalar correct-first GQA causal attention.
+-//   fp32 acc, online softmax. B70 build: replace with joint_matrix WMMA + block
+-//   tiling / ESIMD.
+-// ===========================================================================
+-void launch_gqa_causal_attn_wmma_bf16(queue& q,
+-    const __hip_bfloat16* q_bf16, const __hip_bfloat16* k_bf16,
+-    const __hip_bfloat16* v_bf16, __hip_bfloat16* out_bf16,
+-    int32_t S, int32_t num_heads, int32_t num_kv_heads, float scale, bool causal) {
+-    const int32_t head_dim = 128;
++// gqa_causal_attn_f32 : scalar fp32 GQA causal attention (online softmax).
++//   work-item = one (s, h, d) output element; loops over t <= s.
++// ===========================================================================
++void launch_gqa_causal_attn_f32(queue& q,
++    const float* q_f32, const float* k_f32, const float* v_f32, float* out_f32,
++    int32_t S, int32_t num_heads, int32_t num_kv_heads, int32_t head_dim,
++    float scale, bool causal) {
+     const int32_t gqa_ratio = num_heads / num_kv_heads;
+     const int64_t numel = static_cast<int64_t>(S) * num_heads * head_dim;
+     for_each_1d(q, numel, [=](int64_t g, int64_t /*total*/) {
+-        const int32_t s = static_cast<int32_t>(g / (num_heads * head_dim));
+-        const int32_t rem = static_cast<int32_t>(g - s * num_heads * head_dim);
+-        const int32_t h = rem / head_dim;
+-        const int32_t d = rem % head_dim;
++        const int32_t s = static_cast<int32_t>(g / (static_cast<int64_t>(num_heads) * head_dim));
++        const int64_t rem = g - static_cast<int64_t>(s) * num_heads * head_dim;
++        const int32_t h = static_cast<int32_t>(rem / head_dim);
++        const int32_t d = static_cast<int32_t>(rem % head_dim);
+         const int32_t kv_h = h / gqa_ratio;
+-        float m_i = -1e30f, l_i = 0.0f, acc = 0.0f;
+-        for (int32_t t = 0; t <= s; ++t) {  // causal
++        const int32_t t_end = causal ? (s + 1) : S;
++        const float* qrow = q_f32 + (static_cast<int64_t>(s) * num_heads + h) * head_dim;
++        float m_i = -1e30f;
++        for (int32_t t = 0; t < t_end; ++t) {
+             float s_val = 0.0f;
+-            for (int32_t dd = 0; dd < head_dim; ++dd) {
+-                s_val += static_cast<float>(q_bf16[static_cast<size_t>(s) * num_heads * head_dim + h * head_dim + dd]) *
+-                         static_cast<float>(k_bf16[static_cast<size_t>(t) * num_kv_heads * head_dim + kv_h * head_dim + dd]);
+-            }
+-            s_val *= scale;
+-            float m_new = std::fmax(m_i, s_val);
+-            if (m_new > m_i) {
+-                float alpha = std::exp(m_i - m_new);
+-                l_i *= alpha; acc *= alpha; m_i = m_new;
+-            }
+-            float p = std::exp(s_val - m_i);
++            const float* krow = k_f32 + (static_cast<int64_t>(t) * num_kv_heads + kv_h) * head_dim;
++            for (int32_t dd = 0; dd < head_dim; ++dd) s_val += qrow[dd] * krow[dd];
++            m_i = std::fmax(m_i, s_val * scale);
++        }
++        float l_i = 0.0f;
++        float acc = 0.0f;
++        for (int32_t t = 0; t < t_end; ++t) {
++            const float* krow = k_f32 + (static_cast<int64_t>(t) * num_kv_heads + kv_h) * head_dim;
++            float s_val = 0.0f;
++            for (int32_t dd = 0; dd < head_dim; ++dd) s_val += qrow[dd] * krow[dd];
++            const float p = std::exp(s_val * scale - m_i);
+             l_i += p;
+-            acc += p * static_cast<float>(v_bf16[static_cast<size_t>(t) * num_kv_heads * head_dim + kv_h * head_dim + d]);
++            acc += p * v_f32[(static_cast<int64_t>(t) * num_kv_heads + kv_h) * head_dim + d];
+         }
+-        float inv_l = (l_i > 0.0f) ? (1.0f / l_i) : 0.0f;
+-        out_bf16[g] = static_cast<__hip_bfloat16>(acc * inv_l);
++        out_f32[g] = acc / l_i;
+     });
+ }
+ 
+ // ===========================================================================
+-// swiglu_convrot_quant_i8 : silu(gate)*up -> ConvRot -> int8 quant
++// swiglu_convrot_quant_i8 : silu(gate)*up -> regular Hadamard -> int8 quant
+ // ===========================================================================
+ void launch_swiglu_convrot_quant_i8(queue& q,
+-    const __hip_bfloat16* gate_bf16, const __hip_bfloat16* up_bf16,
++    const float* gate_f32, const float* up_f32,
+     int8_t* out_q_i8, float* out_scale_f32,
+     int32_t S, int32_t I, int32_t group_size, bool /*tiled_a*/) {
+-    // One thread per row; gate/up [S, I]
+-    for_each_1d(q, S, [=](int64_t g, int64_t /*total*/) {
+-        const int32_t s = static_cast<int32_t>(g);
+-        const __hip_bfloat16* grow = gate_bf16 + static_cast<size_t>(s) * I;
+-        const __hip_bfloat16* urow = up_bf16 + static_cast<size_t>(s) * I;
+-        float buf[16384];
+-        if (I > 16384) return;
+-        float max_abs = 0.0f;
+-        for (int32_t d = 0; d < I; ++d) {
+-            float gv = static_cast<float>(grow[d]);
+-            float uv = static_cast<float>(urow[d]);
+-            float sv = gv / (1.0f + std::exp(-gv));  // silu
+-            buf[d] = sv * uv;
+-            float av = std::fabs(buf[d]);
+-            if (av > max_abs) max_abs = av;
+-        }
+-        hadamard_convrot_inplace(buf, I, group_size);
+-        max_abs = 0.0f;
+-        for (int32_t d = 0; d < I; ++d) {
+-            float av = std::fabs(buf[d]);
+-            if (av > max_abs) max_abs = av;
++    for_each_1d(q, S, [=](int64_t gi, int64_t /*total*/) {
++        const int32_t s = static_cast<int32_t>(gi);
++        const float* grow = gate_f32 + static_cast<int64_t>(s) * I;
++        const float* urow = up_f32 + static_cast<int64_t>(s) * I;
++        int8_t* qrow = out_q_i8 + static_cast<int64_t>(s) * I;
++        const int32_t ng = I / group_size;
++        float row_max = 0.0f;
++        float gq[256];
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) {
++                const float gv = grow[base + i];
++                const float uv = urow[base + i];
++                gq[i] = (gv / (1.0f + std::exp(-gv))) * uv;   // silu(gate)*up
++            }
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) row_max = std::fmax(row_max, std::fabs(gq[i]));
+         }
+-        float row_scale = max_abs / 127.0f;
+-        if (row_scale < 1e-30f) row_scale = 1e-30f;
++        const float row_scale = std::fmax(row_max / 127.0f, 1e-30f);
+         out_scale_f32[s] = row_scale;
+-        float inv_scale = 1.0f / row_scale;
+-        int8_t* qrow = out_q_i8 + static_cast<size_t>(s) * I;
+-        for (int32_t d = 0; d < I; ++d) {
+-            int qq = static_cast<int>(std::rintf(buf[d] * inv_scale));
+-            if (qq < -127) qq = -127;
+-            if (qq > 127) qq = 127;
+-            qrow[d] = static_cast<int8_t>(qq);
++        const float inv = 1.0f / row_scale;
++        for (int32_t g = 0; g < ng; ++g) {
++            const int64_t base = static_cast<int64_t>(g) * group_size;
++            for (int32_t i = 0; i < group_size; ++i) {
++                const float gv = grow[base + i];
++                const float uv = urow[base + i];
++                gq[i] = (gv / (1.0f + std::exp(-gv))) * uv;
++            }
++            if (group_size == 256) convrot_group_inplace<256>(gq);
++            else convrot_group_inplace<64>(gq);
++            for (int32_t i = 0; i < group_size; ++i) qrow[base + i] = q_i8(gq[i], inv);
+         }
+     });
+ }
+ 
+ // ===========================================================================
+-// residual_add_bf16_to_f32 : hidden_f32 += bf16(delta)
++// residual_add_f32 : hidden_f32 += delta (fp32)
+ // ===========================================================================
+-void launch_residual_add_bf16_to_f32(queue& q,
+-    float* hidden_f32, const __hip_bfloat16* delta, int32_t S, int32_t K) {
++void launch_residual_add_f32(queue& q,
++    float* hidden_f32, const float* delta_f32, int32_t S, int32_t K) {
+     const int64_t numel = static_cast<int64_t>(S) * K;
+-    for_each_1d(q, numel, [=](int64_t g, int64_t /*total*/) {
+-        hidden_f32[g] += static_cast<float>(delta[g]);
+-    });
+-}
+-
+-// ===========================================================================
+-// convrot_quant_i8_bf16 : bf16 activation [S, K] -> ConvRot -> rowwise int8
+-// quant -> quant_a/scale.  Phase 18: used by the o_proj fallback (the int8
+-// ConvRot GEMM takes int8 activations; attention output is bf16).
+-// ===========================================================================
+-void launch_convrot_quant_i8_bf16(queue& q,
+-    const __hip_bfloat16* x_bf16, int8_t* out_q_i8, float* out_scale_f32,
+-    int32_t S, int32_t K, int32_t group_size, bool /*tiled_a*/) {
+-    for_each_1d(q, S, [=](int64_t g, int64_t /*total*/) {
+-        const int32_t s = static_cast<int32_t>(g);
+-        const __hip_bfloat16* x = x_bf16 + static_cast<size_t>(s) * K;
+-        float buf[16384];
+-        if (K > 16384) return;  // prototype stack cap (matches the other kernels)
+-        float max_abs = 0.0f;
+-        for (int32_t d = 0; d < K; ++d) buf[d] = static_cast<float>(x[d]);
+-        hadamard_convrot_inplace(buf, K, group_size);
+-        for (int32_t d = 0; d < K; ++d) {
+-            const float av = std::fabs(buf[d]);
+-            if (av > max_abs) max_abs = av;
+-        }
+-        float row_scale = max_abs / 127.0f;
+-        if (row_scale < 1e-30f) row_scale = 1e-30f;
+-        out_scale_f32[s] = row_scale;
+-        const float inv_scale = 1.0f / row_scale;
+-        int8_t* qrow = out_q_i8 + static_cast<size_t>(s) * K;
+-        for (int32_t d = 0; d < K; ++d) {
+-            int v = static_cast<int>(std::rintf(buf[d] * inv_scale));
+-            if (v < -127) v = -127;
+-            if (v > 127) v = 127;
+-            qrow[d] = static_cast<int8_t>(v);
+-        }
+-    });
++    for_each_1d(q, numel, [=](int64_t g, int64_t /*total*/) { hidden_f32[g] += delta_f32[g]; });
+ }
+ 
+ // ===========================================================================
+ // dtype casts
+ // ===========================================================================
+ void launch_f32_to_bf16(queue& q, const float* src, __hip_bfloat16* dst, int64_t n) {
+-    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+-        dst[g] = static_cast<__hip_bfloat16>(src[g]);
+-    });
++    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) { dst[g] = static_cast<__hip_bfloat16>(src[g]); });
+ }
+ void launch_bf16_to_f32(queue& q, const __hip_bfloat16* src, float* dst, int64_t n) {
+-    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+-        dst[g] = static_cast<float>(src[g]);
+-    });
++    for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) { dst[g] = static_cast<float>(src[g]); });
+ }
+ 
+ }  // namespace kernels
+diff -ruN a/xpu-qwen3vl-encoder/src/sycl_kernels.hpp b/xpu-qwen3vl-encoder/src/sycl_kernels.hpp
+--- a/xpu-qwen3vl-encoder/src/sycl_kernels.hpp	2026-12-23 13:31:13.997005241 +0000
++++ b/xpu-qwen3vl-encoder/src/sycl_kernels.hpp	2026-12-23 14:31:18.734859920 +0000
+@@ -1,18 +1,20 @@
+ // sycl_kernels.hpp — Qwen3-VL text encoder SYCL kernels (Intel XPU prototype).
+ //
+-// Kernels mirror xuan's kernels_qwen3vl (Apache-2.0):
+-//   embed_lookup, rmsnorm+ConvRot+INT8-quant, int8 ConvRot GEMM->bf16,
+-//   QK RMSNorm + 3D M-RoPE, GQA causal attention, SwiGLU+ConvRot+quant,
+-//   residual add, M-RoPE cos/sin table build.
++// Phase 26 rewrite for the REAL MiniMax-H3 TE weights
++// (qwen3vl_32b_minimax_h3_int8_convrot.safetensors):
++//   * int8_tensorwise ConvRot with convrot_groupsize = 256 and the REGULAR
++//     Hadamard matrix (comfy-kitchen h4 kron h4 ... / sqrt(gs)), not the
++//     Sylvester/Walsh butterfly the phase-25 prototype used;
++//   * fp32 activation stream (the ComfyUI gold runs the hidden stream in
++//     float32: int8 linear out_dtype = x.dtype = fp32, RMSNorm/RoPE/SDPA fp32);
++//   * no 16384-element stack cap (K up to 25600 — the prototype kernels
++//     silently returned on intermediate_size);
++//   * the QK RMSNorm + M-RoPE kernel is actually implemented (was a no-op);
++//   * gemm no longer double-rotates the activation (the quantize kernel
++//     already rotated it).
+ //
+-// Original code, Apache-2.0. PROTOTYPE: no DPC++ compiler / Arc B70 here,
+-// so NOT compiled. Scalar SYCL for correctness; on B70 replace the GEMM /
+-// attention inner loops with ext::oneapi::experimental::matrix (joint_matrix,
+-// bf16 16x16x16 / 32x64x32) or oneDNN matmul.
+-//
+-// Port rules: kernels receive device pointers only; host pointers are used only
+-// to compute offsets; single kernel launch <= 98,304 work-items (enforced by
+-// batching the 1-D index space at <= 98,304 per launch).
++// Original code, Apache-2.0. Port rules: kernels receive device pointers only;
++// single kernel launch <= 98,304 work-items (for_each_1d batching).
+ #pragma once
+ 
+ #include <sycl/sycl.hpp>
+@@ -50,7 +52,7 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
+-// embed_lookup_bf16_to_f32: token ids [S] -> hidden [S, hidden] (fp32 residual)
++// embed_lookup_bf16_to_f32: token ids [S] -> hidden [S, hidden] (fp32 stream)
+ // ---------------------------------------------------------------------------
+ void launch_embed_lookup_bf16_to_f32(queue& q,
+     const __hip_bfloat16* embed_weight, const int32_t* token_ids,
+@@ -58,10 +60,9 @@
+ 
+ // ---------------------------------------------------------------------------
+ // rmsnorm_f32_convrot_quant_i8:
+-//   x [S, K] (fp32 residual stream, bf16 storage) -> rmsnorm -> H(x) (Hadamard
+-//   ConvRot, group_size) -> rowwise int8 quant (scale = max|.|/127, rintf,
+-//   clamp [-127,127]) -> quant_a [pad(S,128), K] i8 + scale [S] f32.
+-//   Fused: rmsnorm + convrot + quant in one kernel to avoid materialising H(x).
++//   x [S, K] fp32 -> rmsnorm (fp32, weight bf16) -> regular-Hadamard ConvRot
++//   (group_size 64|256, normalized 1/sqrt(gs)) -> rowwise int8 quant
++//   (scale = max|.|/127, rintf, clamp [-127,127]) -> out_q_i8 [S, K] + scale [S].
+ // ---------------------------------------------------------------------------
+ void launch_rmsnorm_f32_convrot_quant_i8(queue& q,
+     const float* x_f32, const __hip_bfloat16* norm_w,
+@@ -69,31 +70,69 @@
+     int32_t S, int32_t K, int32_t group_size, float eps, bool tiled_a);
+ 
+ // ---------------------------------------------------------------------------
+-// gemm_i8_bf16: y = (int8_a [M,K] rowwise scale a_scale[M]) x (int8_w [N,K]
+-//   rowwise scale w_scale[N])  ->  y [M, N] bf16, fp32 acc.
+-//   Weight already Hadamard-rotated; activation rotated on the fly.
++// convrot_quant_i8_f32: x [S, K] fp32 -> regular-Hadamard ConvRot -> rowwise
++//   int8 quant. Used for o_proj (attention output fp32) and after SwiGLU.
++// ---------------------------------------------------------------------------
++void launch_convrot_quant_i8_f32(queue& q,
++    const float* x_f32, int8_t* out_q_i8, float* out_scale_f32,
++    int32_t S, int32_t K, int32_t group_size, bool tiled_a);
++
++// ---------------------------------------------------------------------------
++// gemm_i8_f32: y [M, N] fp32 = (a_i8 [M,K] * a_scale[M]) x (w_i8 [N,K] *
++//   w_scale[N]).  Activation is ALREADY rotated+quantized by the preceding
++//   quantize kernel; weight is already rotated.  fp32 accumulation.
+ // ---------------------------------------------------------------------------
+-void launch_gemm_i8_bf16(queue& q,
++void launch_gemm_i8_f32(queue& q,
+     const int8_t* a_i8, const float* a_scale,
+     const int8_t* w_i8, const float* w_scale,
+-    __hip_bfloat16* y_bf16,
+-    int32_t M, int32_t N, int32_t K, bool tiled_a);
++    float* y_f32,
++    int32_t M, int32_t N, int32_t K);
+ 
+ // ---------------------------------------------------------------------------
+-// qk_rmsnorm_mrope_bf16: per-head QK rmsnorm + 3D M-RoPE (split-half,
+-//   interleaved, sections mrope_section) in place on q [S, q_dim], k [S, kv_dim].
+-//   cos/sin [S, head_dim/2] f32 precomputed by launch_build_mrope_cos_sin_f32.
++// phase 26 gold-faithful path (matches ComfyUI int8_tensorwise with
++// quantize_input=False: the weight is dequantised to fp32, no activation
++// int8 quantisation):
++//   rmsnorm_f32_convrot_f32 : x [S,K] fp32 -> rmsnorm (fp32) -> regular-Hadamard
++//       ConvRot -> out_rot [S,K] fp32.
++//   convrot_rotate_f32      : x [S,K] fp32 -> regular-Hadamard ConvRot -> out.
++//   swiglu_convrot_f32      : silu(gate)*up [S,I] fp32 -> ConvRot -> out fp32.
++//   gemm_f32_i8w            : y [M,N] fp32 = sum_k a_f32[m,k] * (w_i8[n,k] *
++//       w_scale[n]); a is the rotated activation, w is the already-rotated
++//       int8 ConvRot weight.  Algebraically == linear(x, dequant(w)) (fp32).
++// ---------------------------------------------------------------------------
++void launch_rmsnorm_f32_convrot_f32(queue& q,
++    const float* x_f32, const __hip_bfloat16* norm_w, float* out_rot_f32,
++    int32_t S, int32_t K, int32_t group_size, float eps);
++
++void launch_convrot_rotate_f32(queue& q,
++    const float* x_f32, float* out_rot_f32,
++    int32_t S, int32_t K, int32_t group_size);
++
++void launch_swiglu_convrot_f32(queue& q,
++    const float* gate_f32, const float* up_f32, float* out_rot_f32,
++    int32_t S, int32_t I, int32_t group_size);
++
++void launch_gemm_f32_i8w(queue& q,
++    const float* a_f32, const int8_t* w_i8, const float* w_scale,
++    float* y_f32, int32_t M, int32_t N, int32_t K);
++
++// ---------------------------------------------------------------------------
++// qk_rmsnorm_mrope_f32: per-head QK RMSNorm (fp32) + 3D M-RoPE (split-half,
++//   interleaved per ComfyUI precompute_freqs_cis) in place on q [S, q_dim]
++//   and k [S, kv_dim] (fp32 stream).
+ // ---------------------------------------------------------------------------
+-void launch_qk_rmsnorm_mrope_bf16(queue& q,
+-    __hip_bfloat16* q_bf16, __hip_bfloat16* k_bf16,
++void launch_qk_rmsnorm_mrope_f32(queue& q,
++    float* q_f32, float* k_f32,
+     const __hip_bfloat16* q_norm_w, const __hip_bfloat16* k_norm_w,
+     const float* cos_f32, const float* sin_f32,
+     int32_t S, int32_t num_heads, int32_t num_kv_heads, int32_t head_dim,
+-    float eps, const std::vector<int32_t>& mrope_section);
++    float eps);
+ 
+ // ---------------------------------------------------------------------------
+ // build_mrope_cos_sin_f32: cos/sin tables [S, head_dim/2] from position_ids
+-//   [3, S] (or nullptr for 0..S-1). Matches ComfyUI precompute_freqs_cis.
++//   [3, S] (or nullptr for 0..S-1). ComfyUI interleaved M-RoPE semantics:
++//   T freqs by default; axis 1 replaces freq idx % 3 == 1 and idx < sec1*3;
++//   axis 2 replaces idx % 3 == 2 and idx < sec2*3.
+ // ---------------------------------------------------------------------------
+ void launch_build_mrope_cos_sin_f32(queue& q,
+     const int64_t* position_ids_3xs,
+@@ -102,38 +141,28 @@
+     int32_t sec0, int32_t sec1, int32_t sec2, bool interleaved);
+ 
+ // ---------------------------------------------------------------------------
+-// gqa_causal_attn_wmma_bf16: GQA causal flash attention, bf16, fp32 acc.
+-//   q [S, num_heads*head_dim], k/v [S, num_kv_heads*head_dim], out [S, q_dim].
++// gqa_causal_attn_f32: GQA causal attention, fp32 in/out (fp32 softmax,
++//   fp32 accumulation), q [S, H*D], k/v [S, KVH*D], out [S, H*D].
+ // ---------------------------------------------------------------------------
+-void launch_gqa_causal_attn_wmma_bf16(queue& q,
+-    const __hip_bfloat16* q_bf16, const __hip_bfloat16* k_bf16,
+-    const __hip_bfloat16* v_bf16, __hip_bfloat16* out_bf16,
+-    int32_t S, int32_t num_heads, int32_t num_kv_heads, float scale, bool causal);
++void launch_gqa_causal_attn_f32(queue& q,
++    const float* q_f32, const float* k_f32, const float* v_f32, float* out_f32,
++    int32_t S, int32_t num_heads, int32_t num_kv_heads, int32_t head_dim,
++    float scale, bool causal);
+ 
+ // ---------------------------------------------------------------------------
+-// swiglu_convrot_quant_i8: silu(gate)*up [S, I] -> ConvRot -> int8 quant ->
+-//   quant_a + scale. (Used before down_proj.)
++// swiglu_convrot_quant_i8: silu(gate)*up [S, I] fp32 -> regular-Hadamard
++//   ConvRot -> rowwise int8 quant -> quant_a + scale (used before down_proj).
+ // ---------------------------------------------------------------------------
+ void launch_swiglu_convrot_quant_i8(queue& q,
+-    const __hip_bfloat16* gate_bf16, const __hip_bfloat16* up_bf16,
++    const float* gate_f32, const float* up_f32,
+     int8_t* out_q_i8, float* out_scale_f32,
+     int32_t S, int32_t I, int32_t group_size, bool tiled_a);
+ 
+ // ---------------------------------------------------------------------------
+-// residual_add_bf16_to_f32: hidden_f32 [S, K] += bf16(delta) (fp32 acc)
+-// ---------------------------------------------------------------------------
+-void launch_residual_add_bf16_to_f32(queue& q,
+-    float* hidden_f32, const __hip_bfloat16* delta, int32_t S, int32_t K);
+-
++// residual_add_f32: hidden_f32 [S, K] += delta [S, K] (fp32)
+ // ---------------------------------------------------------------------------
+-// o_proj activation helper (phase 18): attention output is bf16 but the int8
+-// ConvRot GEMM takes int8 activations.  Rotate (Hadamard ConvRot) + rowwise
+-// quantize the bf16 activation [S, K] -> int8 [S, K] + per-row f32 scale,
+-// matching the activation quantization the non-XMX fallback path expects.
+-// ---------------------------------------------------------------------------
+-void launch_convrot_quant_i8_bf16(queue& q,
+-    const __hip_bfloat16* x_bf16, int8_t* out_q_i8, float* out_scale_f32,
+-    int32_t S, int32_t K, int32_t group_size, bool tiled_a);
++void launch_residual_add_f32(queue& q,
++    float* hidden_f32, const float* delta_f32, int32_t S, int32_t K);
+ 
+ // ---------------------------------------------------------------------------
+ // dtype casts

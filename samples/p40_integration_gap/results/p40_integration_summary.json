@@ -1,0 +1,42 @@
+{
+  "phase": 40,
+  "item": 123,
+  "b70_tmp": "/tmp/xuan-xpu-p40",
+  "base_snapshot": "xpu/phase27/snapshot (29-module superbuild snapshot) + validated module trees from phases 30/31/34/37/39 (copied into xpu/phase40/work and synced to /tmp/xuan-xpu-p40)",
+  "validated_trees_merged": [
+    "xpu-qwen3vl-encoder (phase39: phase26 gold-faithful + phase36 mmap/ILP + phase38 host tests + NIMNIM TE1 xmx fastpath compile fixes; posix err) ",
+    "xpu-av-vd (phase37: phase15->29 + phase37 stride5 convt1d fix; audio decode fast default off)",
+    "xpu-vae-perf-opt (phase37)",
+    "xpu-video-vae-encode (phase34: phase31 fixes + phase33 + phase34 tiled encode + per-layer lifetime)",
+    "xpu-sparse-attn (phase30 R2 perf2)",
+    "xpu-audio-vae-encode (phase31 lineage driver)"
+  ],
+  "host_build": {
+    "preset": "custom host configure (XPU_BUILD_SYCL=OFF XPU_BUILD_HOST=ON XPU_BUILD_PYTHON=ON XPU_BUILD_TESTS=ON -DXPU_VAE_USE_ONEDNN=OFF)",
+    "result": "rc 0 (all host targets built)",
+    "ctest": "20/20 passed",
+    "te_run_tests": "4/4 PASS (g++ host stub)"
+  },
+  "p40_patches": [
+    "p40_merged_xpu-qwen3vl-encoder.patch",
+    "p40_merged_xpu-av-vd.patch",
+    "p40_merged_xpu-vae-perf-opt.patch",
+    "p40_merged_xpu-video-vae-encode.patch",
+    "p40_merged_xpu-sparse-attn.patch",
+    "p40_merged_xpu-audio-vae-encode.patch",
+    "p40_superbuild_common_sycl_stub.patch",
+    "p40_xpu-longctx_host_dup_const.patch"
+  ],
+  "p40_fixes_needed_to_host_build": [
+    "xpu-superbuild/common/sycl/sycl.hpp host stub: add sycl::exp/sqrt/sin/cos/tanh/pow/log/fmax/fmin + typed USM allocators malloc_device<T>/malloc_host<T>/malloc_shared<T>",
+    "xpu-longctx/src/sycl_kernels.cpp: remove duplicate const on __global params (host stub path)",
+    "xpu-av-vd: oneDNN includes/functions guarded by XPU_AV_VD_USE_ONEDNN (default OFF) -> scalar fallback",
+    "xpu-audio-vae-encode/CMakeLists.txt: add src/audio_lineage_kernels.{hpp,cpp} to host and sycl targets"
+  ],
+  "gpu_runs": "none (CPU-only phase)",
+  "b70_end_state": {
+    "reset": 29,
+    "oops": 6,
+    "zombie": 0
+  }
+}

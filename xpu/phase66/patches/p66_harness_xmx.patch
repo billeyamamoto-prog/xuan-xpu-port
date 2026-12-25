@@ -1,0 +1,59 @@
+--- samples/p65_minharness/tree/xpu_p57_fused_small_test.cpp
++++ samples/p66_minharness/tree/xpu_p57_fused_small_test.cpp
+@@ -194,6 +194,8 @@
+     int32_t mlp_blocks = 0;    // PHASE64: extra warm MLP kernel calls on the same buffers (timing only)
+     bool reject_test = false;  // PHASE64: static CPU test of the wrapper fail-closed paths (no queue/alloc)
+     bool rehearse = false;     // PHASE64: CPU rehearse of the row-tiling slice/offset/launch plan (no queue)
++    bool xmx_gemm = true;      // PHASE66: cfg.use_xmx_gemm (oneDNN/XMX int8 GEMM default on)
++    bool profile = false;      // PHASE66: P66_PROFILE=1 env -> wrapper stage profile ms (timing only)
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -350,6 +352,10 @@
+ 
+     DitPerfOptConfig cfg;
+     cfg.use_fused_kv = true; cfg.use_fused_mlp = true; cfg.fail_closed = true; cfg.chunk_rows = R;
++    // PHASE66: the fused GEMM path is the oneDNN/XMX xpu_i8_gemm_bf16
++    // (extern "C", linked from xpu/src/xpu_i8_gemm.cpp).  --scalar-gemm
++    // selects the slow tiled scalar SYCL fallback (reference only).
++    cfg.use_xmx_gemm = cc.xmx_gemm;
+ 
+     // ---- pointer ownership assertions for HOST inputs to the host reference ----
+     if (host_ref_bad_ptr(h_xref.data()) || host_ref_bad_ptr(h_shift.data()) || host_ref_bad_ptr(h_scale.data()) ||
+@@ -500,6 +506,12 @@
+     STAGE_END();
+     std::printf("fused_kv ok=%d err='%s' launches=%lld wall_ms=%.3f\n", (int)ok, kvr.err.c_str(),
+                 (long long)kvr.kernel_launches, kv_ms);
++    std::printf("fused_kv xmx=%d xmx_calls=%lld xmx_rc=%d rope_launches=%lld gemm_impl='%s'\n",
++                (int)cfg.use_xmx_gemm, (long long)kvr.xmx_gemm_calls, kvr.xmx_rc,
++                (long long)kvr.rope_launches, kvr.gemm_impl.c_str());
++    if (cc.profile)
++        std::printf("fused_kv profile_ms prologue=%.3f gemm=%.3f rope=%.3f\n",
++                    kvr.prof_prologue_ms, kvr.prof_gemm_ms, kvr.prof_rope_ms);
+     if (!ok) return 3;
+     stop_or_over_check();
+     std::vector<__hip_half> hq((size_t)R * inner), hk((size_t)Sp * inner), hv((size_t)Sp * inner);
+@@ -592,6 +604,12 @@
+     STAGE_END();
+     std::printf("fused_mlp ok=%d err='%s' launches=%lld wall_ms=%.3f\n", (int)ok, mlpr.err.c_str(),
+                 (long long)mlpr.kernel_launches, mlp_ms);
++    std::printf("fused_mlp xmx=%d xmx_calls=%lld xmx_rc=%d epilogue_launches=%lld gemm_impl='%s'\n",
++                (int)cfg.use_xmx_gemm, (long long)mlpr.xmx_gemm_calls, mlpr.xmx_rc,
++                (long long)mlpr.epilogue_launches, mlpr.gemm_impl.c_str());
++    if (cc.profile)
++        std::printf("fused_mlp profile_ms prologue=%.3f gemm=%.3f epilogue=%.3f\n",
++                    mlpr.prof_prologue_ms, mlpr.prof_gemm_ms, mlpr.prof_epilogue_ms);
+     if (!ok) return 3;
+     stop_or_over_check();
+     if (cc.mlp_blocks > 0) {
+@@ -676,7 +694,10 @@
+         else if (!std::strcmp(argv[i], "--mlp-blocks")) cc.mlp_blocks = std::atoi(argv[++i]);            // PHASE64
+         else if (!std::strcmp(argv[i], "--reject-test")) cc.reject_test = true;                          // PHASE64 (CPU only)
+         else if (!std::strcmp(argv[i], "--rehearse")) cc.rehearse = true;                                // PHASE64 (CPU only)
++        else if (!std::strcmp(argv[i], "--scalar-gemm")) cc.xmx_gemm = false;                            // PHASE66 (slow fallback)
+     }
++    { const char* p = std::getenv("P66_PROFILE"); cc.profile = (p && p[0] != '\0' && p[0] != '0'); }
++    { const char* x = std::getenv("P66_SCALAR_GEMM"); if (x && x[0] == '1') cc.xmx_gemm = false; }
+     cc.no_gpu = no_gpu;
+     std::printf("[harness] asan_build=%d no_gpu=%d run_mlp=%d suite=%d R=%d\n",
+                 (int)g_asan_build, (int)no_gpu, (int)cc.run_mlp, (int)suite, cc.R);

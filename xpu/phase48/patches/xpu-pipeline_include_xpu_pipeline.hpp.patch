@@ -1,0 +1,46 @@
+--- a/xpu-pipeline/include/xpu_pipeline.hpp	2026-12-24 15:52:18.717217058 +0800
++++ b/xpu-pipeline/include/xpu_pipeline.hpp	2026-12-24 18:31:50.341658263 +0800
+@@ -83,6 +83,11 @@
+     // phase 47: deterministic small initial latent pattern (gated smoke only;
+     // false = zero-init).
+     bool seed_initial_latent = false;
++    // phase 48: deterministic seed for the seeded initial latent.  0 = the
++    // phase-47 fixed pattern (0.05f * ((i%11)-5)); nonzero = a deterministic
++    // PRNG pattern derived from the seed (reproducible across runs and
++    // processes — the same seed reproduces the exact same latent).
++    uint64_t seed = 0;
+     // phase 47 (item 134): Ref2VA / FL2VA condition latents for the packed
+     // layout cond rows: one CondVideo latent [24, T_c, H/16, W/16] (C-major,
+     // same geometry as the target video latent; a keyframe or a ref image /
+@@ -102,6 +107,31 @@
+     const float* cond_audio_latent = nullptr;
+     size_t cond_audio_numel = 0;
+     int32_t cond_audio_t = 0;           // RefAudio latent T (rows = 2*T)
++    // phase 48 (item 136): refs-style cond blocks for the validated p6_layout
++    // refs cursor rule (Ref2VA): the fields above describe one keyframe-style
++    // CondVideo block + one RefAudio block (phase 47 path); a caller that
++    // wants the validated refs layout (ref_img / ref_video / ref_audio blocks
++    // that advance the refs cursor) supplies a list of blocks here instead.
++    // Each block: kind = the H3SegmentKind code (CondVideo=1, RefAudio=2,
++    // RefVideo=5, RefImage=6, CondAudio=7); video_latent is [24, T, h, w] for
++    // the video kinds (CondVideo/RefImage/RefVideo), audio_latent is
++    // [32, 2, T] for the audio kinds (RefAudio/CondAudio) and for a RefVideo
++    // block's ref-audio rows (audio_t = ref_audio_t).  sub_index = the
++    // keyframe resolved frame index for CondVideo/CondAudio and the ref audio
++    // latent T for RefVideo.  The blocks are placed in the packed layout
++    // order: keyframe blocks first, then ref blocks (p6_layout
++    // [text | keyframe cond | ref blocks | audio | video]).
++    struct RefSpan {
++        int32_t kind = 0;                // H3SegmentKind numeric code
++        const float* video_latent = nullptr;
++        size_t video_numel = 0;
++        int32_t latent_t = 0, latent_h = 0, latent_w = 0;
++        const float* audio_latent = nullptr;
++        size_t audio_numel = 0;
++        int32_t audio_t = 0;
++        int32_t sub_index = 0;
++    };
++    std::vector<RefSpan> ref_blocks;
+     std::vector<std::string> ref_images;      // paths (public)
+     std::vector<std::string> ref_videos;      // paths (public)
+     std::vector<std::string> ref_audios;      // paths (public)

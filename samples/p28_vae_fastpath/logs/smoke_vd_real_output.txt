@@ -1,0 +1,23 @@
+  stage l=0 qkv_gemm              84.16 ms
+  stage l=0 split_qkv              0.28 ms
+  stage l=0 qk_rope                2.81 ms
+  stage l=0 attention             21.22 ms
+  stage l=0 out_gemm_resid        25.85 ms
+  stage l=0 rms_norm2              8.43 ms
+  stage l=0 w1_gemm               30.01 ms
+  stage l=0 swiglu_act             0.57 ms
+  stage l=0 w2_gemm               54.21 ms
+  stage l=0 resid2                 0.14 ms
+  stage l=1 qkv_gemm              10.61 ms
+  stage l=1 split_qkv              0.26 ms
+  stage l=1 qk_rope                2.67 ms
+  stage l=1 attention              5.28 ms
+  stage l=1 out_gemm_resid         0.85 ms
+  stage l=1 rms_norm2              8.41 ms
+  stage l=1 w1_gemm                6.25 ms
+  stage l=1 swiglu_act             0.54 ms
+  stage l=1 w2_gemm                2.89 ms
+  stage l=1 resid2                 0.13 ms
+probe 5.46s dim=2048 layers=36 F=8192 heads=32 z=24
+plan: weight_bytes=9694125312 ws_tile=781938944 out_elems=5505024
+RESULT t=7 h=16 w=16 mode=base probe_s=5.46 stage_s=0.74 base_ms=1742 fast_ms=0 relL2=0.000000e+00 maxabs=0.000e+00 nonfinite=0 PASS

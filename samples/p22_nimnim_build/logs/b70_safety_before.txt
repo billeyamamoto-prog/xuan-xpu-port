@@ -1,0 +1,8 @@
+B70 safety snapshot before phase-22 work (captured 19:02 UTC, at session start):
+  uptime: 19:02:03 up 1 day,  2:21,  3 users
+  xpu-smi -d 0: GPU Utilization 0, Compute 0, Render 0, Media 0, Copy 0; GPU Power ~58-60W; Memory freq 9500 MHz
+  Engine reset count: 21
+  zombie count: 0
+  docker ps: open-webui healthy / artex-postgres-1 healthy / artex-docker-socket-proxy-1 healthy
+  /tmp: xuan-xpu-p16, xuan-xpu-p17, xuan-xpu-p18-clean, xuan-xpu-p19, xuan-xpu-p19build, xuan-xpu-p21 (no p22 yet)
+  (owner container healthy; no GPU job launched during phase 22; CPU-only work)

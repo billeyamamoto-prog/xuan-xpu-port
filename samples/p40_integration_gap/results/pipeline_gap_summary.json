@@ -1,0 +1,38 @@
+{
+  "standalone_minimal_flow": [
+    "tokenizer (xpu-missing-modules: host QwenTokenizer) -> token ids",
+    "TE (xpu-qwen3vl-encoder: probe -> stage -> encode) -> hidden [S,5376]",
+    "preprocess/conditioning (xpu-preprocess + xpu-conditioning) -> structured cond / packed layout",
+    "DiT IDiT::forward_step (missing real implementation; HostDiT stub returns 'needs B70/SYCL')",
+    "sampler (xpu-missing-modules: host Euler dual-clock)",
+    "video VAE decoder (xpu-av-vd VideoVaeDecoderXpu) + audio VAE decoder (xpu-av-vd AudioVaeXpu) [or xpu-audio-vae-encode for encode]",
+    "muxer (xpu-missing-modules: ffmpeg host wrapper)"
+  ],
+  "p0_blockers": [
+    "No DiT module (IDiT::forward_step) real implementation in any xpu/phase* tree; pipeline.run() stops at HostDiT::forward_step stub for every host-stub and real-module path",
+    "No adapter wiring for the real TE Qwen3VLEncoderXpu into ITextEncoder on host-only C++20 build (only guarded HostTextEncoderAdapter under XPU_PIPELINE_USE_REAL_MODULES)",
+    "No real VideoVaeDecoderXpu adapter (HostVideoVaeAdapter::decode() is encoder-only; must wrap VideoVaeDecoderXpu::decode with workspace)",
+    "No AudioVaeEncoderXpu adapter (only AudioVae decode exists; audio encode is in its own module)"
+  ],
+  "p1_needed": [
+    "A real-module build (XPU_PIPELINE_USE_REAL_MODULES=ON) must be exercised on host; include dirs + target links for xpu-qwen3vl-encoder/xpu-video-vae-encode/xpu-av-vd currently need sibling dirs and were not compiled in phase 27-40",
+    "SyntheticModelSpec -> real TE probe/stage/encode path: remove synthetic text_embed zero-fill in build_conditioning_inputs (it never calls TE encode)",
+    "LLM/TE hidden API mismatch: ITextEncoder::encode returns float* device; Qwen3VLEncoderXpu::encode returns host bf16 EncodeResult; adapter converts bf16->f32 loop and is host-path only",
+    "Host TextEncoder/HostVideoVae/HostAudioVae/HostDiT/HostAttention/HostFusion stubs return true for probe/stage and zero output for TE encode -> orchestration tests pass without real outputs"
+  ],
+  "p2_needed": [
+    "xpu-xmx-kernels and xpu-conditioning device kernels are host stub/reference; xpu-xmx-kernels queue params unused and no submit/parallel_for (phase24 audit)",
+    "xpu-cli-runner --use-real-modules builds only under XPU_CLI_USE_REAL_MODULES and passes empty SyntheticModelSpec (model paths empty) -> real module inject fails probe",
+    "Weight paths/validation: real model files 20-27 GB; need host mmap probe without loading full weights for standalone testability"
+  ],
+  "work_estimate_rough": {
+    "DiT IDiT real implementation (block/attention/MLP/AdaLN, int8 convrot weights, bf16/f32)": "largest; >= P0 (estimate weeks; not started in any phase)",
+    "real TE adapter on host build test path (g++ + hoststub)": "P1 (1-2 days)",
+    "VideoVaeDecoderXpu adapter + workspace for IVideoVae::decode": "P1 (1-2 days)",
+    "AudioVaeEncoderXpu adapter for IAudioVae/encode": "P2 (1 day)",
+    "conditioning real device kernels (xpu-conditioning) + cross-attn grounding integration": "P2 (3-5 days)",
+    "xpu-xmx-kernels device implementation": "P2 (>= 1 week, guarded by phase 39 incident)",
+    "CLI --use-real-modules path with model-dir + specs": "P1 (1 day)"
+  },
+  "no_gpu_work_this_phase": true
+}

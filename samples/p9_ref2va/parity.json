@@ -1,0 +1,260 @@
+{
+ "what": "xuan-XPU Ref2VA (ref image + ref video with soundtrack + ref audio) vs ComfyUI gold (official SamplerCustomAdvanced path, ref2va int8 convrot ckpt, same prompt/refs/seed/sigmas)",
+ "setup": {
+  "frames": 39,
+  "width": 512,
+  "height": 768,
+  "fps": 24,
+  "latent": [
+   1,
+   24,
+   12,
+   48,
+   32
+  ],
+  "audio_latent": [
+   1,
+   32,
+   2,
+   65
+  ],
+  "text_len": 1231,
+  "seq_len": 11221,
+  "segments": [
+   "text 1231",
+   "ref_img 384",
+   "ref_audio 130",
+   "ref_img 4608",
+   "ref_audio 130",
+   "audio 130",
+   "video 4608"
+  ],
+  "refs": [
+   "ref image: samples/p7_res8/preview_000.png (512x768 -> latent [1,24,1,48,32])",
+   "ref video: samples/p8_fl2va/xuan_xpu_p8_fl2va.mp4 (39f 512x768 -> latent [1,24,12,48,32]) + soundtrack samples/p8_fl2va/xuan_xpu_p8_fl2va.wav (audio latent rt 65)",
+   "ref audio: samples/p7_res8/xuan_xpu_p7_res8.wav (audio latent rt 65)"
+  ],
+  "seed": 1,
+  "sampler_euler4": "euler / simple shift 12, sigmas [1.0, 0.97297, 0.92308, 0.8, 0.0]",
+  "our_path": "xpu/phase9/p9_ref.py -> p9_te.py -> p9_run.py (libp6dit.so, f16 attention, official audio carry)",
+  "gold_path": "xpu/phase9/p9_gold_ref2va.py (ComfyUI MiniMaxH3Model via Guider_Basic/guider.sample, official VAE decode)",
+  "te_cond": "te_refs (p9_te.py): L=1231, tag0=1158 (vision, incl. flanks), tag1=73 (text)"
+ },
+ "layout": {
+  "segments_equal": true,
+  "seq_len": 11221,
+  "position_ids_max_abs_diff": 0.0,
+  "img_pos_equal": true,
+  "img_update_equal": true,
+  "audio_pos_equal": true,
+  "audio_update_equal": true
+ },
+ "step0_velocity_sigma1": {
+  "video_relL2": 0.06938100606203079,
+  "video_cos": 0.9980776309967041,
+  "audio_model_output_relL2": 0.09446217119693756,
+  "audio_model_output_cos": 0.9956831932067871,
+  "rms_video_ours": 1.5286760330200195,
+  "rms_video_gold": 1.4846718311309814,
+  "rms_audio_ours": 1.8429410457611084,
+  "rms_audio_gold": 1.8188912868499756,
+  "note": "gold first_step out = denoised = x - sigma*model_output (sigma=1); model_output = x - out",
+  "audio_raw_final_layer_rows_relL2": 0.043489836156368256,
+  "audio_raw_cos": 0.9990864396095276
+ },
+ "euler4": {
+  "final_latent_video_relL2": 0.23978500068187714,
+  "final_latent_video_cos": 0.9713957905769348,
+  "final_latent_audio_relL2": 0.054219380021095276,
+  "final_latent_audio_cos": 0.9985311627388,
+  "rms_video_ours": 1.027890682220459,
+  "rms_video_gold": 1.0232967138290405,
+  "rms_audio_ours": 0.39781078696250916,
+  "rms_audio_gold": 0.39760157465934753,
+  "trajectory_x_v_rms": {
+   "ours_after_steps": [
+    0.9746,
+    0.9274,
+    0.8272,
+    1.0279
+   ],
+   "gold_callback_steps": [
+    1.0010303258895874,
+    0.9745118618011475,
+    0.9274345636367798,
+    0.827113926410675
+   ],
+   "gold_final": 1.0232967138290405,
+   "note": "gold callback[0] = initial x (sigma=1); gold_callback_steps[i+1] corresponds to ours_after_steps[i]; ours final = final latent rms"
+  },
+  "trajectory_x_a_rms": {
+   "ours_after_steps": [
+    0.986,
+    0.9653,
+    0.9341,
+    1.5912
+   ],
+   "gold_callback_steps": [
+    1.0003037452697754,
+    0.9865824580192566,
+    0.9664162993431091,
+    0.9339849948883057,
+    1.4385
+   ],
+   "gold_final_sampler_var": 1.4385,
+   "note": "ours x_a is the sampler variable (final x_a_out = sampler/audio_scale = 0.3978*4 = 1.5912); gold callback[0] is the initial value (before any step), gold_callback_steps[i+1] corresponds to ours_after_steps[i]; the gold final sampler variable comes from the gold traj/latent (final x_a_out 0.3976 * 4)"
+  },
+  "decoded_frames_relL2_all": 0.3837422728538513,
+  "decoded_frame_relL2": {
+   "0": 0.39513,
+   "1": 0.3911,
+   "19": 0.36534,
+   "37": 0.3927,
+   "38": 0.39195
+  },
+  "decoded_frame_mean_abs_diff_255": {
+   "0": 12.07,
+   "1": 12.284,
+   "19": 12.025,
+   "37": 12.764,
+   "38": 12.857
+  },
+  "frame_stats": {
+   "ours": {
+    "dx": 0.020097823813557625,
+    "dy": 0.01747506484389305,
+    "interframe": 0.0174836628139019,
+    "temporal_std": 0.04880039021372795,
+    "frame0_mean": 38.29929733276367,
+    "frame38_mean": 39.913795471191406
+   },
+   "gold": {
+    "dx": 0.020086655393242836,
+    "dy": 0.018163485452532768,
+    "interframe": 0.018316591158509254,
+    "temporal_std": 0.05223485454916954,
+    "frame0_mean": 40.0453987121582,
+    "frame38_mean": 42.91320037841797
+   }
+  },
+  "decoded_audio_relL2": 0.09328,
+  "decoded_audio_corr": 0.99568,
+  "decoded_audio_rms": {
+   "ours": 0.1121,
+   "gold": 0.11356
+  }
+ },
+ "isolated_per_layer_relL2_S11221": {
+  "0": 0.01424,
+  "5": 0.00124,
+  "10": 0.00099,
+  "15": 0.00143,
+  "20": 0.00213,
+  "25": 0.00386,
+  "30": 0.01039,
+  "35": 0.01531,
+  "40": 0.00887,
+  "45": 0.01305,
+  "49": 0.02922,
+  "method": "P5_ATTN=f16 (production config): gold's own input state (gold_in_blk{L}.pt, bf16) -> our single layer (P6_LAYER_ONLY=L) vs gold's block output (gold_after_blk{L}.pt); same class as phase 7's S=4768 isolated family (0.9e-3..1.54e-2)",
+  "dense_fast_attention_variant": {
+   "0": 0.00544,
+   "5": 0.00116,
+   "10": 0.001,
+   "15": 0.00135,
+   "20": 0.00202,
+   "25": 0.00387,
+   "30": 0.00936,
+   "35": 0.01377,
+   "40": 0.00848,
+   "45": 0.01257,
+   "49": 0.02902
+  }
+ },
+ "final_layer_parity_with_gold_L49_hidden": {
+  "video_relL2": 0.002607,
+  "video_cos": 0.999985,
+  "note": "our final layer on gold's L49 hidden state (gold_after_blk49.pt, bf16) vs gold's model_output video (x - denoised)"
+ },
+ "chain_with_gold_exact_input": {
+  "video_velocity_relL2": 0.04429,
+  "video_cos": 0.999215,
+  "note": "our 50-layer chain fed with gold's exact packed h (bf16-exact) -> final-layer velocity vs gold: 4.4e-2 (vs 6.9e-2 with our own packed x) -> the remaining error is the chain drift, not the input rounding"
+ },
+ "input_parity": {
+  "packed_x_vs_gold_packed_h_relL2": 0.003368,
+  "per_segment": {
+   "text": 0.00964,
+   "ref_img_1": 0.001885,
+   "ref_audio_1": 0.002484,
+   "ref_img_2": 0.001902,
+   "ref_audio_2": 0.002497,
+   "audio": 0.003136,
+   "video": 0.003108
+  },
+  "note": "bf16 rounding margin (gold's packed h is bf16-exact; ~48% elements differ by 1 ulp); gold cond rows (cv/ca) equal the recipe 0.999*patchify+0.001*randn(seed) (video) / pack_audio (audio, aug=1.0)"
+ },
+ "sensitivity_to_input_perturbation": {
+  "input_relL2": [
+   0.0005,
+   0.0017,
+   0.0057
+  ],
+  "velocity_video_relL2": [
+   0.0381,
+   0.0365,
+   0.0988
+  ],
+  "velocity_audio_relL2": [
+   0.0345,
+   0.0277,
+   0.0288
+  ],
+  "note": "P5_ATTN=f16: our own 50-layer chain on our packed x with a random perturbation of eps*|x|mean (bf16 rounded): the ref2va conditioning is extremely sensitive (0.05% input diff -> 3.8% velocity); this is the model's chaotic amplification, the same order as our 0.34% bf16 input diff -> 6.9% velocity"
+ },
+ "timings_s": {
+  "te": {
+   "checkpoint_load": 0.1,
+   "clip_init_xpu": 24.5,
+   "encode": 6.68,
+   "total": 31.4
+  },
+  "ref_prep": {
+   "vae_load": 3.02,
+   "encode": 9.14,
+   "total": 13.77
+  },
+  "run": {
+   "dit_load_s": 9.043178081512451,
+   "text_refiner_s": 0.8502545356750488,
+   "ref_embed_s": 0.028395652770996094,
+   "forward_ms": [
+    3654.369225,
+    3591.26149,
+    3599.3495169999997,
+    3607.836722
+   ],
+   "final_ms": [
+    13.788274999999999,
+    11.033747,
+    12.322451,
+    11.08455
+   ],
+   "embed_ms": [
+    21.916318,
+    22.408279999999998,
+    23.051666,
+    22.217429
+   ],
+   "sampler_s": 14.727136373519897,
+   "total_before_vae_s": 24.763601779937744,
+   "video_vae_load_s": 0.17597150802612305,
+   "video_vae_decode_s": 7.663653373718262,
+   "audio_vae_load_s": 0.06822967529296875,
+   "audio_vae_decode_s": 1.643601894378662,
+   "total_s": 37.91178107261658
+  },
+  "run_total_s": 37.91178107261658,
+  "cold_start_total_s": 83.07
+ }
+}

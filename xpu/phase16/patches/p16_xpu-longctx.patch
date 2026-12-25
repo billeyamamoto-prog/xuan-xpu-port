@@ -1,0 +1,12 @@
+diff -ruN a/xpu-longctx/CMakeLists.txt b/xpu-longctx/CMakeLists.txt
+--- a/xpu-longctx/CMakeLists.txt	2026-12-23 00:38:37.000000000 +0000
++++ b/xpu-longctx/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
+@@ -33,7 +33,7 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_longctx PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_longctx PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+ 
+ install(TARGETS xpu_longctx ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_longctx)

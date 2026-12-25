@@ -1,0 +1,1 @@
+{"traj": [{"step": 0, "x_v_rms": 0.14490677416324615, "x_a_rms": 0.1373610943555832}], "sigmas": [1.0, 0.0], "frame_count": 22, "latent_t": 5, "audio_t": 5, "lat_h": 4, "lat_w": 4, "seed": 42, "audio_scale": 4.0}

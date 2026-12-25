@@ -1,0 +1,7 @@
+a4724b0db1ffea22015039095727040c  snap/xpu-pipeline/include/dit_adapter.hpp
+3471ae875ce634a038fee7c433269ee3  snap/xpu-pipeline/include/stage_plan_manager.hpp
+ac515249c019ccbc44032b2ea3b0fe2d  snap/xpu-pipeline/src/dit_adapter.cpp
+21606992c6fdf9f26992ba76de378366  snap/xpu-pipeline/src/stage_plan_manager.cpp
+fe3b2cea0e67d8b3688b0a98326b1b02  snap/xpu-pipeline/src/xpu_pipeline.cpp
+5915a87c43b8c7dbe670d48f7ba3ceba  snap/xpu-pipeline/tests/sycl_src/dit_p6_sycl_runtime.cpp
+96933423a2d5cb91a8888a570bf17a12  snap/xpu-pipeline-integration/tests/test_p43_dit_adapter.cpp

@@ -1,0 +1,16 @@
+--- a/include/xpu_dit_perf_opt/dit_perf_opt.hpp
++++ b/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+@@ -110,6 +110,13 @@
+     float* out_f32, int64_t M, int64_t K, int64_t N,
+     sycl::queue* q, const char** impl_out);
+ 
++// PHASE68 (profiling only): oneDNN primitive-cache counters of xpu_i8_gemm.cpp
++// (hit/miss/entries).  Used by the opt-in P66_PROFILE_VERBOSE=1 per-call log
++// to attribute each xpu_i8_gemm_* call wall ms to primitive creation (miss,
++// JIT compile jit:gemm:any) vs cached execute; definition in xpu_i8_gemm.cpp
++// (symbol xpu_i8_gemm_stats; unchanged file).
++extern "C" void xpu_i8_gemm_stats(int64_t* hits, int64_t* misses, int64_t* entries);
++
+ // ---------------------------------------------------------------------------
+ // H3 / MiniMax-H3 DiT dimension constants (public architecture facts, p5/p10)
+ // ---------------------------------------------------------------------------

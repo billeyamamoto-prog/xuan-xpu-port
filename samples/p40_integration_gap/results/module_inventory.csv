@@ -1,0 +1,29 @@
+module,phase27_snapshot_version,validated_tree_in_p40,snapshot_p40_version,host_build,validated_semantics,notes
+xpu-vmm-staging-allocator,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,no newer validated patch
+xpu-te-vae-stage-runtime,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-video-vae-encode,p27 snapshot,phase34 tree,phase34 tree + cmake fix,built (host),p34 gold relL2 ~1e-6/较大 shape PASS,p33 pad/scratch OOB fixed; p34 tiled encode all shapes
+xpu-av-vd,p27 snapshot,phase37 tree,phase37 tree + oneDNN opt,built (host, oneDNN off),vd gold parity 2.48e-3 fast / base 2.31e-4; audio decode fast default off,p37 stride5 convt1d fix
+xpu-qwen3vl-encoder,p27 snapshot,phase39 tree,phase39 tree,built (host),p38 scalar/ilp parity ~1e-5; p39 xmxbf16 relL2 6e-4 gate pass; xmxi8 not run,p38 host tests + p39 tests included; default scalar
+xpu-addguide-multiref,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-bf16-attn,p27 snapshot,no,phase27 snapshot (unchanged),built (host),p21 10/10 small-shape GPU PASS,no XMX fastpath verified
+xpu-longctx,p27 snapshot,no (src fix only),phase27 snapshot src fix (p40_xpu-longctx_host_dup_const.patch),built (host),host build fixed,p40 host only
+xpu-fusion,p27 snapshot,no,phase27 snapshot (unchanged),built (host),p20 GPU smoke 7/7 PASS,
+xpu-pipeline,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host orchestration only,stubs only for device modules; run() reaches DiT stub
+xpu-missing-modules,p27 snapshot,no,phase27 snapshot (unchanged),built (host),tokenizer/sampler/mux/weight_converter host tests PASS,
+xpu-lora-upscale,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-conditioning,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host stub only,
+xpu-preprocess,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-elementwise,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host ref + separate sycl file (p20 smoke),
+xpu-pipeline-integration,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host stubs; P3 adapters guarded,run() stops at HostDiT::forward_step stub
+xpu-cli-runner,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host stub mode; real-module mode guarded,
+xpu-audio-vae-encode,p27 snapshot,phase31 tree,phase31 tree + cmake lineage sources,built (host),base 1.6e-5/3.8e-5; fast path 1.57e-3/1.73e-3; audio decode fast default off,p31 lineage driver
+xpu-cross-attn-grounding,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-xmx-kernels,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host reference/SYCL stub only,
+xpu-lora-upscale-sycl-kernels,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host stub,
+xpu-conditioning-elementwise-sycl-kernels,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host stub only,
+xpu-addguide-reinject-sycl-kernels,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-controlnet,p27 snapshot,no,phase27 snapshot (unchanged),built (host),host tests PASS,
+xpu-validation-harness,p27 snapshot,no,phase27 snapshot (unchanged),python only,no build step,
+xpu-comfyui-gold-probe,p27 snapshot,no,phase27 snapshot (unchanged),python only,no build step,
+xpu-sparse-attn,p27 snapshot,phase30 tree,phase30 tree,built (host),p30 R2 perf2 512ms fused @S=37740; host tests 50/50,p30 perf2 sycl port
+xpu-vae-perf-opt,p27 snapshot,phase37 tree,phase37 tree,built (host),p37 vd fastpath wiring; host test PASS,

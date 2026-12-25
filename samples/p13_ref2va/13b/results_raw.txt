@@ -1,0 +1,25 @@
+{
+ "S": 11221,
+ "layers": 50,
+ "gold_velocity_video_rms": 1.4846718311309814,
+ "sanity_noise_v_vs_gold_x": 0.0,
+ "fp_block_ms": 15698.457777,
+ "fp_final_ms": 13.369786,
+ "fp_wall_s": 15.71204948425293,
+ "fp_velocity_video_rel": 0.07006686734500792,
+ "fp_velocity_video_cos": 0.9981129611886727,
+ "fp_velocity_video_rms": 1.5319732427597046
+}{
+ "our_packed_vs_gold_packed_rel": 0.003373449026031899,
+ "our_text_vs_gold_text_rel": 0.009641463892198898,
+ "fp_our_x_velocity_rel": 0.07006686734500792,
+ "fp_our_x_goldtext_velocity_rel": 0.0933382327346904,
+ "fp_gold_packed_velocity_rel": 0.05825465778425593,
+ "fp_gold_except_target_velocity_rel": 0.08844662490984921
+}{
+ "block_ms": 18915.071647,
+ "final_ms": 13.723830999999999,
+ "chain_final_rel": 0.10337231141055388,
+ "velocity_video_rel": 0.05822791272381903,
+ "velocity_audio_rel": 0.03054281659466835
+}

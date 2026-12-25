@@ -1,0 +1,113 @@
+diff -ruN a/xpu-sparse-attn/NOTES-IMPL.md b/xpu-sparse-attn/NOTES-IMPL.md
+--- a/xpu-sparse-attn/NOTES-IMPL.md	2026-12-23 12:26:57.629633334 +0000
++++ b/xpu-sparse-attn/NOTES-IMPL.md	2026-12-23 12:59:18.432526884 +0000
+@@ -293,3 +293,38 @@
+   device pass; joint_matrix shim spellings; 16×16 bf16 shapes with SIMD32;
+   64 KiB SLM acceptance; numerical parity (XMX vs scalar vs dense);
+   performance vs the 250 ms goal; VRAM and work-item ceilings in practice.
++
++---
++
++## phase 24 (item 93): first gated GPU runs on B70 + prep launch fix
++
++Phase 24 ran the fused kernel on the B70 (Arc Pro B70 Graphics) under a strict
++gate: single process, single in-order queue, synthetic data, tiny shapes,
++pre/post xpu-smi / dmesg / zombie checks, STOP on any xe Engine reset.
++
++1. **Bug fixed in the host launch of `sparse_prep_kernel`**: the old
++   `nd_range<3>` with `lws (256,1,1)` and `gws.x = ceil(NK/8)` threw
++   "Local work-group size {1,1,256} is greater than global range size
++   {1,1,1}" whenever `NK <= 7` (S_kv <= 448) — e.g. the S=128 test shape.
++   The launch is now a 1-D work-group grid of `ceil(NK/8)*ceil(NQ/8)*H`
++   groups x 256 threads, and the kernel decodes (kb_tile, qb_tile, h) from the
++   linear group id.  No change to the math.
++2. **Test hook**: `-DXPU_SPARSE_FORCE_SCALAR` forces `sparse_xmx_available()`
++   to false at compile time (never defined in production builds) so the same
++   64 KiB-SLM fused kernel can be exercised through the in-kernel scalar
++   sub-group path before XMX.
++3. **GPU results** (all PASS; Engine reset count 23 -> 23 across every run,
++   no Oops, no zombie, GPU idle after):
++   - S=128, H=1, D=128, topk_ratio=1.0 (NQ=NK=2, gws=512, lws=256):
++     scalar relL2 2.2403e-3 (maxabs 4.88e-4, finite) 5.9 ms;
++     XMX relL2 2.2403e-3 (maxabs 4.88e-4, finite) 3.5 ms (first XMX launch
++     ~48 ms incl. JIT).
++   - S=256, H=2, D=128, topk_ratio=1.0 (NQ=NK=4, gws=2048, lws=256):
++     scalar relL2 2.2675e-3 6.3 ms; XMX relL2 2.2675e-3 3.8 ms.
++   Dense reference: host dense attention (f32 accumulate, bf16 RNE).
++4. **Not yet done (Phase 25)**: large shapes / real weights / gold; the
++   formal same-value race in the tail-vec publication (read of smem_o[d] by
++   row owners concurrent with row 0 writing the same value — benign value,
++   flagged for cleanup); SLM 64 KiB = 2 WGs/XVE occupancy risk (if needed,
++   split O into two d-halves -> 48 KiB); XMX-vs-scalar parity check at
++   scale (they match here at relL2 0 difference: same output values).
+diff -ruN a/xpu-sparse-attn/src/attn_sparse_xpu.cpp b/xpu-sparse-attn/src/attn_sparse_xpu.cpp
+--- a/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 12:26:57.629633334 +0000
++++ b/xpu-sparse-attn/src/attn_sparse_xpu.cpp	2026-12-23 12:58:41.010739334 +0000
+@@ -622,10 +622,19 @@
+     __hip_bfloat16* __restrict proxy,         // [H,NQ,NK] ordered fp16
+     float* __restrict v_scale,      // [H,D]
+     int32_t S_q, int32_t S_kv, int32_t H, int32_t D,
+-    int32_t NQ, int32_t NK, nd_item<3> it) {
+-    const int32_t h = static_cast<int32_t>(it.get_group(2));
+-    const int32_t qb_tile = static_cast<int32_t>(it.get_group(1));
+-    const int32_t kb_tile = static_cast<int32_t>(it.get_group(0));
++    int32_t NQ, int32_t NK, int32_t n_qb_tiles, int32_t n_kb_tiles,
++    nd_item<1> it) {
++    // phase 24: 1-D work-group grid (256 threads/WG).  The old nd_range<3>
++    // with lws (256,1,1) failed for small shapes: gws.x = ceil(NK/8) can be
++    // 1 < 256 when NK <= 7 (S_kv <= 448) => "Local work-group size {1,1,256}
++    // is greater than global range size {1,1,1}".  The grid is now
++    // n_qb_tiles * n_kb_tiles * H work-groups; each decodes (kb_tile,
++    // qb_tile, h) from the linear group id.
++    const int32_t gid = static_cast<int32_t>(it.get_group(0));
++    const int32_t kb_tile = gid % n_kb_tiles;
++    const int32_t rest = gid / n_kb_tiles;
++    const int32_t qb_tile = rest % n_qb_tiles;
++    const int32_t h = rest / n_qb_tiles;
+     const int32_t tid = static_cast<int32_t>(it.get_local_id(0));
+     const int32_t sub = tid / 32, lane = tid % 32;
+     const auto sg = it.get_sub_group();
+@@ -995,6 +1004,13 @@
+ // for the 64 KiB layout, SIMD32-capable sub-groups) and per-block guards
+ // handle the rest (see NOTES-IMPL.md).
+ bool sparse_xmx_available(const queue& q) {
++#ifdef XPU_SPARSE_FORCE_SCALAR
++    // phase 24 test hook (never defined in production builds): build a
++    // scalar-only binary to exercise the in-kernel scalar sub-group path
++    // through the same 64 KiB-SLM fused kernel before trying XMX.
++    (void)q;
++    return false;
++#endif
+     const device dev = q.get_device();
+     if (!dev.is_gpu()) return false;
+     size_t slm = 0;
+@@ -1034,18 +1050,22 @@
+     // v_scale placeholder (real: per-head V absmax / 127, filled on B70)
+     q.fill(v_scale, 1.0f, H * D);
+ 
+-    range<3> gws(static_cast<size_t>((NK + 7) / 8),
+-                 static_cast<size_t>((NQ + 7) / 8),
+-                 static_cast<size_t>(H));
+-    range<3> lws(kThreadsPerWG, 1, 1);
++    // phase 24: 1-D work-group grid (see sparse_prep_kernel) -- the old
++    // nd_range<3> with lws (256,1,1) threw for small shapes (gws.x < 256).
++    const int32_t n_kb_tiles = (NK + 7) / 8;
++    const int32_t n_qb_tiles = (NQ + 7) / 8;
++    const size_t num_groups = static_cast<size_t>(n_kb_tiles) *
++                              static_cast<size_t>(n_qb_tiles) *
++                              static_cast<size_t>(H);
+     return q.parallel_for(
+-        nd_range<3>(gws, lws),
+-        [=](nd_item<3> it) {
++        nd_range<1>(range<1>(num_groups * kThreadsPerWG),
++                    range<1>(kThreadsPerWG)),
++        [=](nd_item<1> it) {
+             sparse_prep_kernel(static_cast<const __hip_bfloat16*>(q_bf16), q_stride,
+                                static_cast<const __hip_bfloat16*>(k_bf16), k_stride,
+                                static_cast<const __hip_bfloat16*>(v_bf16), v_stride,
+                                q_blk_mean, k_blk_mean, proxy, v_scale,
+-                               S_q, S_kv, H, D, NQ, NK, it);
++                               S_q, S_kv, H, D, NQ, NK, n_qb_tiles, n_kb_tiles, it);
+         });
+ }
+ 

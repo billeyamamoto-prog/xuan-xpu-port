@@ -1,0 +1,23 @@
+Phase 27 SPIR-V audit (device BC -> llvm-spirv -> SPIR-V text)
+  module: SPIR-V 1.4, Capability CooperativeMatrixKHR, Extension SPV_KHR_cooperative_matrix
+  fused kernel entry: launch_attn_sparse_xpu lambda
+  CooperativeMatrixLoadKHR blocks (loads of A/B tiles):
+    Workgroup (storage class 4, type 1472) branch  : 5 loads  (SLM pointer: Q, P, staged K, staged V, acc)
+    CrossWorkgroup (storage class 5, type 81) branch: 2 loads  (global pointer: unstaged K, unstaged V)
+    CooperativeMatrixMulAddKHR: 2 (QK, PV); CooperativeMatrixStoreKHR: 2 (scores, O)
+  mm., lines from dev.spvasm:
+510:4 TypePointer 81 5 21 
+519:4 TypePointer 356 4 78 
+530:4 TypePointer 1423 8 78 
+532:4 TypePointer 1472 4 21 
+2276:6 CooperativeMatrixStoreKHR 1474 1463 132 703 0 
+2287:7 CooperativeMatrixLoadKHR 1482 1483 1481 132 739 0 
+2294:7 CooperativeMatrixLoadKHR 1487 1488 1486 142 739 0 
+2301:7 CooperativeMatrixLoadKHR 1487 1492 1491 142 363 0 
+2306:7 CooperativeMatrixMulAddKHR 1454 1462 1483 1493 1463 64 
+2868:7 CooperativeMatrixLoadKHR 1454 1804 1803 132 739 0 
+2884:6 CooperativeMatrixStoreKHR 1815 1809 132 739 0 
+2895:7 CooperativeMatrixLoadKHR 1482 1823 1822 132 703 0 
+2903:7 CooperativeMatrixLoadKHR 1487 1828 1827 132 739 0 
+2910:7 CooperativeMatrixLoadKHR 1487 1832 1831 132 363 0 
+2915:7 CooperativeMatrixMulAddKHR 1454 1808 1823 1833 1809 64 

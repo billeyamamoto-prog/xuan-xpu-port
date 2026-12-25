@@ -1,0 +1,28 @@
+--- a/xpu-fusion/CMakeLists.txt
++++ b/xpu-fusion/CMakeLists.txt
+@@ -16,6 +16,10 @@
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")
+ if(XPU_USE_XMX_KERNELS AND XMX_KERNELS_DIR)
+     include_directories("${XMX_KERNELS_DIR}/include")
++    # phase 19: the sources guard the XMX fast path with
++    # `#ifdef XPU_USE_XMX_KERNELS`; the old CMake never defined the macro, so
++    # the fast path was silently compiled out even when the option was ON.
++    add_compile_definitions(XPU_USE_XMX_KERNELS=1)
+     set(XMX_KERNELS_SRCS
+         "${XMX_KERNELS_DIR}/src/kernels/xmx_gemm_convrot.cpp"
+         "${XMX_KERNELS_DIR}/src/kernels/xmx_rmsnorm_rope.cpp"
+@@ -34,7 +38,13 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_fusion PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
++# phase 19: icpx reports CXX_COMPILER_ID=IntelLLVM, so the old Intel-only genex
++# never matched and fusion was compiled as a host stub. Match IntelLLVM too so
++# xpu_fusion is a real -fsycl target (kept as a fallback for classic icc).
++target_compile_options(xpu_fusion PRIVATE $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
++    target_link_options(xpu_fusion PRIVATE -fsycl)
++endif()
+ 
+ install(TARGETS xpu_fusion ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_fusion)

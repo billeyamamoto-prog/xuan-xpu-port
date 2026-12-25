@@ -1,0 +1,50 @@
+diff -ruN a/xpu-validation-harness/python/harness_core.py b/xpu-validation-harness/python/harness_core.py
+--- a/xpu-validation-harness/python/harness_core.py	2026-12-22 22:03:50.000000000 +0000
++++ b/xpu-validation-harness/python/harness_core.py	2026-12-23 05:19:41.495219205 +0000
+@@ -288,8 +288,8 @@
+ 
+     log_path = mod_res / f"build_{chosen}.log"
+     cmake = caps.get("cmake")
+-    cxx = env_values.get("compiler_host", caps["compiler_host"] or "g++")
+-    sycl_cxx = env_values.get("compiler_sycl", caps["compiler_sycl"] or "icpx")
++    cxx = env_values.get("compiler_host") or caps["compiler_host"] or "g++"
++    sycl_cxx = env_values.get("compiler_sycl") or caps["compiler_sycl"] or "icpx"
+ 
+     if chosen == "host" and cmake and (mod_dir / "CMakeLists.txt").exists():
+         build_dir = mod_res / "build"
+@@ -353,7 +353,7 @@
+ 
+     # look for a test executable target: build via cmake then run <name>_test
+     build_dir = mod_res / "build_test"
+-    cxx = env_values.get("compiler_host", caps["compiler_host"] or "g++")
++    cxx = env_values.get("compiler_host") or caps["compiler_host"] or "g++"
+     test_src = None
+     tests_dir = mod_dir / "tests"
+     if tests_dir.exists():
+@@ -423,7 +423,7 @@
+     for f in sorted(py_dir.glob("*test*.py")) + sorted(py_dir.glob("test_*.py")):
+         ran = True
+         rc, out, err, elapsed = run_cmd(
+-            [env_values.get("python3", caps["python3"] or "python3"), str(f)],
++            [env_values.get("python3") or caps["python3"] or "python3", str(f)],
+             mod_dir, mod.get("timeout_test_s", 600), verbose=verbose)
+         write_log(log_path, out + "\n" + err)
+         if rc != 0:
+@@ -462,7 +462,7 @@
+         return "PASS", "orchestration test ok", elapsed, log_path
+     if py_driver:
+         rc, out, err, elapsed = run_cmd(
+-            [env_values.get("python3", caps["python3"] or "python3"), str(py_driver)],
++            [env_values.get("python3") or caps["python3"] or "python3", str(py_driver)],
+             mod_dir, mod.get("timeout_test_s", 600), verbose=verbose)
+         write_log(log_path, out + "\n" + err)
+         if rc != 0:
+@@ -488,7 +488,7 @@
+     pc = Path(env_values.get("harness_dir", HARNESS_DIR)) / "python" / "parity_check.py"
+     if pc.exists():
+         rc, out, err, elapsed = run_cmd(
+-            [env_values.get("python3", "python3"), str(pc),
++            [env_values.get("python3") or caps["python3"] or "python3", str(pc),
+              "--module", mod["name"], "--gold", str(gold_path)],
+             mod["dir"], 120, verbose=verbose)
+         if rc != 0:

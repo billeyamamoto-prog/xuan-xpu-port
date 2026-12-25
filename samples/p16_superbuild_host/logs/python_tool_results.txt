@@ -1,0 +1,40 @@
+== ast.parse
+AST_OK ./xpu-controlnet/python/controlnet_pipeline.py
+AST_OK ./xpu-comfyui-gold-probe/python/parity_export.py
+AST_OK ./xpu-comfyui-gold-probe/python/gold_probe.py
+AST_OK ./xpu-comfyui-gold-probe/python/probe_compat.py
+AST_OK ./xpu-validation-harness/python/parity_check.py
+AST_OK ./xpu-validation-harness/python/harness_core.py
+AST_OK ./xpu-addguide-multiref/python/xpu_addguide_pipeline.py
+AST_OK ./xpu-pipeline-integration/python/run_pipeline_test.py
+AST_OK ./xpu-missing-modules/python/muxer.py
+AST_OK ./xpu-missing-modules/python/weight_converter.py
+AST_OK ./xpu-missing-modules/python/sampler.py
+AST_OK ./xpu-missing-modules/python/tokenizer.py
+AST_OK ./xpu-preprocess/python/xpu_preprocess_pipeline.py
+AST_OK ./xpu-audio-vae-encode/python/audio_vae_encode_ref.py
+
+== python sampler self-test (steps=10)
+step	sigma_v	sigma_v_next	sigma_a	sigma_a_next	t_v	t_a
+0	1.0	0.42857142857142866	1.0	0.1578947368421053	0.0	0.0
+1	0.42857142857142866	0.25000000000000006	0.1578947368421053	0.07692307692307693	0.5714285714285714	0.8421052631578947
+2	0.25000000000000006	0.16279069767441856	0.07692307692307693	0.046357615894039715	0.75	0.9230769230769231
+3	0.16279069767441856	0.1111111111111111	0.046357615894039715	0.0303030303030303	0.8372093023255814	0.9536423841059603
+
+== python muxer (with audio)
+wrote /tmp/p16_out.mp4
+format,0.166667
+
+== python muxer (no audio)
+wrote /tmp/p16_out2.mp4
+
+== python tokenizer with toy vocab (expected KeyError: fixture not GPT-2 byte-mapped)
+    b_ids = [self.vocab[self.b2u[b]] for b in word.encode("utf-8")]
+             ~~~~~~~~~~^^^^^^^^^^^^^
+KeyError: 'ă'
+
+== C++ missing-modules CLIs
+step	sigma_v	sigma_v_next	sigma_a	sigma_a_next	t_v	t_a
+wrote /tmp/p16_cpp.mp4
+wrote /tmp/p16_cpp_a.mp4
+0 2 1 

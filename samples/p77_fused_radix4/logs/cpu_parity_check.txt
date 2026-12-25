@@ -1,0 +1,7 @@
+WG-parallel radix4 (p71_butterfly_wg PHASE77) vs ESIMD radix4_stage: relL2=0.000000e+00 cos=1.000000000 maxabs=0.000e+00
+bot-2 scalar radix4 (_convrot_f32 / lane-0 sites) vs ESIMD radix4_stage: relL2=9.810013e-01 cos=0.200342855 maxabs=2.991e+00
+OLD radix2 butterfly vs ESIMD radix4_stage: relL2=1.404910e+00 cos=0.013114330 maxabs=4.211e+00
+H4 sign pattern [1,2,3,4] stride=1: [2.0, 4.0, 6.0, 8.0]
+K=5376 WG-parallel radix4 vs ESIMD radix4_stage: relL2=3.501277e+00 cos=0.238084267 maxabs=5.911e+01
+K=5376 bot-2 scalar radix4 vs ESIMD radix4_stage: relL2=9.704078e-01 cos=0.241754902 maxabs=3.896e+00
+K=5376 (21 groups of 256) WG-parallel radix4 vs ESIMD radix4_stage (per group): relL2=0.000000e+00

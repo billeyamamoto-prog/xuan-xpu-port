@@ -1,0 +1,135 @@
+diff -ruN a/xpu-cli-runner/CMakeLists.txt b/xpu-cli-runner/CMakeLists.txt
+--- a/xpu-cli-runner/CMakeLists.txt	2026-12-23 02:08:53.000000000 +0000
++++ b/xpu-cli-runner/CMakeLists.txt	2026-12-23 04:53:51.000000000 +0000
+@@ -48,12 +48,19 @@
+ # ---------------------------------------------------------------------------
+ # Host executable (C++20, compiles anywhere; SYCL stubs on host)
+ # ---------------------------------------------------------------------------
+-add_executable(xpu_cli_runner
++# Host library so the unit-test executable can link the implementation
++# (phase 16 fix: an EXECUTABLE target cannot be linked into another target).
++add_library(xpu_cli_runner_host STATIC
+     include/cli_runner.hpp
+     src/cli_runner.cpp
++)
++target_compile_options(xpu_cli_runner_host PRIVATE -Wall -Wextra -O2)
++
++add_executable(xpu_cli_runner
+     src/main.cpp
+ )
+ target_compile_options(xpu_cli_runner PRIVATE -Wall -Wextra -O2)
++target_link_libraries(xpu_cli_runner PRIVATE xpu_cli_runner_host)
+ 
+ # ---------------------------------------------------------------------------
+ # Host unit test driver
+@@ -61,7 +68,16 @@
+ add_executable(xpu_cli_runner_test
+     tests/test_cli_runner.cpp
+ )
+-target_link_libraries(xpu_cli_runner_test PRIVATE xpu_cli_runner)
++# cli-runner depends on the pipeline + pipeline-integration host libraries
++# (present when built through xpu-superbuild).
++foreach(_dep xpu_pipeline xpu_pipeline_integration_host xpu_missing_modules_host
++             xpu_conditioning_host xpu_preprocess_host xpu_elementwise_host
++             xpu_vmm_staging_allocator_host)
++    if(TARGET ${_dep})
++        target_link_libraries(xpu_cli_runner_host PUBLIC ${_dep})
++    endif()
++endforeach()
++target_link_libraries(xpu_cli_runner_test PRIVATE xpu_cli_runner_host)
+ 
+ # ---------------------------------------------------------------------------
+ # Install
+diff -ruN a/xpu-cli-runner/include/cli_runner.hpp b/xpu-cli-runner/include/cli_runner.hpp
+--- a/xpu-cli-runner/include/cli_runner.hpp	2026-12-23 02:08:37.000000000 +0000
++++ b/xpu-cli-runner/include/cli_runner.hpp	2026-12-23 04:54:11.000000000 +0000
+@@ -20,8 +20,8 @@
+ // xpu/ paths untouched (additive only).
+ #pragma once
+ 
+-#include "xpu_pipeline/module_interfaces.hpp"
+-#include "xpu_pipeline_integration/pipeline_integration.hpp"
++#include "module_interfaces.hpp"
++#include "pipeline_integration.hpp"
+ 
+ #include <cstdint>
+ #include <cstddef>
+@@ -169,6 +169,9 @@
+     // Current pipeline pointer (for advanced users / testing).
+     xpu_pipeline::Pipeline* pipeline() { return pipeline_.get(); }
+ 
++    // Entry point: parse_cli + init + run + cleanup (called from main.cpp).
++    static int run_cli_main(int argc, char** argv);
++
+ private:
+     std::unique_ptr<xpu_pipeline::Pipeline> pipeline_;
+     CLIConfig cfg_;
+diff -ruN a/xpu-cli-runner/src/cli_runner.cpp b/xpu-cli-runner/src/cli_runner.cpp
+--- a/xpu-cli-runner/src/cli_runner.cpp	2026-12-23 02:12:10.000000000 +0000
++++ b/xpu-cli-runner/src/cli_runner.cpp	2026-12-23 04:53:51.000000000 +0000
+@@ -34,7 +34,9 @@
+ using xpu_pipeline_integration::SyntheticModelSpec;
+ using xpu_pipeline_integration::make_pipeline_config;
+ using xpu_pipeline_integration::build_and_inject_host_modules;
++#ifdef XPU_CLI_USE_REAL_MODULES
+ using xpu_pipeline_integration::build_and_inject_real_modules;
++#endif
+ 
+ inline bool fail(std::string* err, const std::string& msg) {
+     if (err) *err = msg;
+@@ -567,6 +569,11 @@
+ // run_cli_main
+ // ---------------------------------------------------------------------------
+ 
++double CLIRunner::now_ms() {
++    using namespace std::chrono;
++    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
++}
++
+ int CLIRunner::run_cli_main(int argc, char** argv) {
+     CLIConfig cfg;
+     std::string err;
+diff -ruN a/xpu-cli-runner/tests/test_cli_runner.cpp b/xpu-cli-runner/tests/test_cli_runner.cpp
+--- a/xpu-cli-runner/tests/test_cli_runner.cpp	2026-12-23 02:09:46.000000000 +0000
++++ b/xpu-cli-runner/tests/test_cli_runner.cpp	2026-12-23 04:56:40.000000000 +0000
+@@ -9,6 +9,7 @@
+ // NOT compiled here (no compiler / B70 in this environment).
+ #include "../include/cli_runner.hpp"
+ 
++#include <cmath>
+ #include <cstdio>
+ #include <cstring>
+ #include <iostream>
+@@ -106,8 +107,12 @@
+             check(cfg.controlnet_hint == "./weights//ref/hint.png", "controlnet hint joined");
+             check(std::fabs(cfg.controlnet_scale - 0.75f) < 1e-6f, "controlnet scale");
+             check(cfg.width == 1920, "width 1920");
+-            check(cfg.height == 1080, "height 1088p override");
+-            check(cfg.frames == 249, "frames snapped to 17k+5 (249 = 17*14+5)");
++            // --1088p overrides the height to 1088 (usage: "1088 if --1088p").
++            check(cfg.height == 1088, "height 1088p override");
++            // 249 is not a valid 17k+5 count (17*14+5 = 243 < 249): the CLI
++            // snaps UP to the next member, 17*15+5 = 260 (same convention as
++            // the "frames 100 -> 107" case).
++            check(cfg.frames == 260, "frames snapped up to 17k+5 (249 -> 260)");
+             check(cfg.seed == 1234, "seed");
+             check(cfg.steps == 50, "steps");
+             check(cfg.sampler == "euler", "sampler");
+@@ -142,7 +147,7 @@
+         std::string err;
+         const char* argv[] = {"xpu_cli_runner", "--model-dir", "./w",
+                               "--prompt", "hi", "--frames", "100"};
+-        bool ok = CLIRunner::parse_cli(6, const_cast<char**>(argv), cfg, &err);
++        bool ok = CLIRunner::parse_cli(7, const_cast<char**>(argv), cfg, &err);
+         check(ok, "parse --frames 100");
+         if (ok) {
+             // 100 -> next 17k+5 >= 100: 17*5+5=90 < 100, 17*6+5=107 >= 100
+@@ -154,7 +159,7 @@
+         std::string err;
+         const char* argv[] = {"xpu_cli_runner", "--model-dir", "./w",
+                               "--prompt", "hi", "--frames", "124"};
+-        bool ok = CLIRunner::parse_cli(6, const_cast<char**>(argv), cfg, &err);
++        bool ok = CLIRunner::parse_cli(7, const_cast<char**>(argv), cfg, &err);
+         check(ok, "parse --frames 124");
+         if (ok) {
+             check(cfg.frames == 124, "frames 124 already 17k+5 (17*7+5=124)");

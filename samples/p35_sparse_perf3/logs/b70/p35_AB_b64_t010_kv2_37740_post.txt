@@ -1,0 +1,12 @@
+2026-12-23T23:00:07Z
+ 07:00:07 up 1 day, 14:19,  2 users,  load average: 0.70, 0.63, 1.06
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 77, min: 77, max: 77, current: 77                
+  GPU Core Temperature         Tile 0: avg: 47, min: 47, max: 47, current: 47                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+zombie=0
+healthy=3
+reset_count=26
+fault_count=802
+oops_count=6

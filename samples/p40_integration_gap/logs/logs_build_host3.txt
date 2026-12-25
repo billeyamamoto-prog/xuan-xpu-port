@@ -1,0 +1,981 @@
+make: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[1]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  2%] Building CXX object xpu_vmm_staging_allocator/CMakeFiles/xpu_vmm_staging_allocator_host.dir/src/vmm_staging_allocator.cpp.o
+[  2%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/tests/test_kernels_oracle.cpp.o
+[  3%] Building CXX object xpu_video_vae_encode/CMakeFiles/xpu_video_vae_encode.dir/src/sycl_kernels.cpp.o
+[  3%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/qwen3vl_encoder_xpu.cpp.o
+[  5%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_tiling.dir/tests/test_xmx_tiling.cpp.o
+[  5%] Building CXX object xpu_av_vd/CMakeFiles/xpu_av_vd.dir/src/sycl_kernels.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp: In function ‘void {anonymous}::test_fail_closed_shapes()’:
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp:95:57: warning: unknown conversion type character ‘!’ in format [-Wformat=]
+   95 |     CHECK(!xmx::plan_tiles(8, 100, 5120, 8, 16, 32).ok, "N%16!=0 must reject");
+      |                                                         ^~~~~~~~~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp:18:68: note: in definition of macro ‘CHECK’
+   18 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp:95:62: note: format string is defined here
+   95 |     CHECK(!xmx::plan_tiles(8, 100, 5120, 8, 16, 32).ok, "N%16!=0 must reject");
+      |                                                              ^
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp:96:58: warning: unknown conversion type character ‘!’ in format [-Wformat=]
+   96 |     CHECK(!xmx::plan_tiles(8, 8192, 5122, 8, 16, 32).ok, "K%32!=0 must reject");
+      |                                                          ^~~~~~~~~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp:18:68: note: in definition of macro ‘CHECK’
+   18 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_xmx_tiling.cpp:96:63: note: format string is defined here
+   96 |     CHECK(!xmx::plan_tiles(8, 8192, 5122, 8, 16, 32).ok, "K%32!=0 must reject");
+      |                                                               ^
+[  6%] Linking CXX executable test_xmx_tiling
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  6%] Built target test_xmx_tiling
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  6%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/tests/test_xmx_emulation.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp: In function ‘void {anonymous}::test_gemm_family()’:
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                         ~       
+      |                         |
+      |                         long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:67: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                  ~^
+      |                                                                   |
+      |                                                                   int
+      |                                                                  %ld
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                            ~    
+      |                            |
+      |                            long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:72: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                       ~^
+      |                                                                        |
+      |                                                                        int
+      |                                                                       %ld
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:32: warning: format ‘%d’ expects argument of type ‘int’, but argument 5 has type ‘long int’ [-Wformat=]
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   84 |               e_scalar, M, N, K);
+      |                               ~ 
+      |                               |
+      |                               long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:83:77: note: format string is defined here
+   83 |         CHECK(e_scalar < 5e-5, "scalar vs double relL2 = %.3e (M=%d N=%d K=%d)",
+      |                                                                            ~^
+      |                                                                             |
+      |                                                                             int
+      |                                                                            %ld
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~  ~
+      |                                                                       |
+      |                                                                       long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:56: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                       ~^
+      |                                                        |
+      |                                                        int
+      |                                                       %ld
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~     ~
+      |                                                                          |
+      |                                                                          long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:61: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                            ~^
+      |                                                             |
+      |                                                             int
+      |                                                            %ld
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:15: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~        ~
+      |                                                                             |
+      |                                                                             long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:23:68: note: in definition of macro ‘CHECK’
+   23 |     std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); \
+      |                                                                    ^~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:89:66: note: format string is defined here
+   89 |               "vec must be bit-identical to scalar (M=%d N=%d K=%d)", M, N, K);
+      |                                                                 ~^
+      |                                                                  |
+      |                                                                  int
+      |                                                                 %ld
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:101:30: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                             ~^
+      |                              |
+      |                              int
+      |                             %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                     ~         
+      |                     |
+      |                     long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:101:33: warning: format ‘%d’ expects argument of type ‘int’, but argument 3 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                                ~^
+      |                                 |
+      |                                 int
+      |                                %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                        ~         
+      |                        |
+      |                        long int
+/tmp/xuan-xpu-p40/snap/xpu-qwen3vl-encoder/tests/test_kernels_oracle.cpp:101:36: warning: format ‘%d’ expects argument of type ‘int’, but argument 4 has type ‘long int’ [-Wformat=]
+  101 |         std::printf("  gemm %dx%dx%d: scalar-vs-double %.2e, ilp %.2e, ilp2 %.2e, vec bit-identical\n",
+      |                                   ~^
+      |                                    |
+      |                                    int
+      |                                   %ld
+  102 |                     M, N, K, e_scalar, e_ilp, e_ilp2);
+      |                           ~         
+      |                           |
+      |                           long int
+[  7%] Building CXX object xpu_video_vae_encode/CMakeFiles/xpu_video_vae_encode.dir/src/enc_planners.cpp.o
+[  8%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/sycl_kernels.cpp.o
+[  8%] Linking CXX static library libxpu_vmm_staging_allocator_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  8%] Built target xpu_vmm_staging_allocator_host
+[  8%] Building CXX object xpu_av_vd/CMakeFiles/xpu_av_vd.dir/src/av_vd_xpu.cpp.o
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  8%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/tests/test_end_to_end.cpp.o
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/sycl_kernels.cpp.o
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/qwen3vl_encoder_xpu.cpp.o
+[  9%] Building CXX object xpu_video_vae_encode/CMakeFiles/xpu_video_vae_encode.dir/src/video_vae_encode_xpu.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In function ‘bool xpu_av_vd::{anonymous}::upload_pinned(sycl::queue&, uint8_t*, const float*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:406:39: error: expected primary-expression before ‘float’
+  406 |     float* pinned = sycl::malloc_host<float>(kStageChunk, q);
+      |                                       ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:1498:43: error: expected primary-expression before ‘float’
+ 1498 |         float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                           ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In member function ‘bool xpu_av_vd::AudioVaeXpu::decode_comfy(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:1609:59: error: expected primary-expression before ‘float’
+ 1609 |     float* perm = static_cast<float*>(sycl::malloc_device<float>(numel, q));
+      |                                                           ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:1609:59: error: expected ‘)’ before ‘float’
+ 1609 |     float* perm = static_cast<float*>(sycl::malloc_device<float>(numel, q));
+      |                                                           ^~~~~
+      |                                                           )
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:1613:39: error: expected primary-expression before ‘float’
+ 1613 |     float* pinned = sycl::malloc_host<float>(numel, q);
+      |                                       ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:1619:40: error: expected primary-expression before ‘float’
+ 1619 |     float* pinned2 = sycl::malloc_host<float>(numel, q);
+      |                                        ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2446:55: error: expected primary-expression before ‘float’
+ 2446 |                     float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                                       ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2466:55: error: expected primary-expression before ‘float’
+ 2466 |                     float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                                       ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In function ‘void xpu_av_vd::{anonymous}::run_video_blocks(TileCtx&)’:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2529:51: error: expected primary-expression before ‘float’
+ 2529 |                 float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                                   ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2571:51: error: expected primary-expression before ‘float’
+ 2571 |                 float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                                   ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2691:43: error: expected primary-expression before ‘float’
+ 2691 |         float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                           ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In member function ‘bool xpu_av_vd::VideoVaeDecoderXpu::decode_chunk_final(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2792:58: error: expected primary-expression before ‘float’
+ 2792 |     float* raw = static_cast<float*>(sycl::malloc_device<float>(static_cast<size_t>(n), q));
+      |                                                          ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2792:58: error: expected ‘)’ before ‘float’
+ 2792 |     float* raw = static_cast<float*>(sycl::malloc_device<float>(static_cast<size_t>(n), q));
+      |                                                          ^~~~~
+      |                                                          )
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In member function ‘bool xpu_av_vd::VideoVaeDecoderXpu::decode(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2879:63: error: expected primary-expression before ‘float’
+ 2879 |         float* zrep = static_cast<float*>(sycl::malloc_device<float>(
+      |                                                               ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2879:63: error: expected ‘)’ before ‘float’
+ 2879 |         float* zrep = static_cast<float*>(sycl::malloc_device<float>(
+      |                                                               ^~~~~
+      |                                                               )
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2884:83: error: expected primary-expression before ‘>’ token
+ 2884 |         float* tscratch_buf = reinterpret_cast<float*>(sycl::malloc_device<uint8_t>(tscratch, q));
+      |                                                                                   ^
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2887:62: error: expected primary-expression before ‘float’
+ 2887 |         float* raw = static_cast<float*>(sycl::malloc_device<float>(static_cast<size_t>(raw_n), q));
+      |                                                              ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2887:62: error: expected ‘)’ before ‘float’
+ 2887 |         float* raw = static_cast<float*>(sycl::malloc_device<float>(static_cast<size_t>(raw_n), q));
+      |                                                              ^~~~~
+      |                                                              )
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2916:58: error: expected primary-expression before ‘float’
+ 2916 |         d_zpad = static_cast<float*>(sycl::malloc_device<float>(
+      |                                                          ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2916:58: error: expected ‘)’ before ‘float’
+ 2916 |         d_zpad = static_cast<float*>(sycl::malloc_device<float>(
+      |                                                          ^~~~~
+      |                                                          )
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:2933:43: error: expected primary-expression before ‘float’
+ 2933 |         float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                           ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:3026:59: error: expected primary-expression before ‘float’
+ 3026 |                         float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                                           ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:3032:60: error: expected primary-expression before ‘float’
+ 3032 |                         float* pinned2 = sycl::malloc_host<float>(nn, q);
+      |                                                            ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:3128:47: error: expected primary-expression before ‘float’
+ 3128 |             float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                               ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-av-vd/src/av_vd_xpu.cpp:3328:43: error: expected primary-expression before ‘float’
+ 3328 |         float* pinned = sycl::malloc_host<float>(nn, q);
+      |                                           ^~~~~
+make[2]: *** [xpu_av_vd/CMakeFiles/xpu_av_vd.dir/build.make:90: xpu_av_vd/CMakeFiles/xpu_av_vd.dir/src/av_vd_xpu.cpp.o] Error 1
+make[2]: Target 'xpu_av_vd/CMakeFiles/xpu_av_vd.dir/build' not remade because of errors.
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[1]: *** [CMakeFiles/Makefile2:816: xpu_av_vd/CMakeFiles/xpu_av_vd.dir/all] Error 2
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/qwen3vl_encoder_xpu.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[  9%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_gemm_test.dir/tests/host_gemm_modes_test.cpp.o
+[ 10%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/sycl_kernels.cpp.o
+[ 11%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_gemm_test.dir/src/sycl_kernels.cpp.o
+[ 11%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 12%] Building CXX object xpu_video_vae_encode/CMakeFiles/xpu_video_vae_encode.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp.o
+[ 13%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_kernels_oracle.dir/src/xmx_fastpath.cpp.o
+[ 13%] Linking CXX static library libxpu_video_vae_encode.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 13%] Built target xpu_video_vae_encode
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 14%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/sycl_kernels.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 15%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/tests/host_mmap_reader_test.cpp.o
+[ 15%] Linking CXX executable xpu_qwen3vl_encoder_host_gemm_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 15%] Built target xpu_qwen3vl_encoder_host_gemm_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 16%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_xmx_emulation.dir/src/xmx_fastpath.cpp.o
+[ 17%] Building CXX object xpu_addguide_multiref/CMakeFiles/xpu_addguide_multiref_host.dir/src/xpu_addguide_layout.cpp.o
+[ 17%] Linking CXX executable test_kernels_oracle
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 17%] Built target test_kernels_oracle
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 18%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/src/xpu_bf16_attn.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘bool xpu_addguide::resolve_add_guides(int32_t, int32_t, int32_t, int32_t, const AddGuideSpec*, int32_t, std::vector<ResolvedKeyframe>&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:45:19: warning: unused variable ‘target_pixel_frames’ [-Wunused-variable]
+   45 |     const int32_t target_pixel_frames = target_video_latent_t * 4;  // 4 px / latent
+      |                   ^~~~~~~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:42:64: warning: unused parameter ‘err’ [-Wunused-parameter]
+   42 |     std::vector<ResolvedKeyframe>& out_keyframes, std::string* err) {
+      |                                                   ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:89:34: warning: unused parameter ‘ordinal’ [-Wunused-parameter]
+   89 |     auto add_image = [&](int32_t ordinal, int32_t w, int32_t h,
+      |                          ~~~~~~~~^~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘bool xpu_addguide::resolve_multi_refs(int32_t, int32_t, int32_t, H3RefImageSizeMode, const RefImageSpec*, int32_t, const RefVideoSpec*, int32_t, const RefAudioSpec*, int32_t, std::vector<ResolvedRefBlock>&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:82:58: warning: unused parameter ‘target_frame_count’ [-Wunused-parameter]
+   82 |     int32_t target_width, int32_t target_height, int32_t target_frame_count,
+      |                                                  ~~~~~~~~^~~~~~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘bool xpu_addguide::build_packed_layout(int32_t, const std::vector<ResolvedKeyframe>&, const std::vector<ResolvedRefBlock>&, int32_t, int32_t, int32_t, PackedLayout&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:155:44: warning: unused parameter ‘err’ [-Wunused-parameter]
+  155 |     PackedLayout& out_layout, std::string* err) {
+      |                               ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘bool xpu_addguide::build_reinject_state(int32_t, int32_t, int32_t, int32_t, const std::vector<ResolvedKeyframe>&, ReinjectState&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:202:44: warning: unused parameter ‘err’ [-Wunused-parameter]
+  202 |     ReinjectState& out_state, std::string* err) {
+      |                               ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: At global scope:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:272:18: warning: ‘sycl::reqd_sub_group_size’ scoped attribute directive ignored [-Wattributes]
+  272 |     nd_item<1> it) {
+      |                  ^
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘void xpu_addguide::reinject_video_step_kernel(float*, const float*, const float*, int32_t, int32_t, int32_t, int32_t, float, float, const float*, sycl::nd_item<1>)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:271:26: warning: unused parameter ‘shift_v’ [-Wunused-parameter]
+  271 |     float sigma_v, float shift_v, const float* noise,
+      |                    ~~~~~~^~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: At global scope:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:316:80: warning: ‘sycl::reqd_sub_group_size’ scoped attribute directive ignored [-Wattributes]
+  316 |     int32_t Ta, float sigma_a, float shift_a, const float* noise, nd_item<1> it) {
+      |                                                                                ^
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘void xpu_addguide::reinject_audio_step_kernel(float*, const float*, const float*, int32_t, float, float, const float*, sycl::nd_item<1>)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:316:38: warning: unused parameter ‘shift_a’ [-Wunused-parameter]
+  316 |     int32_t Ta, float sigma_a, float shift_a, const float* noise, nd_item<1> it) {
+      |                                ~~~~~~^~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: At global scope:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:352:71: warning: ‘sycl::reqd_sub_group_size’ scoped attribute directive ignored [-Wattributes]
+  352 |     int32_t lat_h_pad, int32_t lat_w_pad, bool& out_all, nd_item<1> it) {
+      |                                                                       ^
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘void xpu_addguide::mask_row_values_kernel(const float*, float*, int32_t, int32_t, int32_t, int32_t, int32_t, bool&, sycl::nd_item<1>)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:352:13: warning: unused parameter ‘lat_h_pad’ [-Wunused-parameter]
+  352 |     int32_t lat_h_pad, int32_t lat_w_pad, bool& out_all, nd_item<1> it) {
+      |     ~~~~~~~~^~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:352:32: warning: unused parameter ‘lat_w_pad’ [-Wunused-parameter]
+  352 |     int32_t lat_h_pad, int32_t lat_w_pad, bool& out_all, nd_item<1> it) {
+      |                        ~~~~~~~~^~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp: In function ‘sycl::event xpu_addguide::launch_compute_mask_row_values_xpu(sycl::queue&, const float*, float*, int32_t, int32_t, int32_t, int32_t, int32_t, bool&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:385:46: warning: unused parameter ‘lat_h_pad’ [-Wunused-parameter]
+  385 |     int32_t T, int32_t H, int32_t W, int32_t lat_h_pad, int32_t lat_w_pad,
+      |                                      ~~~~~~~~^~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:385:65: warning: unused parameter ‘lat_w_pad’ [-Wunused-parameter]
+  385 |     int32_t T, int32_t H, int32_t W, int32_t lat_h_pad, int32_t lat_w_pad,
+      |                                                         ~~~~~~~~^~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-multiref/src/xpu_addguide_layout.cpp:386:45: warning: unused parameter ‘err’ [-Wunused-parameter]
+  386 |     bool& out_all_rows_ge_one, std::string* err) {
+      |                                ~~~~~~~~~~~~~^~~
+[ 18%] Linking CXX executable test_xmx_emulation
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 18%] Built target test_xmx_emulation
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 18%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/src/sycl_kernels.cpp.o
+[ 19%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/test_end_to_end.dir/src/xmx_fastpath.cpp.o
+[ 19%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+[ 19%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/xmx_fastpath.cpp.o
+[ 19%] Linking CXX static library libxpu_addguide_multiref_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 19%] Built target xpu_addguide_multiref_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 19%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/src/sycl_fusion_kernels.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-longctx/src/sycl_kernels.cpp:41:58: warning: ‘sycl::reqd_sub_group_size’ scoped attribute directive ignored [-Wattributes]
+   41 |     int32_t H, int32_t D, int32_t s_prefix, nd_item<1> it) {
+      |                                                          ^
+/tmp/xuan-xpu-p40/snap/xpu-longctx/src/sycl_kernels.cpp:109:45: warning: ‘sycl::reqd_sub_group_size’ scoped attribute directive ignored [-Wattributes]
+  109 |     local_accessor<__hip_bfloat16, 2> smem_v) {
+      |                                             ^
+[ 19%] Linking CXX executable test_end_to_end
+[ 20%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/src/xpu_longctx_xpu.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 20%] Built target test_end_to_end
+[ 20%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+[ 21%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+[ 22%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+[ 23%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/src/xpu_fusion_xpu.cpp.o
+[ 23%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+[ 24%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+[ 24%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 24%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+[ 24%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+[ 25%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+[ 25%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+[ 26%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+[ 27%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp.o
+[ 28%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+[ 29%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp.o
+[ 30%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp.o
+[ 30%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp: In function ‘void xpu_xmx::{anonymous}::ref_conv3d_bf16(const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, int32_t&, int32_t&)’:
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp:43:19: warning: unused variable ‘out_vol’ [-Wunused-variable]
+   43 |     const int32_t out_vol = out_T * out_plane;
+      |                   ^~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp:44:19: warning: unused variable ‘kernel_vol’ [-Wunused-variable]
+   44 |     const int32_t kernel_vol = Kt * Kh * Kw;
+      |                   ^~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp:46:19: warning: unused variable ‘in_vol’ [-Wunused-variable]
+   46 |     const int32_t in_vol = T * in_plane;
+      |                   ^~~~~~
+[ 30%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp.o
+[ 31%] Building CXX object xpu_bf16_attn/CMakeFiles/xpu_bf16_attn_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_snake_attn.cpp.o
+[ 32%] Linking CXX static library libxpu_qwen3vl_encoder_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 32%] Built target xpu_qwen3vl_encoder_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 32%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/xpu_pipeline.cpp.o
+[ 33%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp.o
+[ 33%] Building CXX object xpu_fusion/CMakeFiles/xpu_fusion.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_snake_attn.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp: In member function ‘bool xpu_xmx::XmxKernels::conv1d_bf16(const __hip_bfloat16*, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, sycl::queue&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp:42:19: warning: unused variable ‘kernel_vol’ [-Wunused-variable]
+   42 |     const int32_t kernel_vol = Kw;
+      |                   ^~~~~~~~~~
+[ 34%] Building CXX object xpu_pipeline/CMakeFiles/xpu_pipeline.dir/src/module_stubs.cpp.o
+[ 35%] Linking CXX static library libxpu_bf16_attn_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 35%] Built target xpu_bf16_attn_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 36%] Building CXX object xpu_missing_modules/CMakeFiles/xpu_missing_modules_host.dir/src/tokenizer.cpp.o
+[ 36%] Building CXX object xpu_longctx/CMakeFiles/xpu_longctx.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_snake_attn.cpp.o
+[ 37%] Linking CXX static library libxpu_fusion.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 37%] Built target xpu_fusion
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 37%] Building CXX object xpu_lora_upscale/CMakeFiles/xpu_lora_upscale.dir/src/lora_fold_xpu.cpp.o
+[ 38%] Building CXX object xpu_lora_upscale/CMakeFiles/xpu_lora_upscale.dir/src/upscaler_3d_xpu.cpp.o
+[ 39%] Linking CXX static library libxpu_pipeline.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 39%] Built target xpu_pipeline
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 40%] Building CXX object xpu_conditioning/CMakeFiles/xpu_conditioning_host.dir/src/conditioning_xpu.cpp.o
+[ 41%] Linking CXX static library libxpu_longctx.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 41%] Built target xpu_longctx
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 42%] Building CXX object xpu_preprocess/CMakeFiles/xpu_preprocess_host.dir/src/preprocess_xpu.cpp.o
+[ 42%] Building CXX object xpu_missing_modules/CMakeFiles/xpu_missing_modules_host.dir/src/sampler.cpp.o
+[ 43%] Linking CXX static library libxpu_lora_upscale.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 43%] Built target xpu_lora_upscale
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 44%] Building CXX object xpu_missing_modules/CMakeFiles/xpu_missing_modules_host.dir/src/muxer.cpp.o
+[ 45%] Building CXX object xpu_elementwise/CMakeFiles/xpu_elementwise_host.dir/src/elementwise_xpu.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-preprocess/src/preprocess_xpu.cpp: In function ‘xpu_preprocess::RefVideoSample xpu_preprocess::sample_ref_video(int32_t, int32_t, double, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-preprocess/src/preprocess_xpu.cpp:126:12: warning: unused variable ‘sec_per_frame’ [-Wunused-variable]
+  126 |     double sec_per_frame = 1.0 / fps;
+      |            ^~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-preprocess/src/preprocess_xpu.cpp: In function ‘bool xpu_preprocess::parse_prompt_tags(const std::string&, int32_t, int32_t, int32_t, TagRefs&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-preprocess/src/preprocess_xpu.cpp:256:18: warning: variable ‘neg’ set but not used [-Wunused-but-set-variable]
+  256 |             bool neg = false;
+      |                  ^~~
+/tmp/xuan-xpu-p40/snap/xpu-preprocess/src/preprocess_xpu.cpp:272:18: warning: variable ‘neg’ set but not used [-Wunused-but-set-variable]
+  272 |             bool neg = false;
+      |                  ^~~
+/tmp/xuan-xpu-p40/snap/xpu-preprocess/src/preprocess_xpu.cpp:228:20: warning: unused variable ‘c’ [-Wunused-variable]
+  228 |         const char c = prompt[i];
+      |                    ^
+[ 46%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/sycl_kernels.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-elementwise/src/elementwise_xpu.cpp: In member function ‘bool xpu_elementwise::ElementwiseXpu::swiglu_bf16(const __hip_bfloat16*, const __hip_bfloat16*, __hip_bfloat16*, int32_t, int32_t, sycl::queue&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-elementwise/src/elementwise_xpu.cpp:143:19: warning: unused variable ‘total’ [-Wunused-variable]
+  143 |     const int64_t total = static_cast<int64_t>(rows) * ffn;
+      |                   ^~~~~
+[ 46%] Building CXX object xpu_missing_modules/CMakeFiles/xpu_missing_modules_host.dir/src/weight_converter.cpp.o
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 47%] Linking CXX static library libxpu_elementwise_host.a
+[ 47%] Building CXX object xpu_audio_vae_encode/CMakeFiles/xpu_audio_vae_encode_host.dir/src/sycl_kernels.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 47%] Built target xpu_elementwise_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 47%] Building CXX object xpu_cross_attn_grounding/CMakeFiles/xpu_cross_attn_grounding_host.dir/src/sycl_kernels.cpp.o
+[ 48%] Building CXX object xpu_cross_attn_grounding/CMakeFiles/xpu_cross_attn_grounding_host.dir/src/cross_attn_grounding_xpu.cpp.o
+[ 50%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host_mmap_test.dir/src/xmx_fastpath.cpp.o
+[ 51%] Building CXX object xpu_audio_vae_encode/CMakeFiles/xpu_audio_vae_encode_host.dir/src/audio_vae_encode_xpu.cpp.o
+[ 51%] Linking CXX static library libxpu_conditioning_host.a
+[ 52%] Linking CXX static library libxpu_preprocess_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 53%] Built target xpu_conditioning_host
+[ 53%] Linking CXX static library libxpu_missing_modules_host.a
+[ 53%] Built target xpu_preprocess_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 53%] Building CXX object xpu_lora_upscale_sycl_kernels/CMakeFiles/xpu_lora_upscale_sycl_kernels_host.dir/src/kernels/lora_fold_kernels.cpp.o
+[ 54%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_host.dir/src/kernels/xmx_gemm_convrot.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 54%] Built target xpu_missing_modules_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 54%] Building CXX object xpu_conditioning_elementwise_sycl_kernels/CMakeFiles/xpu_conditioning_elementwise_sycl_kernels_host.dir/src/kernels/conditioning_kernels.cpp.o
+[ 54%] Linking CXX executable xpu_qwen3vl_encoder_host_mmap_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp: In function ‘xpu_audio_vae_encode::AudioVaeEncodeWorkspaceBounds xpu_audio_vae_encode::encode_workspace_bounds(int32_t, int32_t, int32_t, const AudioVaeEncodeConfig&)’:
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:353:10: warning: variable ‘slice’ set but not used [-Wunused-but-set-variable]
+  353 |     auto slice = [&](WorkspaceSlice& s, size_t bytes, const std::string& name) {
+      |          ^~~~~
+[ 54%] Linking CXX static library libxpu_cross_attn_grounding_host.a
+[ 54%] Built target xpu_qwen3vl_encoder_host_mmap_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp: In member function ‘size_t xpu_audio_vae_encode::AudioVaeEncoderXpu::plan_device_bytes(int32_t, int32_t, int32_t) const’:
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:585:19: warning: unused variable ‘bs’ [-Wunused-variable]
+  585 |     const int32_t bs = batch * stereo_ch;
+      |                   ^~
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:589:19: warning: unused variable ‘Ta’ [-Wunused-variable]
+  589 |     const int32_t Ta = ceil_div_i32(T_samples, cfg_.hop_length);
+      |                   ^~
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp: In member function ‘bool xpu_audio_vae_encode::AudioVaeEncoderXpu::encode(const float*, float*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:734:12: warning: unused variable ‘ws’ [-Wunused-variable]
+  734 |     float* ws = static_cast<float*>(d_workspace);
+      |            ^~
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp: In member function ‘bool xpu_audio_vae_encode::AudioVaeEncoderXpu::probe_lineage(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:1000:10: warning: variable ‘vec37’ set but not used [-Wunused-but-set-variable]
+ 1000 |     auto vec37 = [&](const std::string& key, int64_t d0, int64_t d1, int64_t d2) {
+      |          ^~~~~
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:1005:10: warning: variable ‘vec2’ set but not used [-Wunused-but-set-variable]
+ 1005 |     auto vec2 = [&](const std::string& key, int64_t d0, int64_t d1) {
+      |          ^~~~
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:1010:10: warning: variable ‘vec1’ set but not used [-Wunused-but-set-variable]
+ 1010 |     auto vec1 = [&](const std::string& key, int64_t d0) {
+      |          ^~~~
+[ 55%] Building CXX object xpu_addguide_reinject_sycl_kernels/CMakeFiles/xpu_addguide_reinject_sycl_kernels_host.dir/src/kernels/reinject_kernels.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp: In member function ‘bool xpu_audio_vae_encode::AudioVaeEncoderXpu::encode_lineage(const float*, float*, int32_t*, int32_t, int32_t, int32_t, void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:1360:12: warning: unused variable ‘head_out’ [-Wunused-variable]
+ 1360 |     float* head_out = sl(bounds.buf_attn);
+      |            ^~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:1436:10: warning: variable ‘conv1d’ set but not used [-Wunused-but-set-variable]
+ 1436 |     auto conv1d = [&](const float* in, const float* w, const float* b_, float* out,
+      |          ^~~~~~
+[ 55%] Built target xpu_cross_attn_grounding_host
+[ 56%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_host.dir/src/kernels/xmx_rmsnorm_rope.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/lora_fold_kernels.cpp: In member function ‘bool xpu_lora_fold_kernels::LoRAFolderKernels::fold_multi_lora_inplace(sycl::queue&, const std::vector<xpu_lora_fold_kernels::LoRALinearTarget>&, const std::vector<xpu_lora_fold_kernels::LoRASpec>&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/lora_fold_kernels.cpp:99:12: warning: unused parameter ‘q’ [-Wunused-parameter]
+   99 |     queue& q, const std::vector<LoRALinearTarget>& targets,
+      |     ~~~~~~~^
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp: At global scope:
+/tmp/xuan-xpu-p40/snap/xpu-audio-vae-encode/src/audio_vae_encode_xpu.cpp:928:13: warning: ‘bool xpu_audio_vae_encode::{anonymous}::json_floats(const std::string&, std::vector<float>&)’ defined but not used [-Wunused-function]
+  928 | static bool json_floats(const std::string& j, std::vector<float>& out) {
+      |             ^~~~~~~~~~~
+[ 57%] Building CXX object xpu_lora_upscale_sycl_kernels/CMakeFiles/xpu_lora_upscale_sycl_kernels_host.dir/src/kernels/xpu_common.cpp.o
+[ 58%] Building CXX object xpu_conditioning_elementwise_sycl_kernels/CMakeFiles/xpu_conditioning_elementwise_sycl_kernels_host.dir/src/kernels/elementwise_kernels.cpp.o
+[ 58%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_host.dir/src/kernels/xmx_swiglu.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp: In function ‘int32_t xpu_addguide_reinject_kernels::keyframe_audio_crop_t(int32_t, double, int32_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp:74:39: warning: unused parameter ‘target_audio_t’ [-Wunused-parameter]
+   74 | int32_t keyframe_audio_crop_t(int32_t target_audio_t, double timeline_offset_t,
+      |                               ~~~~~~~~^~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp: In member function ‘bool xpu_addguide_reinject_kernels::ReinjectKernels::build_reinject_state(sycl::queue&, int32_t, int32_t, int32_t, int32_t, const std::vector<xpu_addguide_reinject_kernels::ResolvedKeyframe>&, xpu_addguide_reinject_kernels::ReinjectState&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp:111:12: warning: unused variable ‘vp’ [-Wunused-variable]
+  111 |     size_t vp = static_cast<size_t>(video_h) * video_w;
+      |            ^~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp:112:12: warning: unused variable ‘ap’ [-Wunused-variable]
+  112 |     size_t ap = static_cast<size_t>(2) * audio_t;
+      |            ^~
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp: In member function ‘bool xpu_addguide_reinject_kernels::ReinjectKernels::reinject_step(sycl::queue&, const xpu_addguide_reinject_kernels::ReinjectState&, float, float, const float*, float*, const float*, float*, bool, float, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/reinject_kernels.cpp:201:26: warning: unused parameter ‘sigma_a’ [-Wunused-parameter]
+  201 |     float sigma_v, float sigma_a,
+      |                    ~~~~~~^~~~~~~
+[ 59%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_host.dir/src/onednn/xmx_conv3d.cpp.o
+[ 59%] Building CXX object xpu_addguide_reinject_sycl_kernels/CMakeFiles/xpu_addguide_reinject_sycl_kernels_host.dir/src/kernels/xpu_common.cpp.o
+[ 59%] Building CXX object xpu_lora_upscale_sycl_kernels/CMakeFiles/xpu_lora_upscale_sycl_kernels_host.dir/src/kernels/upscaler_3d_kernels.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-conditioning-elementwise-sycl-kernels/src/kernels/elementwise_kernels.cpp: In member function ‘bool xpu_elementwise_kernels::ElementwiseKernels::swiglu_bf16(sycl::queue&, const __hip_bfloat16*, const __hip_bfloat16*, __hip_bfloat16*, int32_t, int32_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-conditioning-elementwise-sycl-kernels/src/kernels/elementwise_kernels.cpp:136:19: warning: unused variable ‘total’ [-Wunused-variable]
+  136 |     const int64_t total = static_cast<int64_t>(rows) * ffn;
+      |                   ^~~~~
+[ 59%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_host.dir/src/onednn/xmx_conv1d.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/xpu_common.cpp: In function ‘void ref_reinject_step_audio(float*, const float*, const float*, const float*, int32_t, int32_t, float, float, int32_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-addguide-reinject-sycl-kernels/src/kernels/xpu_common.cpp:96:59: warning: unused parameter ‘n’ [-Wunused-parameter]
+   96 |                              float sae, float sc, int32_t n) {
+      |                                                   ~~~~~~~~^
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp: In function ‘void xpu_xmx::{anonymous}::ref_conv3d_bf16(const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, int32_t&, int32_t&)’:
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp:43:19: warning: unused variable ‘out_vol’ [-Wunused-variable]
+   43 |     const int32_t out_vol = out_T * out_plane;
+      |                   ^~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp:44:19: warning: unused variable ‘kernel_vol’ [-Wunused-variable]
+   44 |     const int32_t kernel_vol = Kt * Kh * Kw;
+      |                   ^~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv3d.cpp:46:19: warning: unused variable ‘in_vol’ [-Wunused-variable]
+   46 |     const int32_t in_vol = T * in_plane;
+      |                   ^~~~~~
+[ 59%] Building CXX object xpu_conditioning_elementwise_sycl_kernels/CMakeFiles/xpu_conditioning_elementwise_sycl_kernels_host.dir/src/kernels/xpu_common.cpp.o
+[ 60%] Linking CXX static library libxpu_addguide_reinject_sycl_kernels_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 60%] Built target xpu_addguide_reinject_sycl_kernels_host
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp: In function ‘void xpu_upscaler_3d_kernels::{anonymous}::ref_conv3d_l3_gemm(const float*, int32_t, int32_t, float*, int32_t, const float*, const float*)’:
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp:142:19: warning: unused variable ‘kernel_vol’ [-Wunused-variable]
+  142 |     const int32_t kernel_vol = kt * kh * kw;
+      |                   ^~~~~~~~~~
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp: In member function ‘bool xpu_upscaler_3d_kernels::Upscaler3DKernels::upscale_slab(sycl::queue&, const float*, float*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, const xpu_upscaler_3d_kernels::Upscaler3DConfig&, float*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp:457:18: warning: unused variable ‘out_vol’ [-Wunused-variable]
+  457 |     const size_t out_vol = static_cast<size_t>(slab_t) * out_plane;
+      |                  ^~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp:311:45: warning: unused parameter ‘halo’ [-Wunused-parameter]
+  311 |                                     int32_t halo,
+      |                                     ~~~~~~~~^~~~
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 61%] Building CXX object xpu_controlnet/CMakeFiles/xpu_controlnet_host.dir/src/controlnet_kernels.cpp.o
+[ 62%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_host.dir/src/onednn/xmx_snake_attn.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp: At global scope:
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp:293:6: warning: ‘void xpu_upscaler_3d_kernels::{anonymous}::ref_renorm(float*, int32_t, const float*, const float*, int32_t)’ defined but not used [-Wunused-function]
+  293 | void ref_renorm(float* x, int32_t n, const float* mean, const float* std, int32_t C) {
+      |      ^~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp:46:6: warning: ‘void xpu_upscaler_3d_kernels::{anonymous}::ref_denorm(float*, int32_t, const float*, const float*, int32_t)’ defined but not used [-Wunused-function]
+   46 | void ref_denorm(float* x, int32_t n, const float* mean, const float* std,
+      |      ^~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp: In member function ‘bool xpu_xmx::XmxKernels::conv1d_bf16(const __hip_bfloat16*, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, sycl::queue&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp:42:19: warning: unused variable ‘kernel_vol’ [-Wunused-variable]
+   42 |     const int32_t kernel_vol = Kw;
+      |                   ^~~~~~~~~~
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 63%] Linking CXX static library libxpu_conditioning_elementwise_sycl_kernels_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 64%] Building CXX object xpu_sparse_attn/CMakeFiles/xpu_sparse_attn_host.dir/src/attn_sparse_xpu.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 64%] Built target xpu_conditioning_elementwise_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 64%] Building CXX object xpu_vae_perf_opt/CMakeFiles/xpu_vae_perf_opt_host.dir/src/vae_perf_opt.cpp.o
+[ 65%] Linking CXX static library libxpu_lora_upscale_sycl_kernels_host.a
+/tmp/xuan-xpu-p40/snap/xpu-controlnet/src/controlnet_kernels.cpp: In member function ‘bool xpu_controlnet::ControlNetModule::build_active_schedule(const std::vector<float>&, float, const xpu_controlnet::ControlHintResolved&, std::vector<unsigned char>&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-controlnet/src/controlnet_kernels.cpp:193:32: warning: unused parameter ‘resolved’ [-Wunused-parameter]
+  193 |     const ControlHintResolved& resolved,
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-controlnet/src/controlnet_kernels.cpp:195:18: warning: unused parameter ‘err’ [-Wunused-parameter]
+  195 |     std::string* err) {
+      |     ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-controlnet/src/controlnet_kernels.cpp: In member function ‘bool xpu_controlnet::ControlNetModule::inject_into_packed_layout(xpu_controlnet::PackedLayout&, xpu_controlnet::ControlHintResolved&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-controlnet/src/controlnet_kernels.cpp:251:12: warning: unused variable ‘sq’ [-Wunused-variable]
+  251 |     double sq = std::sqrt(static_cast<double>(h_pad) * w_pad);
+      |            ^~
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 65%] Built target xpu_lora_upscale_sycl_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 66%] Building CXX object xpu_vmm_staging_allocator/CMakeFiles/test_vmm_staging_allocator.dir/tests/test_vmm_staging_allocator.cpp.o
+[ 66%] Linking CXX static library libxpu_xmx_kernels_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 66%] Built target xpu_xmx_kernels_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 67%] Building CXX object xpu_te_vae_stage_runtime/CMakeFiles/xpu_te_vae_stage_runtime_host.dir/src/stage_runtime.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp: In function ‘bool xpu_sparse_attn::xmx_qk_bf16_impl(const __hip_bfloat16*, int32_t, const __hip_bfloat16*, int64_t, int32_t, int32_t, int32_t, float, float*, int32_t, const sycl::nd_item<1>&, std::string*, bool)’:
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp:337:28: warning: unused parameter ‘k_in_slm’ [-Wunused-parameter]
+  337 |                       bool k_in_slm = false) {
+      |                       ~~~~~^~~~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp: In function ‘bool xpu_sparse_attn::xmx_pv_bf16_impl(const __hip_bfloat16*, int32_t, int32_t, int32_t, const __hip_bfloat16*, int64_t, int32_t, float*, int32_t, const sycl::nd_item<1>&, std::string*, bool)’:
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp:428:28: warning: unused parameter ‘k_in_slm’ [-Wunused-parameter]
+  428 |                       bool k_in_slm = false) {
+      |                       ~~~~~^~~~~~~~~~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp: In lambda function:
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp:1103:31: warning: unused variable ‘k_head’ [-Wunused-variable]
+ 1103 |         const __hip_bfloat16* k_head = k_bf16 + static_cast<size_t>(h0) * D;
+      |                               ^~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp:1104:31: warning: unused variable ‘v_head’ [-Wunused-variable]
+ 1104 |         const __hip_bfloat16* v_head = v_bf16 + static_cast<size_t>(h0) * D;
+      |                               ^~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp: In function ‘sycl::event xpu_sparse_attn::launch_sparse_prep_xpu(sycl::queue&, const void*, int64_t, const void*, int64_t, const void*, int64_t, void*, size_t, int32_t, int32_t, int32_t, const SparseAttnConfig&)’:
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp:1902:17: warning: unused parameter ‘v_bf16’ [-Wunused-parameter]
+ 1902 |     const void* v_bf16, int64_t v_stride,
+      |     ~~~~~~~~~~~~^~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-sparse-attn/src/attn_sparse_xpu.cpp:1902:33: warning: unused parameter ‘v_stride’ [-Wunused-parameter]
+ 1902 |     const void* v_bf16, int64_t v_stride,
+      |                         ~~~~~~~~^~~~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp: In member function ‘bool xpu_vae_perf_opt::VaePerfOptXpu::conv3d_bf16(sycl::queue&, const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, int32_t&, int32_t&, std::string*, void*, size_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp:1250:27: warning: unused parameter ‘bias’ [-Wunused-parameter]
+ 1250 |     const __hip_bfloat16* bias,
+      |     ~~~~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp: In member function ‘bool xpu_vae_perf_opt::VaePerfOptXpu::conv1d_bf16(sycl::queue&, const __hip_bfloat16*, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, std::string*, void*, size_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp:1292:27: warning: unused parameter ‘bias’ [-Wunused-parameter]
+ 1292 |     const __hip_bfloat16* bias,
+      |     ~~~~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp: In member function ‘bool xpu_vae_perf_opt::VaePerfOptXpu::conv_transpose1d_bf16(sycl::queue&, const __hip_bfloat16*, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, std::string*, void*, size_t, int32_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp:1329:27: warning: unused parameter ‘bias’ [-Wunused-parameter]
+ 1329 |     const __hip_bfloat16* bias,
+      |     ~~~~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp: In member function ‘bool xpu_vae_perf_opt::VaePerfOptXpu::linear_bf16(sycl::queue&, const __hip_bfloat16*, int32_t, int32_t, const __hip_bfloat16*, int32_t, const __hip_bfloat16*, __hip_bfloat16*, std::string*, void*, size_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp:1372:27: warning: unused parameter ‘bias’ [-Wunused-parameter]
+ 1372 |     const __hip_bfloat16* bias,
+      |     ~~~~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp: In member function ‘bool xpu_vae_perf_opt::VaePerfOptXpu::attention_bf16(sycl::queue&, const __hip_bfloat16*, const __hip_bfloat16*, const __hip_bfloat16*, __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, bool, std::string*, void*, size_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp:1426:10: warning: unused parameter ‘causal’ [-Wunused-parameter]
+ 1426 |     bool causal,
+      |     ~~~~~^~~~~~
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp: In member function ‘bool xpu_vae_perf_opt::VaePerfOptXpu::attn_projection_bf16(sycl::queue&, const __hip_bfloat16*, int32_t, int32_t, int32_t, int32_t, const __hip_bfloat16*, const __hip_bfloat16*, __hip_bfloat16*, std::string*, void*, size_t)’:
+/tmp/xuan-xpu-p40/snap/xpu-vae-perf-opt/src/vae_perf_opt.cpp:1578:57: warning: unused parameter ‘bias’ [-Wunused-parameter]
+ 1578 |     const __hip_bfloat16* weight, const __hip_bfloat16* bias,
+      |                                   ~~~~~~~~~~~~~~~~~~~~~~^~~~
+[ 67%] Linking CXX static library libxpu_controlnet_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 67%] Built target xpu_controlnet_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 67%] Building CXX object xpu_missing_modules/CMakeFiles/tokenize.dir/src/tokenizer.cpp.o
+[ 68%] Linking CXX executable test_vmm_staging_allocator
+[ 69%] Building CXX object xpu_audio_vae_encode/CMakeFiles/xpu_audio_vae_encode_host.dir/src/audio_lineage_kernels.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 69%] Built target test_vmm_staging_allocator
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 69%] Building CXX object xpu_missing_modules/CMakeFiles/sample_schedule.dir/src/sampler.cpp.o
+[ 70%] Linking CXX static library libxpu_vae_perf_opt_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 70%] Built target xpu_vae_perf_opt_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 71%] Building CXX object xpu_missing_modules/CMakeFiles/muxer.dir/src/muxer.cpp.o
+[ 72%] Linking CXX static library libxpu_te_vae_stage_runtime_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 72%] Built target xpu_te_vae_stage_runtime_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 72%] Building CXX object xpu_missing_modules/CMakeFiles/convert_weights.dir/src/weight_converter.cpp.o
+[ 72%] Linking CXX static library libxpu_sparse_attn_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 72%] Built target xpu_sparse_attn_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 73%] Building CXX object xpu_conditioning/CMakeFiles/xpu_conditioning_test.dir/src/test_conditioning.cpp.o
+[ 73%] Building CXX object xpu_audio_vae_encode/CMakeFiles/xpu_audio_vae_encode_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp.o
+[ 74%] Building CXX object xpu_missing_modules/CMakeFiles/tokenize.dir/tools/tokenize_main.cpp.o
+[ 75%] Building CXX object xpu_missing_modules/CMakeFiles/sample_schedule.dir/tools/sample_schedule_main.cpp.o
+[ 75%] Building CXX object xpu_missing_modules/CMakeFiles/muxer.dir/tools/muxer_main.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp: In member function ‘bool xpu_xmx::XmxKernels::conv1d_bf16(const __hip_bfloat16*, int32_t, int32_t, int32_t, const __hip_bfloat16*, int32_t, int32_t, const __hip_bfloat16*, __hip_bfloat16*, int32_t&, sycl::queue&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_conv1d.cpp:42:19: warning: unused variable ‘kernel_vol’ [-Wunused-variable]
+   42 |     const int32_t kernel_vol = Kw;
+      |                   ^~~~~~~~~~
+[ 75%] Linking CXX executable tokenize
+[ 75%] Linking CXX executable xpu_conditioning_test
+[ 76%] Building CXX object xpu_audio_vae_encode/CMakeFiles/xpu_audio_vae_encode_host.dir/tmp/xuan-xpu-p40/snap/xpu-xmx-kernels/src/onednn/xmx_snake_attn.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 76%] Built target tokenize
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 77%] Linking CXX executable sample_schedule
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 77%] Built target xpu_conditioning_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 77%] Building CXX object xpu_preprocess/CMakeFiles/xpu_preprocess_test.dir/src/test_preprocess.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 77%] Building CXX object xpu_elementwise/CMakeFiles/xpu_elementwise_test.dir/tests/test_elementwise.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 77%] Built target sample_schedule
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 78%] Linking CXX executable muxer
+[ 78%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/host_modules.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 78%] Built target muxer
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 79%] Building CXX object xpu_cross_attn_grounding/CMakeFiles/xpu_cross_attn_grounding_test.dir/tests/test_cross_attn_grounding.cpp.o
+[ 80%] Building CXX object xpu_missing_modules/CMakeFiles/convert_weights.dir/tools/convert_weights_main.cpp.o
+[ 81%] Linking CXX executable xpu_preprocess_test
+[ 81%] Linking CXX static library libxpu_audio_vae_encode_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 81%] Built target xpu_audio_vae_encode_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 82%] Building CXX object xpu_xmx_kernels/CMakeFiles/xpu_xmx_kernels_test.dir/tests/test_xmx_kernels.cpp.o
+[ 82%] Built target xpu_preprocess_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 82%] Building CXX object xpu_lora_upscale_sycl_kernels/CMakeFiles/xpu_lora_upscale_sycl_kernels_test.dir/tests/test_lora_upscale_kernels.cpp.o
+[ 82%] Linking CXX executable convert_weights
+[ 83%] Linking CXX executable xpu_elementwise_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 83%] Built target convert_weights
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 83%] Building CXX object xpu_conditioning_elementwise_sycl_kernels/CMakeFiles/xpu_conditioning_elementwise_sycl_kernels_test.dir/tests/test_conditioning_elementwise_kernels.cpp.o
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoder::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:202:48: warning: unused parameter ‘path’ [-Wunused-parameter]
+  202 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                             ~~~~~~~~~~~~~~~~~~~^~~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:202:67: warning: unused parameter ‘err’ [-Wunused-parameter]
+  202 | bool HostTextEncoder::probe(const std::string& path, std::string* err) {
+      |                                                      ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostTextEncoder::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:207:57: warning: unused parameter ‘err’ [-Wunused-parameter]
+  207 | bool HostTextEncoder::stage(void*, size_t, std::string* err) {
+      |                                            ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVae::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:237:59: warning: unused parameter ‘err’ [-Wunused-parameter]
+  237 | bool HostVideoVae::probe(const std::string&, std::string* err) {
+      |                                              ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostVideoVae::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:246:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  246 | bool HostVideoVae::stage(void*, size_t, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVae::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:269:59: warning: unused parameter ‘err’ [-Wunused-parameter]
+  269 | bool HostAudioVae::probe(const std::string&, std::string* err) {
+      |                                              ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAudioVae::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:278:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  278 | bool HostAudioVae::stage(void*, size_t, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostDiT::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:300:54: warning: unused parameter ‘err’ [-Wunused-parameter]
+  300 | bool HostDiT::probe(const std::string&, std::string* err) {
+      |                                         ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostDiT::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:309:49: warning: unused parameter ‘err’ [-Wunused-parameter]
+  309 | bool HostDiT::stage(void*, size_t, std::string* err) {
+      |                                    ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAttention::probe(const std::string&, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:332:60: warning: unused parameter ‘err’ [-Wunused-parameter]
+  332 | bool HostAttention::probe(const std::string&, std::string* err) { return true; }
+      |                                               ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostAttention::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:333:55: warning: unused parameter ‘err’ [-Wunused-parameter]
+  333 | bool HostAttention::stage(void*, size_t, std::string* err) {
+      |                                          ~~~~~~~~~~~~~^~~
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp: In member function ‘virtual bool xpu_pipeline_integration::HostFusion::stage(void*, size_t, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/host_modules.cpp:349:52: warning: unused parameter ‘err’ [-Wunused-parameter]
+  349 | bool HostFusion::stage(void*, size_t, std::string* err) {
+      |                                       ~~~~~~~~~~~~~^~~
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 83%] Built target xpu_elementwise_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 83%] Building CXX object xpu_addguide_reinject_sycl_kernels/CMakeFiles/xpu_addguide_reinject_sycl_kernels_test.dir/tests/test_reinject_kernels.cpp.o
+[ 83%] Linking CXX executable xpu_cross_attn_grounding_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 83%] Built target xpu_cross_attn_grounding_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 84%] Building CXX object xpu_controlnet/CMakeFiles/xpu_controlnet_test.dir/tests/test_controlnet.cpp.o
+[ 85%] Linking CXX executable xpu_xmx_kernels_test
+[ 86%] Linking CXX executable xpu_lora_upscale_sycl_kernels_test
+[ 87%] Linking CXX executable xpu_addguide_reinject_sycl_kernels_test
+[ 88%] Linking CXX executable xpu_conditioning_elementwise_sycl_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 88%] Built target xpu_lora_upscale_sycl_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 88%] Built target xpu_xmx_kernels_test
+[ 88%] Built target xpu_addguide_reinject_sycl_kernels_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 89%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_host.dir/src/pipeline_integration_main.cpp.o
+[ 90%] Building CXX object xpu_sparse_attn/CMakeFiles/xpu_sparse_attn_test.dir/tests/test_sparse_attn.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 90%] Building CXX object xpu_vae_perf_opt/CMakeFiles/xpu_vae_perf_opt_test.dir/tests/test_vae_perf_opt.cpp.o
+[ 91%] Building CXX object xpu_te_vae_stage_runtime/CMakeFiles/test_stage_runtime.dir/tests/test_stage_runtime.cpp.o
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 91%] Built target xpu_conditioning_elementwise_sycl_kernels_test
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 92%] Building CXX object xpu_audio_vae_encode/CMakeFiles/xpu_audio_vae_encode_test.dir/tests/test_audio_vae_encode.cpp.o
+[ 93%] Linking CXX executable xpu_controlnet_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 93%] Built target xpu_controlnet_test
+[ 94%] Linking CXX executable xpu_vae_perf_opt_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 94%] Built target xpu_vae_perf_opt_test
+[ 94%] Linking CXX executable xpu_audio_vae_encode_test
+[ 94%] Linking CXX executable xpu_sparse_attn_test
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/pipeline_integration_main.cpp: In function ‘bool xpu_pipeline_integration::build_and_inject_host_modules(xpu_pipeline::Pipeline&, const SyntheticModelSpec&, bool, std::string*)’:
+/tmp/xuan-xpu-p40/snap/xpu-pipeline-integration/src/pipeline_integration_main.cpp:97:42: warning: unused parameter ‘use_stubs_for_device’ [-Wunused-parameter]
+   97 |                                     bool use_stubs_for_device,
+      |                                     ~~~~~^~~~~~~~~~~~~~~~~~~~
+[ 94%] Linking CXX executable test_stage_runtime
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 94%] Built target xpu_audio_vae_encode_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 94%] Built target xpu_sparse_attn_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 94%] Built target test_stage_runtime
+[ 94%] Linking CXX static library libxpu_pipeline_integration_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 94%] Built target xpu_pipeline_integration_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 95%] Building CXX object xpu_pipeline_integration/CMakeFiles/xpu_pipeline_integration_test.dir/tests/test_integration.cpp.o
+[ 95%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner_host.dir/src/cli_runner.cpp.o
+[ 95%] Linking CXX executable xpu_pipeline_integration_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 95%] Built target xpu_pipeline_integration_test
+[ 96%] Linking CXX static library libxpu_cli_runner_host.a
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 96%] Built target xpu_cli_runner_host
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make[2]: Entering directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 96%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner.dir/src/main.cpp.o
+[ 96%] Building CXX object xpu_cli_runner/CMakeFiles/xpu_cli_runner_test.dir/tests/test_cli_runner.cpp.o
+[ 97%] Linking CXX executable xpu_cli_runner
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 97%] Built target xpu_cli_runner
+[ 98%] Linking CXX executable xpu_cli_runner_test
+make[2]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+[ 98%] Built target xpu_cli_runner_test
+make[1]: Target 'all' not remade because of errors.
+make[1]: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'
+make: *** [Makefile:146: all] Error 2
+make: Target 'default_target' not remade because of errors.
+make: Leaving directory '/tmp/xuan-xpu-p40/snap/xpu-superbuild/build_host'

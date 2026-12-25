@@ -1,0 +1,25 @@
+=== port cell env snapshot 2026-12-25T02:32:49+08:00 ===
+work=/tmp/xuan-xpu-p52/work build=/tmp/xuan-xpu-p52/build venv=/home/imbelliz/h3-intel/.venv-xpu/bin/python
+ckpt=/home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
+vscale=0.000244140625 chunk=8192 nlayers=50 seed=4242 sampler=res_multistep steps=8
+dit-lib md5: 6a666eff4dddfb74b94cb156997a8bbd  /tmp/xuan-xpu-p52/build/libp10dit.so
+venv probe failed
+--- xpu-smi discovery ---
+                                                                  
+  Device ID     Device Information                                
+  0             Device Name: Intel(R) Arc(TM) Pro B70 Graphics    
+                Device State: normal                              
+                Vendor Name: Intel(R) Corporation                 
+                SOC UUID: 00000000-0000-0003-0000-0000e2238086    
+                PCI BDF Address: 0000:03:00.0                     
+                DRM Device: /dev/dri/card1                        
+                Function Type: physical                           
+                                                                  
+  1             Device Name: Intel(R) UHD Graphics 770            
+                Device State: normal                              
+                Vendor Name: Intel(R) Corporation                 
+                SOC UUID: 00000000-0000-0200-0000-0004a7808086    
+                PCI BDF Address: 0000:00:02.0                     
+                DRM Device: /dev/dri/card0                        
+                Function Type: physical                           
+                                                                  

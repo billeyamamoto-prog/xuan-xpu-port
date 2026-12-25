@@ -1,0 +1,27 @@
+Phase 33 (item 111) — gated GPU matrix (B70, one process/one in-order queue/one handle;
+run via run_gated_p33.sh: timeout + pre/post xpu-smi/zombie/healthy/dmesg reset+oops counts).
+dmesg Engine reset: 26 -> 26 for EVERY run (no new reset in the whole phase; last reset is phase 31's 127443).
+zombie 0, healthy 3 before/after every run.  uptime continuous (1 day 12:xx, no reboot).
+
+All runs use the FIXED module (pad front-only, oneDNN engine scratchpad, downsample (0,1,0,1), in_ch from weight).
+
+shape (T,H,W)  input/mode           path     out                relL2 vs torch oracle   reps determinism       wall ms     finite  reset
+17x16x16       oracle/raw-unnorm    scalar   [48,5,1,1]         8.58e-07 (maxabs 1.4e-5) 2 identical           126.4/123.7 yes     26->26
+17x16x16       oracle/raw-unnorm    oneDNN   [48,5,1,1]         3.01e-06 (maxabs 4.9e-5) 2 identical           227.9 (cold)/23     yes     26->26
+17x16x16       synth / encode_video_f32 scalar [24,2,1,1]      (wrapper)                2 identical           126.3/123.7 yes     26->26
+17x32x32       oracle/raw-unnorm    scalar   [48,5,2,2]         1.46e-06 (maxabs 3.8e-5) 2 identical           381.6/377.4 yes     26->26
+17x32x32       oracle/raw-unnorm    oneDNN   [48,5,2,2]         2.88e-06 (maxabs 6.4e-5) 2 identical           265.1 cold/30 warm yes     26->26
+17x64x64       oracle/raw-unnorm    scalar   [48,5,4,4]         8.04e-07 (maxabs 2.2e-5) 2 identical           1368.5/1362.8 yes   26->26
+17x64x64       oracle/raw-unnorm    oneDNN   [48,5,4,4]         2.33e-06 (maxabs 6.4e-5) 2 identical           335.3 cold/71 warm yes      26->26
+17x16x16       (earlier first gate, scalar synth encode_video_f32) [24,2,1,1] 128.4/124.6 determ 26->26
+
+VRAM: xpu-smi GPU Memory Used stayed 228-415 MiB (weight staging + small tiles), peak 601 MiB transient (oneDNN 17x16 first gate);
+no OOM; no overcommit.  GPU util 0% before/after every run.
+No 17x64x64 timeout ('Timedout job'), no Engine reset, no Oops, no zombie (phase 31 had 11 xe resets for these shapes).
+
+The preceding 17x16x16 scalar+oneDNN, 1x16x16 scalar raw-unnorm (relL2 1.80e-6 vs torch oracle) and the
+op-parity probes (conv: relL2 1.87e-7 GPU vs CPU; gn out 1.28e-7, gn stats 3.93e-8) also ran clean (26->26, 0 zombie).
+
+torch oracle = samples/p32_video_encode_static/scripts/p32_oracle.py (CPU torch, owner .venv-xpu read-only):
+  /tmp/p32_out_1x16_torch.json, /tmp/p32_out_17x16_torch.json (phase 32), /tmp/p33_out_17x32_torch.json, /tmp/p33_out_17x64_torch.json (this phase)
+CPU harness (g++ CPU stub, 17x16x16): moments[48,5,1,1] absmax 10.3647, relL2 8.77e-7 vs torch oracle (matches GPU scalar 10.364731).

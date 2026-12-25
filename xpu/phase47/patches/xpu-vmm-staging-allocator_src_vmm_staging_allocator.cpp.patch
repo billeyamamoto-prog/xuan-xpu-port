@@ -1,0 +1,22 @@
+--- a/xpu-vmm-staging-allocator/src/vmm_staging_allocator.cpp	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-vmm-staging-allocator/src/vmm_staging_allocator.cpp	2026-12-24 16:30:02.437847939 +0800
+@@ -172,10 +172,16 @@
+     : host_ptr_(nullptr), size_(0), q_(nullptr), initialized_(false) {}
+ 
+ PinnedStaging::~PinnedStaging() {
+-    // Note: caller must call release() with a valid queue before destruction
+-    // when using real SYCL. Host-only stub: nothing to free beyond std::free.
++    // phase 47: under real SYCL the buffer came from sycl::malloc_host -> it
++    // must be freed with sycl::free(ptr, q).  The phase-15 destructor called
++    // std::free unconditionally (fine for the host stub, where malloc_host is
++    // malloc) -> heap corruption on the B70 (the USM host pointer is not a
++    // glibc heap block; the crash showed in glibc free).  When the queue is
++    // known (release(q) was called or init(q,...) set q_) use sycl::free;
++    // the std::free fallback stays only for the host stub (q_ == nullptr).
+     if (host_ptr_) {
+-        std::free(host_ptr_);
++        if (q_) sycl::free(host_ptr_, *q_);
++        else std::free(host_ptr_);
+         host_ptr_ = nullptr;
+         size_ = 0;
+         initialized_ = false;

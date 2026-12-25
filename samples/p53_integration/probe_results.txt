@@ -1,0 +1,320 @@
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      adaln_t_table dtype BF16 (expected F32 [S4])
+ERROR:      rope.inv_freq dtype BF16 (expected F32)
+modules:     0 validated, 180 lossless-adapter, 20 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       bf16-island    dense BF16 weight blocks.0.attn.qkv_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.attn.out_proj                       bf16-island    dense BF16 weight blocks.0.attn.out_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.mlp.fc1                             bf16-island    dense BF16 weight blocks.0.mlp.fc1.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.mlp.fc2                             bf16-island    dense BF16 weight blocks.0.mlp.fc2.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.attn.qkv_proj                       bf16-island    dense BF16 weight blocks.1.attn.qkv_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.attn.out_proj                       bf16-island    dense BF16 weight blocks.1.attn.out_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.mlp.fc1                             bf16-island    dense BF16 weight blocks.1.mlp.fc1.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/10Eros_Max_h3_8stepTURBO_beta7_fix1_int8.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/10Eros_Max_h3_8stepTURBO_beta7_fix1-native_int8_protected_edges_HQ.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      adaln_t_table dtype BF16 (expected F32 [S4])
+ERROR:      rope.inv_freq dtype BF16 (expected F32)
+modules:     0 validated, 180 lossless-adapter, 20 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       bf16-island    dense BF16 weight blocks.0.attn.qkv_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.attn.out_proj                       bf16-island    dense BF16 weight blocks.0.attn.out_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.mlp.fc1                             bf16-island    dense BF16 weight blocks.0.mlp.fc1.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.mlp.fc2                             bf16-island    dense BF16 weight blocks.0.mlp.fc2.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.attn.qkv_proj                       bf16-island    dense BF16 weight blocks.1.attn.qkv_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.attn.out_proj                       bf16-island    dense BF16 weight blocks.1.attn.out_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.mlp.fc1                             bf16-island    dense BF16 weight blocks.1.mlp.fc1.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      adaln_t_table dtype BF16 (expected F32 [S4])
+ERROR:      rope.inv_freq dtype BF16 (expected F32)
+modules:     0 validated, 180 lossless-adapter, 20 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       bf16-island    dense BF16 weight blocks.0.attn.qkv_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.attn.out_proj                       bf16-island    dense BF16 weight blocks.0.attn.out_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.mlp.fc1                             bf16-island    dense BF16 weight blocks.0.mlp.fc1.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.0.mlp.fc2                             bf16-island    dense BF16 weight blocks.0.mlp.fc2.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.attn.qkv_proj                       bf16-island    dense BF16 weight blocks.1.attn.qkv_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.attn.out_proj                       bf16-island    dense BF16 weight blocks.1.attn.out_proj.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+  blocks.1.mlp.fc1                             bf16-island    dense BF16 weight blocks.1.mlp.fc1.weight (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a mixed-precision GEMM path or an explicit lossy requantize
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/10Eros_Max_h3_raw_beta7_int8.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/10Eros_Max_SingularityV2_PRISM2_PikaFlex_0.85_int8HQ.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      rope.inv_freq dtype F16 (expected F32)
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/dasiwa_minimax_h3_ref2va_v5xs_pruned_graviton_turbo_int8_row-wise_convrot_runtime_mixed.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      checkpoint carries to_gate_compress layers (FastH3 VSA sparse-attention coarse branch [S9]): the validated DiT has no VSA path; also an 8-step distilled schedule (video shift 10/12 [S9]) — NOT PAINLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/MiniMaxH3/minimax_h3_fl2va_pruned_int8_convrot.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/MiniMaxH3/minimax_h3_ref2va_pruned_int8_convrot.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
+component:   DiT
+verdict:     ADAPTER_LOSSLESS
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.2.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/qwen_image_edit_2511_int8_convrot.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 3614 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 3614 tensors
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/seedvr2_3b_fp16.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      DiT block census: 18 of 50 validated blocks missing (highest index seen: 31); a shorter pruned graph (e.g. FastH3 Trim 42-of-50 [S9]) is NOT PAINLESS for the fixed 50-block p6 graph
+ERROR:      missing video_patch_proj.weight (p6_dit.cpp:314)
+ERROR:      missing audio_patch_proj.weight (p6_dit.cpp:316)
+ERROR:      missing condition_proj.weight (p6_dit.cpp:361)
+ERROR:      missing blocks.0.attn.qkv_proj.weight (validated DiT tensor set [S4])
+warning:    adaln_t_table absent: unpruned full builds carry a time_embedder MLP instead [S6][S7]; the p6 loader treats the table as optional (p6_dit.cpp:437-440) but the AdaLN path has no time_embedder evaluation — expected to fail closed at load if truly absent
+warning:    rope.inv_freq absent: p6 requires the orchestrator to inject it (dit_adapter.cpp probe fallback; fails closed in forward())
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     checkpoint schema NOT supported by the validated int8 tensorwise-ConvRot path; DiT block census: 18 of 50 validated blocks missing (highest index seen: 31); a shorter pruned graph (e.g. FastH3 Trim 42-of-50 [S9]) is NOT PAINLESS for the fixed 50-block p6 graph (+4 more findings — run tools/h3_ckpt_convert --probe-only for the full report)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/seedvr2_3b_int8_convrot.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      DiT block census: 18 of 50 validated blocks missing (highest index seen: 31); a shorter pruned graph (e.g. FastH3 Trim 42-of-50 [S9]) is NOT PAINLESS for the fixed 50-block p6 graph
+ERROR:      missing video_patch_proj.weight (p6_dit.cpp:314)
+ERROR:      missing audio_patch_proj.weight (p6_dit.cpp:316)
+ERROR:      missing condition_proj.weight (p6_dit.cpp:361)
+ERROR:      missing blocks.0.attn.qkv_proj.weight (validated DiT tensor set [S4])
+warning:    adaln_t_table absent: unpruned full builds carry a time_embedder MLP instead [S6][S7]; the p6 loader treats the table as optional (p6_dit.cpp:437-440) but the AdaLN path has no time_embedder evaluation — expected to fail closed at load if truly absent
+warning:    rope.inv_freq absent: p6 requires the orchestrator to inject it (dit_adapter.cpp probe fallback; fails closed in forward())
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     checkpoint schema NOT supported by the validated int8 tensorwise-ConvRot path; DiT block census: 18 of 50 validated blocks missing (highest index seen: 31); a shorter pruned graph (e.g. FastH3 Trim 42-of-50 [S9]) is NOT PAINLESS for the fixed 50-block p6 graph (+4 more findings — run tools/h3_ckpt_convert --probe-only for the full report)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/diffusion_models/singularity_v2_x_10eros_PRISM_DMAD_PDMD_int8.safetensors
+component:   DiT
+verdict:     UNSUPPORTED
+ERROR:      rope.inv_freq dtype F16 (expected F32)
+modules:     0 validated, 200 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+  blocks.0.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.0.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.qkv_proj                       lossless       convrot int8 with weight_scale [21504,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.attn.out_proj                       lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc1                             lossless       convrot int8 with weight_scale [28672,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+  blocks.1.mlp.fc2                             lossless       convrot int8 with weight_scale [5376,1] [S1][S5]: flatten to [N] (bit-identical dequant semantics)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 322 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 322 tensors
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 322 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 322 tensors
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors
+component:   text encoder
+verdict:     UNSUPPORTED
+ERROR:      text-encoder checkpoint: the standalone TE supports only the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 scales + weight_scale_2 + pre_quant_scale, [S2]) and qwen_2.5_vl fp8 variants are Phase-2 design work
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     text-encoder checkpoint: the standalone TE supports only the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 scales + weight_scale_2 + pre_quant_scale, [S2]) and qwen_2.5_vl fp8 variants are Phase-2 design work
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+component:   text encoder
+verdict:     UNSUPPORTED
+ERROR:      text-encoder checkpoint: the standalone TE supports only the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 scales + weight_scale_2 + pre_quant_scale, [S2]) and qwen_2.5_vl fp8 variants are Phase-2 design work
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     text-encoder checkpoint: the standalone TE supports only the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 scales + weight_scale_2 + pre_quant_scale, [S2]) and qwen_2.5_vl fp8 variants are Phase-2 design work
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+component:   text encoder
+verdict:     UNSUPPORTED
+ERROR:      text-encoder checkpoint: the standalone TE supports only the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 scales + weight_scale_2 + pre_quant_scale, [S2]) and qwen_2.5_vl fp8 variants are Phase-2 design work
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     text-encoder checkpoint: the standalone TE supports only the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 scales + weight_scale_2 + pre_quant_scale, [S2]) and qwen_2.5_vl fp8 variants are Phase-2 design work
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/ema_vae_fp16.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 250 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 250 tensors
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/h3_x2_stream/ab3_x2_vae.safetensors
+component:   video VAE
+verdict:     UNSUPPORTED
+ERROR:      video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_audio_vae_fp32.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 917 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 917 tensors
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/MiniMaxH3/minimax_h3_audio_vae_fp32.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 917 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 917 tensors
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/MiniMaxH3/minimax_h3_video_vae_fp16.safetensors
+component:   video VAE
+verdict:     UNSUPPORTED
+ERROR:      video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_video_vae_fp16.safetensors
+component:   video VAE
+verdict:     UNSUPPORTED
+ERROR:      video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors
+component:   video VAE
+verdict:     UNSUPPORTED
+ERROR:      video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/MiniMax-H3-X2-Detail-v1_int8_convrot.safetensors
+component:   video VAE
+verdict:     UNSUPPORTED
+ERROR:      video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/MiniMax-H3-X2-Detail-v1.safetensors
+component:   video VAE
+verdict:     UNSUPPORTED
+ERROR:      video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     video VAE checkpoint: video VAE ships fp16 and int8_convrot variants [S8]; the validated XPU VAE decoder consumes the int8 ConvRot layout only (Phase-2 design for fp16 dequant / detail-X2, format unidentified in public docs)
+rc=0
+=== /home/imbelliz/h3-intel/models/Comfy-Org-MiniMax-H3/vae/qwen_image_vae.safetensors
+component:   unknown
+verdict:     UNSUPPORTED
+ERROR:      unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 194 tensors
+modules:     0 validated, 0 lossless-adapter, 0 bf16-island, 0 requant, 0 unsupported
+message:     unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name families found among 194 tensors
+rc=0

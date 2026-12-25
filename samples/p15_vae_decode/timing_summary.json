@@ -1,0 +1,36 @@
+{
+ "note": "B70 \u5be6\u6e2c\uff08oneAPI 2026.2 icpx -fsycl, dnnl 2026.1.1\uff09\u3002XPU \u6642\u9593=driver \u5167 decode/encode \u6bb5\uff08\u4e0d\u542b probe\uff09\uff1bgold \u6642\u9593=vendor ComfyUI/torch CPU f32\uff08wall time\uff0cp15_gold_video.py --device cpu\uff09\u30021344x768 124f \u898b _1344 \u6b04\u4f4d\u3002",
+ "audio": {
+  "probe_s": 0.37,
+  "stage_s": "0.07-0.09 (weights 487,617,536 B via pinned staging)",
+  "decode_t2_s": 0.025,
+  "decode_t39_s": 0.214,
+  "decode_t124_s": 0.603,
+  "gold_decode_t39_s": 2.22,
+  "gold_decode_t124_s": 3.2,
+  "encode_t2_s": 0.064,
+  "encode_t124_s": 0.927,
+  "roundtrip_t124_s": 1.53,
+  "workspace_bytes_t124": 50790400,
+  "plan_device_bytes_1_2_124": 656011776,
+  "gold_encode_t124_s": 3.8
+ },
+ "video": {
+  "probe_s": 5.5,
+  "stage_s": 0.78,
+  "decode_t1_1x1_s": 0.4,
+  "decode_t2_2x2_s": 0.4,
+  "decode_tile_512x768_seq1797_s": 15.15,
+  "decode_512x768_39f_s": 366.3,
+  "gold_decode_512x768_39f_s": 308.3,
+  "decode_1344x768_124f_s": 2988.8,
+  "gold_decode_1344x768_124f_s": 2693.7,
+  "naive_scalar_tile_t2_2x2_s": 16.15,
+  "vram_peak_mib_512x768_39f": 10844,
+  "vram_peak_mib_1344x768_124f": 13066,
+  "weights_bytes": 9694125312,
+  "plan_workspace_bytes_12_32_48": 1127993600,
+  "plan_workspace_bytes_37_84_48": 1452304640,
+  "plan_workspace_bytes_tile_7_16_16": 864071936
+ }
+}

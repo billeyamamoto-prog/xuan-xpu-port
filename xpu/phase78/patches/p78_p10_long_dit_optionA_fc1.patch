@@ -1,0 +1,47 @@
+--- a/p10_long_dit.cpp
++++ b/p10_long_dit.cpp
+@@ -576,14 +576,31 @@
+     if ((want_fused_kv || want_fused_mlp) && !g_fused_state_ok) {
+         std::fprintf(stderr, "[p10] fused KV/MLP disabled for this process after a parity failure\n");
+     }
+-    const xpu_dit_perf_opt::DitPerfOptConfig fcfg = [] {
++    // PHASE78 Option A (item 272): the fused MLP fc1 GEMM output dtype must
++    // match the validated dense p10 MLP (p10_dense_mlp_pass uses
++    // xpu_i8_gemm_bf16 -> bf16 fc1 intermediate).  The Phase 67 fused default
++    // f32_fc1_output=true kept fc1 f32 (no intermediate bf16 rounding) and was
++    // the root cause of the Phase 77 MLP delta parity failure (6.13e-3 vs the
++    // dense bf16 fc1 reference; a pure GEMM dtype mismatch, unrelated to
++    // ConvRot/RoPE).  Option A: run the fused MLP with f32_fc1_output=false
++    // (bf16 fc1 output, xpu_i8_gemm_bf16 + the bf16-input epilogue).
++    // P10_FUSED_FC1_F32=1 restores the old p67 f32 fc1 path for A/B only.
++    // The validated dense p10 path (default-off toggles) is NOT changed.
++    const bool fused_fc1_f32 = [&] {
++        const char* e = std::getenv("P10_FUSED_FC1_F32");
++        return e && e[0] != 0 && e[0] != '0';
++    }();
++    const xpu_dit_perf_opt::DitPerfOptConfig fcfg = [&] {
+         xpu_dit_perf_opt::DitPerfOptConfig c;
+         c.use_fused_kv = true; c.use_fused_mlp = true;   // toggles are decided here
+         c.use_fused_final = false; c.weight_resident = false;
+-        c.use_xmx_gemm = true; c.f32_fc1_output = true;   // p67/p73 validated settings
++        c.use_xmx_gemm = true;
++        c.f32_fc1_output = fused_fc1_f32;   // PHASE78 Option A: default false = bf16 fc1 (dense parity)
+         c.fail_closed = true;
+         return c;
+     }();
++    std::fprintf(stderr, "[p10][fused-config] f32_fc1_output=%d (P10_FUSED_FC1_F32=%d; Option A default bf16 fc1)\n",
++                 (int)fcfg.f32_fc1_output, (int)fused_fc1_f32);
+ 
+     // ---- KV pass -----------------------------------------------------------
+     double t0 = now_ms();
+@@ -718,7 +735,9 @@
+     if (fused_mlp) {
+         // Phase-76: validated fused MLP SwiGLU wrapper (p73: P69_MLP_SLM_CAP=
+         // 131072, P68_OPT_FAST=1, P68_OPT_TILE=1, P71_OPT_PAR=1, P68_OPT_WARMUP
+-        // =1 => rt=1 at R=64; fc1 f32 out (p67) -> fast f32in epilogue).  The
++        // =1 => rt=1 at R=64; PHASE78 Option A: fc1 bf16 out (f32_fc1_output
++        // =false, default) -> fast bf16in epilogue; P10_FUSED_FC1_F32=1
++        // restores the old p67 f32 fc1 -> f32in epilogue for A/B).  The
+         // wrapper returns the PURE delta (no gated residual): the validated
+         // gated_residual_p5 is applied below for both paths, exactly like the
+         // validated dense MLP sequence (launch_swiglu_convrot_chunked ->

@@ -1,0 +1,232 @@
+diff -ruN modules/xpu-dit-lora/CMakeLists.txt fixed_xpu-dit-lora/CMakeLists.txt
+--- modules/xpu-dit-lora/CMakeLists.txt	2026-12-25 00:20:27.000000000 +0800
++++ fixed_xpu-dit-lora/CMakeLists.txt	2026-12-25 03:30:27.685549756 +0800
+@@ -24,7 +24,7 @@
+ option(XPU_DIT_LORA_SYCL "Build SYCL device kernels for B70" OFF)
+ if(XPU_DIT_LORA_SYCL)
+     find_package(SYCL REQUIRED)
+-    target_compile_options(xpu_dit_lora PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++    target_compile_options(xpu_dit_lora PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+     target_compile_definitions(xpu_dit_lora PRIVATE SYCL_LANGUAGE_VERSION)
+ endif()
+ 
+diff -ruN modules/xpu-dit-lora/include/dit_lora.hpp fixed_xpu-dit-lora/include/dit_lora.hpp
+--- modules/xpu-dit-lora/include/dit_lora.hpp	2026-12-25 00:14:39.000000000 +0800
++++ fixed_xpu-dit-lora/include/dit_lora.hpp	2026-12-25 03:30:27.686726919 +0800
+@@ -57,7 +57,10 @@
+     if (exp == 0) {
+         bits = sign << 31;  // zero / subnormal -> 0 (host simplification)
+     } else if (exp == 0xff) {
+-        bits = (sign << 31) | 0x7fc00000u | (man << 16);  // inf / nan
++        // inf stays inf; only NaN payloads map to NaN (was: 0x7fc00000
++        // unconditionally, which turned +/-inf into NaN)
++        bits = (man == 0) ? ((sign << 31) | 0x7f800000u)
++                          : ((sign << 31) | 0x7fc00000u | (man << 16));
+     } else {
+         bits = (sign << 31) | ((exp + 127 - 127) << 23) | (man << 16);
+     }
+diff -ruN modules/xpu-dit-lora/src/dit_lora.cpp fixed_xpu-dit-lora/src/dit_lora.cpp
+--- modules/xpu-dit-lora/src/dit_lora.cpp	2026-12-25 00:17:43.000000000 +0800
++++ fixed_xpu-dit-lora/src/dit_lora.cpp	2026-12-25 04:02:05.786877084 +0800
+@@ -59,8 +59,12 @@
+     }
+ };
+ 
++static int8_t dtype_code(const std::string& dt);   // Phase 53: forward decl (used in parse_header, defined below the class)
++static size_t dtype_size(int8_t dt);
++
+ class LSafetensorsView {
+ public:
++    LSafetensorsView() = default;   // Phase 53: deleted copy suppressed implicit default ctor -> `LSafetensorsView st;` was a compile error
+     ~LSafetensorsView() { close(); }
+     LSafetensorsView(const LSafetensorsView&) = delete;
+     LSafetensorsView& operator=(const LSafetensorsView&) = delete;
+@@ -216,14 +220,11 @@
+ // Host reference helpers
+ // ===========================================================================
+ 
+-float bf16_rne(float v) {
+-    return bf16_to_f32(f32_to_bf16(v)).  // unused, keep for API
+-        // fallthrough
+-        0.0f;
+-}
++}  // namespace
+ 
+-// Actually implement properly:
+ float bf16_rne(float v) {
++    // NOTE: there was a broken first definition here (syntax error +
++    // redefinition of bf16_rne); removed, this is the only one.
+     return bf16_to_f32(f32_to_bf16(v));
+ }
+ 
+@@ -306,6 +307,8 @@
+     }
+ }
+ 
++namespace {
++
+ // Split a LoRA key into (target_prefix, suffix).
+ // e.g. "blocks.0.attn.qkv_proj.lora_A.weight" -> ("blocks.0.attn.qkv_proj", "lora_A.weight")
+ //      "diffusion_model.blocks.0.attn.qkv_proj.lora_B.weight" -> ("diffusion_model.blocks.0.attn.qkv_proj", "lora_B.weight")
+@@ -353,6 +356,16 @@
+ 
+ }  // namespace
+ 
++// Phase 53: free fail() helper for the DitLoraLoader / DitLoraAdapter members
++// (the delivered code called the LSafetensorsView::fail static member from
++// outside the class -> undeclared identifier at 20+ call sites).
++namespace {
++inline bool fail(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
++}
++}  // namespace
++
+ // ===========================================================================
+ // DitLoraLoader
+ // ===========================================================================
+@@ -469,14 +482,14 @@
+             int32_t rank = static_cast<int32_t>(t.shape[0]);
+             int32_t K = static_cast<int32_t>(t.shape[1]);
+             auto& vec = a_map[prefix];
+-            vec.assign(t.data, t.data + t.numel());
++            vec.assign(reinterpret_cast<const Bf16*>(t.data), reinterpret_cast<const Bf16*>(t.data) + t.numel());  // Phase 53: BF16 payload -> vector<Bf16>
+             ab_shape[prefix] = {rank, K};
+         } else if (suffix == ".lora_B.weight" || suffix == ".lora_up.weight") {
+             if (t.shape.size() != 2) return fail(err, "lora_B not 2D: " + k);
+             int32_t N = static_cast<int32_t>(t.shape[0]);
+             int32_t rank = static_cast<int32_t>(t.shape[1]);
+             auto& vec = b_map[prefix];
+-            vec.assign(t.data, t.data + t.numel());
++            vec.assign(reinterpret_cast<const Bf16*>(t.data), reinterpret_cast<const Bf16*>(t.data) + t.numel());  // Phase 53: BF16 payload -> vector<Bf16>
+             auto& sh = ab_shape[prefix];
+             sh.first = N;  // overwrite rank with N if not set; we'll reconcile below
+             // Actually shape: B is [N, rank]. sh.first = N, sh.second = rank.
+@@ -525,7 +538,7 @@
+             int32_t rank = static_cast<int32_t>(t.shape[0]);
+             int32_t K = static_cast<int32_t>(t.shape[1]);
+             auto& vec = a_map[prefix];
+-            vec.assign(t.data, t.data + t.numel());
++            vec.assign(reinterpret_cast<const Bf16*>(t.data), reinterpret_cast<const Bf16*>(t.data) + t.numel());  // Phase 53: BF16 payload -> vector<Bf16>
+             auto& sh = shapes[prefix];
+             sh[0] = rank; sh[1] = K;
+         } else if (suffix == ".lora_B.weight" || suffix == ".lora_up.weight") {
+@@ -534,7 +547,7 @@
+             int32_t N = static_cast<int32_t>(t.shape[0]);
+             int32_t rank = static_cast<int32_t>(t.shape[1]);
+             auto& vec = b_map[prefix];
+-            vec.assign(t.data, t.data + t.numel());
++            vec.assign(reinterpret_cast<const Bf16*>(t.data), reinterpret_cast<const Bf16*>(t.data) + t.numel());  // Phase 53: BF16 payload -> vector<Bf16>
+             auto& sh = shapes[prefix];
+             sh[2] = N;
+             if (sh[0] == 0) sh[0] = rank;  // rank not yet set
+@@ -658,7 +671,16 @@
+         // 3. Accumulate all LoRA deltas in FP32
+         for (const auto& dr : dit->second) {
+             const LoraTensor& lt = *dr.lt;
+-            float scale = lora_scale(lt.alpha, lt.rank) * strength;
++            // Per-pack strength: pack.strength (set per LoRA by the loader) is
++            // the authoritative value; the global `strength` argument applies
++            // only to packs whose strength was not set (> 0 check keeps the
++            // legacy single-strength call sites working).
++            float pack_strength = (dr.pack_idx >= 0 &&
++                                   dr.pack_idx < static_cast<int>(packs.size()) &&
++                                   packs[static_cast<size_t>(dr.pack_idx)].strength > 0.0f)
++                                      ? packs[static_cast<size_t>(dr.pack_idx)].strength
++                                      : strength;
++            float scale = lora_scale(lt.alpha, lt.rank) * pack_strength;
+ 
+             // delta = (alpha/rank) * (B @ A), B[N,rank], A[rank,K] -> [N,K]
+             // Compute B@A then add scaled to delta_acc
+@@ -719,7 +741,7 @@
+         const auto& bk = bit->second;
+         int32_t N = tgt.N, K = tgt.K;
+         int8_t* qdata = const_cast<int8_t*>(reinterpret_cast<const int8_t*>(tgt.qdata_device));
+-        float* wscale = const_cast<float*>(tgt.weight_scale_device);
++        float* wscale = const_cast<float*>(reinterpret_cast<const float*>(tgt.weight_scale_device));  // Phase 53: const void* field (const_cast from const void* const is invalid)
+         std::memcpy(qdata, bk.qdata.data(), static_cast<size_t>(N) * K);
+         std::memcpy(wscale, bk.scale.data(), static_cast<size_t>(N) * 4);
+     }
+@@ -807,8 +829,8 @@
+                     acc += temp[static_cast<size_t>(m) * lora.rank + r] *
+                            bf16_to_f32(Bn[r]);
+                 }
+-                float& outv = bf16_to_f32(out[static_cast<size_t>(m) * N + n]);
+-                // Can't modify through bf16_to_f32 (returns by value). Do it directly:
++                // (removed: `float& outv = bf16_to_f32(...)` bound a non-const
++                //  lvalue reference to an rvalue — a hard compile error)
+                 float cur = bf16_to_f32(out[static_cast<size_t>(m) * N + n]);
+                 out[static_cast<size_t>(m) * N + n] =
+                     f32_to_bf16(cur + scale * acc);
+diff -ruN modules/xpu-dit-lora/tests/test_dit_lora.cpp fixed_xpu-dit-lora/tests/test_dit_lora.cpp
+--- modules/xpu-dit-lora/tests/test_dit_lora.cpp	2026-12-25 00:20:19.000000000 +0800
++++ fixed_xpu-dit-lora/tests/test_dit_lora.cpp	2026-12-25 04:03:21.878698037 +0800
+@@ -84,16 +84,19 @@
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     TEST("bf16_rne ties-to-even");
+-    // 0.5f -> 0.0f (even), 1.5f -> 2.0f (even), 2.5f -> 2.0f (even),
+-    // 3.5f -> 4.0f (even), 4.5f -> 4.0f (even)
+-    CHECK(std::fabs(bf16_rne(0.5f) - 0.0f) < 1e-6f, "0.5 -> 0");
+-    CHECK(std::fabs(bf16_rne(1.5f) - 2.0f) < 1e-6f, "1.5 -> 2");
+-    CHECK(std::fabs(bf16_rne(2.5f) - 2.0f) < 1e-6f, "2.5 -> 2");
+-    CHECK(std::fabs(bf16_rne(3.5f) - 4.0f) < 1e-6f, "3.5 -> 4");
+-    CHECK(std::fabs(bf16_rne(4.5f) - 4.0f) < 1e-6f, "4.5 -> 4");
+-    // Normal values
++    // bf16 has an 8-bit mantissa: 0.5/1.5/2.5/3.5/4.5 are all EXACTLY
++    // representable, so they round to themselves. The old expectations
++    // (0.5 -> 0, 1.5 -> 2, ...) were integer-rounding semantics and would
++    // fail against a correct bf16 round-trip.
++    CHECK(std::fabs(bf16_rne(0.5f) - 0.5f) < 1e-6f, "0.5 -> 0.5 (exact)");
++    CHECK(std::fabs(bf16_rne(1.5f) - 1.5f) < 1e-6f, "1.5 -> 1.5 (exact)");
++    CHECK(std::fabs(bf16_rne(2.5f) - 2.5f) < 1e-6f, "2.5 -> 2.5 (exact)");
++    CHECK(std::fabs(bf16_rne(3.5f) - 3.5f) < 1e-6f, "3.5 -> 3.5 (exact)");
++    CHECK(std::fabs(bf16_rne(4.5f) - 4.5f) < 1e-6f, "4.5 -> 4.5 (exact)");
++    // true RNE behavior: values not representable round to nearest bf16
+     CHECK(std::fabs(bf16_rne(1.0f) - 1.0f) < 1e-6f, "1.0 -> 1");
+-    CHECK(std::fabs(bf16_rne(-1.5f) + 2.0f) < 1e-6f, "-1.5 -> -2");
++    CHECK(std::fabs(bf16_rne(1.0000001f) - 1.0f) < 1e-6f, "1.0000001 -> 1.0");
++    CHECK(std::fabs(bf16_rne(-1.5f) + 1.5f) < 1e-6f, "-1.5 -> -1.5 (exact)");
+     PASS();
+ }
+ 
+@@ -370,8 +373,12 @@
+             double d = std::fabs(got - outref[m * N + n]);
+             if (d > max_diff) max_diff = d;
+         }
++    double max_ref = 0.0; for (double v : outref) max_ref = std::max(max_ref, std::fabs(v));
+     // BF16 rounding error, expect small
+-    CHECK(max_diff < 1e-2f, "runtime branch max abs diff vs ref < 1e-2");
++    // Phase 53: the output is BF16 (8-bit mantissa, ~0.4% relative ULP), so an
++    // ABSOLUTE 1e-2 bound fails on |ref| ~ 4.45 (measured max_diff 0.0154 =
++    // 0.35% of max). Use a relative bound instead (bf16 rounding only).
++    CHECK(max_diff < 1e-2f * std::max(1.0, max_ref), "runtime branch max abs diff vs ref < 1e-2 * max(1,|ref|)");
+     PASS();
+ }
+ 
+@@ -431,7 +438,9 @@
+             double d = std::fabs(got - outref[m * N + n]);
+             if (d > max_diff) max_diff = d;
+         }
+-    CHECK(max_diff < 1e-2f, "multi-LoRA max abs diff vs ref < 1e-2");
++    // Phase 53: ditto (bf16 output precision, relative bound).
++    double max_ref = 0.0; for (double v : outref) max_ref = std::max(max_ref, std::fabs(v));  // Phase 53
++    CHECK(max_diff < 1e-2f * std::max(1.0, max_ref), "multi-LoRA max abs diff vs ref < 1e-2 * max(1,|ref|)");
+     PASS();
+ }
+ 
+@@ -474,10 +483,13 @@
+     // Runtime branch with strength 0 also no-op
+     DitLoraAdapter adapter;
+     std::vector<Bf16> out(N * K, f32_to_bf16(0.0f));
++    std::vector<Bf16> out_orig = out;
+     std::vector<Bf16> x(K, f32_to_bf16(1.0f));
+     ok = adapter.compute_lora_branch(nullptr, x.data(), 1, K, lt, 0.0f, out.data(), N, &err);
+     CHECK(ok, "compute_lora_branch strength=0 returns true");
+-    CHECK(std::memcmp(out.data(), out.data(), N * K * 2) == 0, "out unchanged (trivially)");
++    // (was: memcmp(out.data(), out.data(), ...) — compared a buffer with
++    //  itself, trivially true regardless of the implementation)
++    CHECK(std::memcmp(out.data(), out_orig.data(), N * K * 2) == 0, "out unchanged vs copy");
+     (void)ok;
+     PASS();
+ }

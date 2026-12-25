@@ -1,0 +1,12 @@
+=== p68 minimal-harness run 2026-12-25T15:10:05+08:00 ===
+bin=/tmp/xuan-xpu-p68/bin/xpu_p68_minharness_native md5=b9bac7ee71533b77395249aff0c376e8  /tmp/xuan-xpu-p68/bin/xpu_p68_minharness_native
+src md5=ee648d32a7dae9cd036d9b1ec30d69b0  /tmp/xuan-xpu-p68/src/xpu_p57_fused_small_test.cpp
+module md5=1c7e84ce464e05de8773d1e587bf5f15  /tmp/xuan-xpu-p68/src/dit_perf_opt.cpp
+hpp md5=5c162d0c675b34be7fa5c29a313ad7b8  /tmp/xuan-xpu-p68/include/xpu_dit_perf_opt/dit_perf_opt.hpp
+ASAN_OPTIONS=<unset>
+P66_PROFILE=1 P66_PROFILE_VERBOSE=1 P66_PROFILE_MAIN=1 P66_SCALAR_GEMM=<unset> P67_F32_FC1_OUT=<unset>
+argv: --mlp --R 64 --mlp-blocks 0 --S 128 --Sp 128 --row-offset 0 --dump-rows
+ph68: profiling only (P66_PROFILE[_VERBOSE|_MAIN]=1) ; fc1 f32 output + ref V index unchanged vs p67 (validated p67)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Intel(R) oneAPI DPC++/C++ Compiler 2026.2.1 (2026.2.1.20261118)
+Target: x86_64-unknown-linux-gnu

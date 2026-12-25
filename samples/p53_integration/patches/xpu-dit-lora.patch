@@ -1,0 +1,122 @@
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-pending/xpu-dit-lora/CMakeLists.txt fixed/xpu-dit-lora/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-24 16:20:27.399123454 +0000
++++ b/CMakeLists.txt	2026-12-24 18:25:27.247794275 +0000
+@@ -24,7 +24,7 @@
+ option(XPU_DIT_LORA_SYCL "Build SYCL device kernels for B70" OFF)
+ if(XPU_DIT_LORA_SYCL)
+     find_package(SYCL REQUIRED)
+-    target_compile_options(xpu_dit_lora PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++    target_compile_options(xpu_dit_lora PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+     target_compile_definitions(xpu_dit_lora PRIVATE SYCL_LANGUAGE_VERSION)
+ endif()
+ 
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-pending/xpu-dit-lora/include/dit_lora.hpp fixed/xpu-dit-lora/include/dit_lora.hpp
+--- a/include/dit_lora.hpp	2026-12-24 16:14:39.931581688 +0000
++++ b/include/dit_lora.hpp	2026-12-24 18:19:55.891842203 +0000
+@@ -57,7 +57,10 @@
+     if (exp == 0) {
+         bits = sign << 31;  // zero / subnormal -> 0 (host simplification)
+     } else if (exp == 0xff) {
+-        bits = (sign << 31) | 0x7fc00000u | (man << 16);  // inf / nan
++        // inf stays inf; only NaN payloads map to NaN (was: 0x7fc00000
++        // unconditionally, which turned +/-inf into NaN)
++        bits = (man == 0) ? ((sign << 31) | 0x7f800000u)
++                          : ((sign << 31) | 0x7fc00000u | (man << 16));
+     } else {
+         bits = (sign << 31) | ((exp + 127 - 127) << 23) | (man << 16);
+     }
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-pending/xpu-dit-lora/src/dit_lora.cpp fixed/xpu-dit-lora/src/dit_lora.cpp
+--- a/src/dit_lora.cpp	2026-12-24 16:17:43.914488658 +0000
++++ b/src/dit_lora.cpp	2026-12-24 18:19:50.254825202 +0000
+@@ -217,13 +217,8 @@
+ // ===========================================================================
+ 
+ float bf16_rne(float v) {
+-    return bf16_to_f32(f32_to_bf16(v)).  // unused, keep for API
+-        // fallthrough
+-        0.0f;
+-}
+-
+-// Actually implement properly:
+-float bf16_rne(float v) {
++    // NOTE: there was a broken first definition here (syntax error +
++    // redefinition of bf16_rne); removed, this is the only one.
+     return bf16_to_f32(f32_to_bf16(v));
+ }
+ 
+@@ -658,7 +653,16 @@
+         // 3. Accumulate all LoRA deltas in FP32
+         for (const auto& dr : dit->second) {
+             const LoraTensor& lt = *dr.lt;
+-            float scale = lora_scale(lt.alpha, lt.rank) * strength;
++            // Per-pack strength: pack.strength (set per LoRA by the loader) is
++            // the authoritative value; the global `strength` argument applies
++            // only to packs whose strength was not set (> 0 check keeps the
++            // legacy single-strength call sites working).
++            float pack_strength = (dr.pack_idx >= 0 &&
++                                   dr.pack_idx < static_cast<int>(packs.size()) &&
++                                   packs[static_cast<size_t>(dr.pack_idx)].strength > 0.0f)
++                                      ? packs[static_cast<size_t>(dr.pack_idx)].strength
++                                      : strength;
++            float scale = lora_scale(lt.alpha, lt.rank) * pack_strength;
+ 
+             // delta = (alpha/rank) * (B @ A), B[N,rank], A[rank,K] -> [N,K]
+             // Compute B@A then add scaled to delta_acc
+@@ -807,8 +811,8 @@
+                     acc += temp[static_cast<size_t>(m) * lora.rank + r] *
+                            bf16_to_f32(Bn[r]);
+                 }
+-                float& outv = bf16_to_f32(out[static_cast<size_t>(m) * N + n]);
+-                // Can't modify through bf16_to_f32 (returns by value). Do it directly:
++                // (removed: `float& outv = bf16_to_f32(...)` bound a non-const
++                //  lvalue reference to an rvalue — a hard compile error)
+                 float cur = bf16_to_f32(out[static_cast<size_t>(m) * N + n]);
+                 out[static_cast<size_t>(m) * N + n] =
+                     f32_to_bf16(cur + scale * acc);
+diff -ruN /home/node/.orca/bots/nimnim/ref-wjr-pending/xpu-dit-lora/tests/test_dit_lora.cpp fixed/xpu-dit-lora/tests/test_dit_lora.cpp
+--- a/tests/test_dit_lora.cpp	2026-12-24 16:20:19.339095162 +0000
++++ b/tests/test_dit_lora.cpp	2026-12-24 18:20:15.068899797 +0000
+@@ -84,16 +84,19 @@
+ // ---------------------------------------------------------------------------
+ static void test_bf16_rne() {
+     TEST("bf16_rne ties-to-even");
+-    // 0.5f -> 0.0f (even), 1.5f -> 2.0f (even), 2.5f -> 2.0f (even),
+-    // 3.5f -> 4.0f (even), 4.5f -> 4.0f (even)
+-    CHECK(std::fabs(bf16_rne(0.5f) - 0.0f) < 1e-6f, "0.5 -> 0");
+-    CHECK(std::fabs(bf16_rne(1.5f) - 2.0f) < 1e-6f, "1.5 -> 2");
+-    CHECK(std::fabs(bf16_rne(2.5f) - 2.0f) < 1e-6f, "2.5 -> 2");
+-    CHECK(std::fabs(bf16_rne(3.5f) - 4.0f) < 1e-6f, "3.5 -> 4");
+-    CHECK(std::fabs(bf16_rne(4.5f) - 4.0f) < 1e-6f, "4.5 -> 4");
+-    // Normal values
++    // bf16 has an 8-bit mantissa: 0.5/1.5/2.5/3.5/4.5 are all EXACTLY
++    // representable, so they round to themselves. The old expectations
++    // (0.5 -> 0, 1.5 -> 2, ...) were integer-rounding semantics and would
++    // fail against a correct bf16 round-trip.
++    CHECK(std::fabs(bf16_rne(0.5f) - 0.5f) < 1e-6f, "0.5 -> 0.5 (exact)");
++    CHECK(std::fabs(bf16_rne(1.5f) - 1.5f) < 1e-6f, "1.5 -> 1.5 (exact)");
++    CHECK(std::fabs(bf16_rne(2.5f) - 2.5f) < 1e-6f, "2.5 -> 2.5 (exact)");
++    CHECK(std::fabs(bf16_rne(3.5f) - 3.5f) < 1e-6f, "3.5 -> 3.5 (exact)");
++    CHECK(std::fabs(bf16_rne(4.5f) - 4.5f) < 1e-6f, "4.5 -> 4.5 (exact)");
++    // true RNE behavior: values not representable round to nearest bf16
+     CHECK(std::fabs(bf16_rne(1.0f) - 1.0f) < 1e-6f, "1.0 -> 1");
+-    CHECK(std::fabs(bf16_rne(-1.5f) + 2.0f) < 1e-6f, "-1.5 -> -2");
++    CHECK(std::fabs(bf16_rne(1.0000001f) - 1.0f) < 1e-6f, "1.0000001 -> 1.0");
++    CHECK(std::fabs(bf16_rne(-1.5f) + 1.5f) < 1e-6f, "-1.5 -> -1.5 (exact)");
+     PASS();
+ }
+ 
+@@ -474,10 +477,13 @@
+     // Runtime branch with strength 0 also no-op
+     DitLoraAdapter adapter;
+     std::vector<Bf16> out(N * K, f32_to_bf16(0.0f));
++    std::vector<Bf16> out_orig = out;
+     std::vector<Bf16> x(K, f32_to_bf16(1.0f));
+     ok = adapter.compute_lora_branch(nullptr, x.data(), 1, K, lt, 0.0f, out.data(), N, &err);
+     CHECK(ok, "compute_lora_branch strength=0 returns true");
+-    CHECK(std::memcmp(out.data(), out.data(), N * K * 2) == 0, "out unchanged (trivially)");
++    // (was: memcmp(out.data(), out.data(), ...) — compared a buffer with
++    //  itself, trivially true regardless of the implementation)
++    CHECK(std::memcmp(out.data(), out_orig.data(), N * K * 2) == 0, "out unchanged vs copy");
+     (void)ok;
+     PASS();
+ }

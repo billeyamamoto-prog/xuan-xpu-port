@@ -1,0 +1,60 @@
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                        
+  GPU Memory Read (kB/s)       Tile 0: avg: 84400, min: 84400, max: 84400, current: 84400            
+  GPU Memory Write (kB/s)      Tile 0: avg: 3420968, min: 3420968, max: 3420968, current: 3420968    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 1, min: 1, max: 1, current: 1                            
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                            
+  GPU Memory Read (kB/s)       Tile 0: avg: 187477, min: 187477, max: 187477, current: 187477            
+  GPU Memory Write (kB/s)      Tile 0: avg: 7252962, min: 7252962, max: 7252962, current: 7252962        
+  GPU Memory Bandwidth (%)     Tile 0: avg: 1, min: 1, max: 1, current: 1                                
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                            
+  GPU Memory Read (kB/s)       Tile 0: avg: 196352, min: 196352, max: 196352, current: 196352            
+  GPU Memory Write (kB/s)      Tile 0: avg: 10027804, min: 10027804, max: 10027804, current: 10027804    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 2, min: 2, max: 2, current: 2                                
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                            
+  GPU Memory Read (kB/s)       Tile 0: avg: 155775, min: 155775, max: 155775, current: 155775            
+  GPU Memory Write (kB/s)      Tile 0: avg: 5403606, min: 5403606, max: 5403606, current: 5403606        
+  GPU Memory Bandwidth (%)     Tile 0: avg: 1, min: 1, max: 1, current: 1                                
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                            
+  GPU Memory Read (kB/s)       Tile 0: avg: 227564, min: 227564, max: 227564, current: 227564            
+  GPU Memory Write (kB/s)      Tile 0: avg: 6900367, min: 6900367, max: 6900367, current: 6900367        
+  GPU Memory Bandwidth (%)     Tile 0: avg: 1, min: 1, max: 1, current: 1                                
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                        
+  GPU Memory Read (kB/s)       Tile 0: avg: 69043, min: 69043, max: 69043, current: 69043            
+  GPU Memory Write (kB/s)      Tile 0: avg: 1604279, min: 1604279, max: 1604279, current: 1604279    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                            
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Temperature       Tile 0: avg: 48, min: 48, max: 48, current: 48                            
+  GPU Memory Read (kB/s)       Tile 0: avg: 37049684, min: 37049684, max: 37049684, current: 37049684    
+  GPU Memory Write (kB/s)      Tile 0: avg: 24193102, min: 24193102, max: 24193102, current: 24193102    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 10, min: 10, max: 10, current: 10                            
+  GPU Memory Temperature       Tile 0: avg: 49, min: 48, max: 50, current: 50                
+  GPU Memory Read (kB/s)       Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Write (kB/s)      Tile 0: avg: 0, min: 0, max: 0, current: 0                    
+  GPU Memory Bandwidth (%)     Tile 0: avg: 0, min: 0, max: 0, current: 0                    

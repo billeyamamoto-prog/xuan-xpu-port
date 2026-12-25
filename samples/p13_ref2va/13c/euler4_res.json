@@ -1,0 +1,17 @@
+{
+ "timings": {
+  "forward_ms": [
+   15643.841126,
+   15685.378969,
+   15666.712247,
+   15415.523857
+  ],
+  "sampler_s": 62.7046217918396,
+  "video_decode_s": 10.9532470703125
+ },
+ "final_latent_video_relL2": 0.22058451659871275,
+ "final_latent_audio_relL2": 0.044088744447403974,
+ "final_latent_video_cos": 0.9756698121717364,
+ "frames_relL2": 0.3826260566711426,
+ "frames_mean_abs_diff_255": 11.628708839416504
+}

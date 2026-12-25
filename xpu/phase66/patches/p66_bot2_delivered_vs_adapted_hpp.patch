@@ -1,0 +1,72 @@
+--- bot-2/xpu-dit-perf-opt/include/dit_perf_opt.hpp (as delivered)
++++ xpu/phase66/bot2_xmx_delta/inc/dit_perf_opt.hpp (p66 adapted)
+@@ -85,6 +85,10 @@
+ //   w_scale_scalar==0 => w_scale is per-row [N]; !=0 => single f32 scalar.
+ //   bias/res_scale optional (nullptr OK).
+ // ---------------------------------------------------------------------------
++// PHASE66: a C linkage declaration cannot carry a SYCL type (it has no C
++// language linkage); the extern "C" is on the symbol itself, declared inside
++// namespace xpu_dit_perf_opt with C language linkage, exactly matching
++// xpu/src/xpu_i8_gemm.cpp's definition.
+ extern "C" int xpu_i8_gemm_bf16(
+     const int8_t* a_i8, const int8_t* w_i8, const float* a_scale,
+     const float* w_scale, int w_scale_scalar, const float* bias,
+@@ -282,6 +286,20 @@
+     std::string err;
+     int64_t kernel_launches = 0;
+     double elapsed_ms = 0.0;
++    // PHASE66: count of SYCL-row launcher entries (prologue + RoPE launches;
++    // the oneDNN GEMM path is one xpu_i8_gemm_bf16 call per row tile and
++    // kMaxLaunchesGuard chunks per call, see xmx_rc) and the first non-zero
++    // xpu_i8_gemm_bf16 return code (0 = all GEMM calls succeeded).
++    int64_t rope_launches = 0;
++    int64_t xmx_gemm_calls = 0;
++    int xmx_rc = 0;
++    // PHASE66 (opt-in, P66_PROFILE=1 env): accumulated ms of the row-level
++    // stages (prologue SYCL / xmx GEMM / RoPE SYCL).  Zero when profiling off.
++    double prof_prologue_ms = 0.0;
++    double prof_gemm_ms = 0.0;
++    double prof_rope_ms = 0.0;
++    // PHASE66: oneDNN impl_info_str of the last GEMM primitive (for the log).
++    std::string gemm_impl;
+ };
+ 
+ bool launch_fused_kv_projection(
+@@ -325,6 +343,15 @@
+     std::string err;
+     int64_t kernel_launches = 0;
+     double elapsed_ms = 0.0;
++    // PHASE66: see FusedKvResult (prologue/epilogue SYCL launches; xmx GEMM
++    // calls and first rc; optional stage profile ms; last GEMM impl string).
++    int64_t epilogue_launches = 0;
++    int64_t xmx_gemm_calls = 0;
++    int xmx_rc = 0;
++    double prof_prologue_ms = 0.0;
++    double prof_gemm_ms = 0.0;
++    double prof_epilogue_ms = 0.0;
++    std::string gemm_impl;
+ };
+ 
+ bool launch_fused_mlp_swiglu(
+@@ -514,6 +541,7 @@
+ //
+ // WI = R * QKV_COMBINED (enforced <= 98,304 => R <= 4 at default dims).
+ // SLM: none (sub_group reduce uses registers/hardware).
++
+ sycl::event launch_fused_qkv_gemm_tile(
+     queue& q, const int8_t* qi8, const float* qscale,
+     const int8_t* w_i8, const float* w_scale,
+@@ -524,10 +552,12 @@
+ // For large R, cap chunk_rows so R*heads <= 98,304.
+ // SLM: none (cos/sin read from global). Head_dim must be >= kRotDim.
+ // qn/kn are the per-head QK norm weights ([head_dim] bf16 each).
++// PHASE66: q_out restored (the bot-2 header lost the q output parameter;
++// the wrapper call, the kernel and the harness all write q_out [R,inner]).
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+     const __hip_bfloat16* qn, const __hip_bfloat16* kn,
+-    __hip_half* k_out, __hip_half* v_out, float vscale,
++    __hip_half* q_out, __hip_half* k_out, __hip_half* v_out, float vscale,
+     int32_t R, int32_t S, int32_t Sp, int32_t row_offset, int32_t inner);
+ 
+ // Fused SwiGLU: gate/up GEMM (shared act) -> silo(gate)*up -> ConvRot+quant

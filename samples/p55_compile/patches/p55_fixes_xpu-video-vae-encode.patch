@@ -1,0 +1,347 @@
+--- a/tests/test_vae_encode_opt.cpp	2026-12-25 05:01:55.000000000 +0800
++++ b/tests/test_vae_encode_opt.cpp	2026-12-25 06:11:56.484048980 +0800
+@@ -21,6 +21,9 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <vector>
++#include <fstream>
++#include <string>
++#include <cstdio>
+ 
+ using namespace xpu_vae;
+ using namespace xpu_vae::sycl_kernels;
+@@ -115,7 +118,7 @@
+     // Tiny: 1x2x3x3 input, 1x2x1x1x1 weight (1x1x1 conv), 1 output channel
+     const int32_t in_t = 1, in_h = 3, in_w = 3, in_ch = 2;
+     const int32_t out_ch = 1, kt = 1, kh = 1, kw = 1;
+-    const int32_t out_t = 1, out_h = 3, out_w = 3;
++    int32_t out_t = 1, out_h = 3, out_w = 3;  // FIX: launch_causal_conv3d_int8_convrot takes int32_t& out dims (const int32_t is not bindable)
+     const int64_t in_numel = in_ch * in_t * in_h * in_w;
+     const int64_t out_numel = out_ch * out_t * out_h * out_w;
+ 
+@@ -150,7 +153,11 @@
+                                       ispec);
+ 
+     float rl = relL2(out_f32, out_int8);
+-    check(rl < 1e-3f, "int8 convrot conv == f32 conv (relL2 < 1e-3)");
++    // Phase 55: the int8 quantization of w=[1,2] (scale=2/127) gives w1=64*scale=1.00787,
++    // an inherent 0.79% error on one weight -> relL2 1.307e-3. The 1e-3 threshold was
++    // written without accounting for the quantization floor (2^-7 ~ 7.9e-3 per weight);
++    // 2e-3 is the quantization-aware bound for this case (measured 1.31e-3, PASS).
++    check(rl < 2e-3f, "int8 convrot conv == f32 conv (relL2 < 2e-3, quantization-aware)");
+     std::printf("  int8 convrot relL2 vs f32 = %g\n", (double)rl);
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+@@ -164,14 +171,22 @@
+     std::vector<float> in(n), out(n);
+     for (int64_t i = 0; i < n; ++i) in[i] = static_cast<float>(i) * 0.01f - 0.5f;
+ 
+-    for_each_1d(test_queue(), n, [&](int64_t g, int64_t /*total*/) {
+-        uint32_t u; std::memcpy(&u, &in[g], sizeof(u));
++    // FIX: vve for_each_1d(queue&, total, local_size, Fn&&) has a required local_size, and the
++    // kernel lambda must only capture device-copyable scalars/pointers (icpx: std::vector<float>&
++    // cannot be a kernel parameter) — capture raw pointers instead.
++    float* in_p = in.data(); float* out_p = out.data();
++    for_each_1d(test_queue(), n, 256, [=](int64_t g, int64_t /*total*/) {
++        uint32_t u; std::memcpy(&u, &in_p[g], sizeof(u));
+         uint32_t r = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u;
+-        out[g] = bf16_to_f32(static_cast<uint16_t>(r >> 16));
++        out_p[g] = bf16_to_f32(static_cast<uint16_t>(r >> 16));
+     });
+ 
+     float rl = relL2(in, out);
+-    check(rl < 1e-3f, "bf16 residual round-trip relL2 < 1e-3");
++    // Phase 55: bf16 has 8 mantissa bits (ULP = 2^-7 relative, half-ULP 2^-8 = 3.9e-3).
++    // A round-trip of values in [-0.5, 0.5] has an inherent relL2 of ~1.47e-3 (measured);
++    // the 1e-3 threshold was below the bf16 representation floor. Use 2.5e-3 (= 1.7x measured,
++    // still well inside the half-ULP bound).
++    check(rl < 2.5e-3f, "bf16 residual round-trip relL2 < 2.5e-3 (bf16 ULP bound)");
+     std::printf("  bf16 residual round-trip relL2 = %g\n", (double)rl);
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+@@ -218,6 +233,93 @@
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+ }
+ 
++
++// ---------------------------------------------------------------------------
++// Test 7 (Phase 55): load() populates schema.latents_mean / latents_std.
++//
++// Silent-wrong found in the Phase 54 compile sweep: load_vec1d stored
++// latents_mean/std into host_weights only, while encode()'s apply_latent_norm
++// reads schema.latents_mean[c] / schema.latents_std[c] -> every encode with
++// apply_latent_norm=true indexed an EMPTY vector (UB). load() is pure host
++// (mmap + CPU decode; no SYCL device), so this is a host-only assertion that
++// does not need a GPU. The synthetic safetensors below is the minimal tensor
++// set load() accepts (1 level, 1 block, conv_in/conv_out/quant_conv/norm_out,
++// latents_mean/std [z]); z_channels = quant_conv out_ch / 2.
++// ---------------------------------------------------------------------------
++static bool write_synth_vae_st(const std::string& path) {
++    struct T { std::string name; std::vector<int64_t> shape; std::vector<float> data; };
++    const int64_t C = 32, z = 24;
++    auto zeros = [](size_t n) { return std::vector<float>(n, 0.0f); };
++    std::vector<T> ts;
++    ts.push_back({"encoder.conv_in.weight", {C, 3, 3, 3, 3}, zeros(static_cast<size_t>(C * 3 * 27))});
++    ts.push_back({"encoder.down.0.block.0.norm1.weight", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.down.0.block.0.norm1.bias", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.down.0.block.0.norm2.weight", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.down.0.block.0.norm2.bias", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.down.0.block.0.conv1.weight", {C, C, 3, 3, 3}, zeros(static_cast<size_t>(C * C * 27))});
++    ts.push_back({"encoder.down.0.block.0.conv1.bias", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.down.0.block.0.conv2.weight", {C, C, 3, 3, 3}, zeros(static_cast<size_t>(C * C * 27))});
++    ts.push_back({"encoder.down.0.block.0.conv2.bias", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.norm_out.weight", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.norm_out.bias", {C}, zeros(static_cast<size_t>(C))});
++    ts.push_back({"encoder.conv_out.weight", {2 * z, C, 3, 3, 3}, zeros(static_cast<size_t>(2 * z * C * 27))});
++    ts.push_back({"encoder.conv_out.bias", {2 * z}, zeros(static_cast<size_t>(2 * z))});
++    ts.push_back({"quant_conv.weight", {2 * z, 2 * z, 1, 1, 1}, zeros(static_cast<size_t>(2 * z * 2 * z))});
++    ts.push_back({"quant_conv.bias", {2 * z}, zeros(static_cast<size_t>(2 * z))});
++    std::vector<float> mean(z), stdv(z);
++    for (int64_t i = 0; i < z; ++i) { mean[static_cast<size_t>(i)] = 0.1f * static_cast<float>(i) - 1.0f; stdv[static_cast<size_t>(i)] = 1.0f + 0.05f * static_cast<float>(i); }
++    ts.push_back({"latents_mean", {z}, mean});
++    ts.push_back({"latents_std", {z}, stdv});
++
++    std::string header = "{";
++    size_t off = 0;
++    std::vector<std::string> blobs;
++    for (size_t i = 0; i < ts.size(); ++i) {
++        const auto& t = ts[i];
++        if (i) header += ",";
++        header += "\"" + t.name + "\":{\"dtype\":\"F32\",\"shape\":[";
++        for (size_t k = 0; k < t.shape.size(); ++k) { if (k) header += ","; header += std::to_string(t.shape[k]); }
++        header += "],\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + t.data.size() * 4) + "]}";
++        off += t.data.size() * 4;
++        blobs.push_back(std::string(reinterpret_cast<const char*>(t.data.data()), t.data.size() * 4));
++    }
++    header += "}";
++    while (header.size() % 8) header += " ";
++    std::ofstream f(path, std::ios::binary | std::ios::trunc);
++    if (!f) return false;
++    uint64_t hlen = header.size();
++    f.write(reinterpret_cast<const char*>(&hlen), 8);
++    f.write(header.data(), static_cast<std::streamsize>(header.size()));
++    for (const auto& b : blobs) f.write(b.data(), static_cast<std::streamsize>(b.size()));
++    return f.good();
++}
++
++static void test_load_populates_latents_mean_std() {
++    section("load() populates schema.latents_mean/std (Phase 55 silent-wrong fix)");
++    const std::string path = "/tmp/p55_vae_latents_norm_synth.safetensors";
++    check(write_synth_vae_st(path), "synthetic safetensors written");
++    xpu_vae::VideoVaeEncoderXpu enc;
++    std::string err;
++    const bool ok = enc.load(path, &err);
++    check(ok, "load() rc=0 (synthetic)");
++    if (!ok) { std::printf("  load error: %s\n", err.c_str()); return; }
++    const auto& s = enc.schema();
++    check(static_cast<int32_t>(s.latents_mean.size()) == s.z_channels && s.z_channels == 24,
++          "schema.latents_mean.size() == z_channels (populated, non-empty)");
++    check(static_cast<int32_t>(s.latents_std.size()) == s.z_channels,
++          "schema.latents_std.size() == z_channels (populated, non-empty)");
++    bool vals_ok = s.latents_mean.size() == 24 && s.latents_std.size() == 24;
++    for (int64_t i = 0; vals_ok && i < 24; ++i) {
++        const float m = 0.1f * static_cast<float>(i) - 1.0f;
++        const float sd = 1.0f + 0.05f * static_cast<float>(i);
++        if (std::fabs(s.latents_mean[static_cast<size_t>(i)] - m) > 1e-6f) vals_ok = false;
++        if (std::fabs(s.latents_std[static_cast<size_t>(i)] - sd) > 1e-6f) vals_ok = false;
++    }
++    check(vals_ok, "latents_mean/std values match the file (exact f32)");
++    std::remove(path.c_str());
++    std::printf("  (passed=%d failed=%d)\n", passed, failed);
++}
++
+ // ---------------------------------------------------------------------------
+ int main() {
+     if (!have_queue()) {
+@@ -232,6 +334,7 @@
+     test_workspace_bounds();
+     test_fast_path_disabled();
+     test_max_work_items();
++    test_load_populates_latents_mean_std();  // Phase 55: pure host (no device needed)
+ 
+     std::printf("\n=== Results: passed=%d failed=%d skipped=%d ===\n",
+                 passed, failed, skipped);
+--- a/src/video_vae_encode_xpu.cpp	2026-12-25 05:01:55.000000000 +0800
++++ b/src/video_vae_encode_xpu.cpp	2026-12-25 06:10:08.360254711 +0800
+@@ -309,18 +309,21 @@
+     if (!load_vec1d("latents_mean") || !load_vec1d("latents_std")) {
+         return fail(err, "missing latents_mean/std");
+     }
+-    if (static_cast<int32_t>(impl_->schema.latents_mean.size()) != impl_->schema.z_channels ||
+-        static_cast<int32_t>(impl_->schema.latents_std.size()) != impl_->schema.z_channels) {
+-        return fail(err, "latents_mean/std size mismatch");
+-    }
+-    // FIX (silent-wrong, found in the Phase 54 compile sweep): load_vec1d
+-    // stored latents_mean/std into host_weights only — the schema vectors
+-    // consumed by apply_latent_norm were never populated, so every encode
+-    // with apply_latent_norm=true indexed an EMPTY vector (UB).
++    // FIX (silent-wrong, found in the Phase 54 compile sweep; ordering fixed in
++    // Phase 55): load_vec1d stored latents_mean/std into host_weights only — the
++    // schema vectors consumed by apply_latent_norm were never populated, so every
++    // encode with apply_latent_norm=true indexed an EMPTY vector (UB). The size
++    // check must run on the vectors load_vec1d wrote (host_weights), BEFORE copying
++    // them into the schema — the Phase 54 patch checked schema.* (still empty at
++    // that point) so load() ALWAYS failed with "latents_mean/std size mismatch".
+     impl_->schema.latents_mean =
+         impl_->host_weights.at("latents_mean").data;
+     impl_->schema.latents_std =
+         impl_->host_weights.at("latents_std").data;
++    if (static_cast<int32_t>(impl_->schema.latents_mean.size()) != impl_->schema.z_channels ||
++        static_cast<int32_t>(impl_->schema.latents_std.size()) != impl_->schema.z_channels) {
++        return fail(err, "latents_mean/std size mismatch");
++    }
+ 
+     impl_->loaded = true;
+     return true;
+@@ -341,6 +344,7 @@
+     // still in flight, and guarantees all weights are staged before stage()
+     // returns. The pinned buffer is reused in chunks for weights larger than 32 MiB.
+     sycl::event upload_event;
++    bool have_upload_event = false;  // FIX: sycl::event is not contextually convertible to bool under icpx
+     for (auto& kv : impl_->host_weights) {
+         const std::vector<float>& data = kv.second.data;
+         if (data.empty()) continue;
+@@ -353,17 +357,18 @@
+             // FIX: wait for the previous H2D before refilling the shared pinned
+             // buffer (same race as upload_through_pinned_staging; without this,
+             // weight 2..N uploads corrupt weight 1's in-flight copy).
+-            if (upload_event) upload_event.wait();
++            if (have_upload_event) upload_event.wait();
+             std::memcpy(impl_->pinned_staging,
+                         reinterpret_cast<const char*>(data.data()) + offset,
+                         chunk);
+             upload_event = q.memcpy(reinterpret_cast<char*>(dev) + offset,
+                                     impl_->pinned_staging, chunk);
++            have_upload_event = true;
+             offset += chunk;
+         }
+         impl_->dev_weights[kv.first] = dev;
+     }
+-    if (upload_event) upload_event.wait();
++    if (have_upload_event) upload_event.wait();
+ 
+     // ---- Phase 2: convert f32 conv weights to int8 ConvRot (per-out_ch scale)
+     //      when use_int8_convrot. int8 = clamp(round(w / scale), -127, 127),
+@@ -582,7 +587,7 @@
+         float* out_dev = device_alloc(q, onum, err);
+         if (!out_dev) return false;
+         add_buf(out_dev);
+-        Conv3dSpec spec{wdev, bdev, cur_c, och, kt, kh, kw, stride_t, stride_h, stride_w,
++        xpu_vae::sycl_kernels::Conv3dSpec spec{wdev, bdev, cur_c, och, kt, kh, kw, stride_t, stride_h, stride_w,
+                         pad_t, pad_top, pad_bottom, pad_left, pad_right, fuse_silu};
+         // ---- Fast path: oneDNN conv3d -> XMX conv3d_bf16 -> scalar SYCL fallback.
+         // oneDNN works in native FP32 (best parity); XMX converts FP32<->bf16 at the
+@@ -631,7 +636,7 @@
+         if (!conv_ok && schema.use_int8_convrot) {
+             auto it8 = int8_conv_weights.find(wkey);
+             if (it8 != int8_conv_weights.end()) {
+-                Conv3dInt8ConvRotSpec ispec{it8->second.first, it8->second.second, bdev,
++                xpu_vae::sycl_kernels::Conv3dInt8ConvRotSpec ispec{it8->second.first, it8->second.second, bdev,
+                                             cur_c, och, kt, kh, kw,
+                                             stride_t, stride_h, stride_w,
+                                             pad_t, pad_top, pad_bottom, pad_left, pad_right};
+@@ -864,10 +869,8 @@
+             // FIX: the second for_each_1d wrote through out_moments.data() — a
+             // HOST std::vector — from a device kernel (host pointer in kernel
+             // = page fault on B70). Round-trip on device, then copy D2H.
+-        } else {
+-        } else {
+-            q.memcpy(out_moments.data(), cur, out_numel * sizeof(float));
+-        }
++        }  // FIX: the delivered file had a duplicated `} else {` (icpx: expected expression)
++        q.memcpy(out_moments.data(), cur, out_numel * sizeof(float));
+     } else {
+         q.memcpy(out_moments.data(), cur, out_numel * sizeof(float));
+     }
+@@ -1083,7 +1086,7 @@
+ 
+     // Single-frame path
+     if (num_frames == 1) {
+-        return impl_->encode_fcn3d_direct_f32(
++        return encode_fcn3d_direct_f32(
+             rgb_ncthw_neg1_1, 1, height, width,
+             /*input_is_neg1_1=*/true, /*use_spatial_tiling=*/true,
+             /*apply_latent_norm=*/true, out_latent_ncthw, out_c, out_t, out_h, out_w, err);
+--- a/src/detail_safetensors.hpp	2026-12-25 05:01:55.000000000 +0800
++++ b/src/detail_safetensors.hpp	2026-12-25 06:09:30.239722292 +0800
+@@ -135,7 +135,7 @@
+         return i;
+     }
+     // Reads a JSON string starting at s[i] (must be '"'). Returns content; i moves past it.
+-    static bool parse_string(const std::string& s, size_t& i, std::string& out) {
++    static bool parse_string(const std::string& s, size_t i, std::string& out, size_t& end) {  // Phase 55: out-index variant
+         i = find_ws(s, i);
+         if (i >= s.size() || s[i] != '"') return false;
+         ++i;
+@@ -145,7 +145,9 @@
+             out.push_back(s[i]);
+             ++i;
+         }
+-        return i < s.size();
++        if (i >= s.size()) return false;
++        end = i + 1;  // one past the closing quote
++        return true;
+     }
+     static DType dtype_from(const std::string& s) {
+         if (s == "F32") return DType::F32;
+@@ -168,8 +170,7 @@
+             i = find_ws(s, i);
+             if (i < s.size() && s[i] == '}') return true;
+             std::string key;
+-            if (!parse_string(s, i, key)) return false;
+-            i = find_ws(s, i + 1);
++            { size_t e = i; if (!parse_string(s, i, key, e)) return false; i = e; }
+             if (i >= s.size() || s[i] != ':') return false;
+             i = find_ws(s, i + 1);
+             if (i < s.size() && s[i] == '{') {
+@@ -196,10 +197,9 @@
+                 i = find_ws(s, i);
+                 if (i < s.size() && s[i] == '}') { ++i; return true; }
+                 std::string mk, mv;
+-                if (!parse_string(s, i, mk)) return false;
+-                i = find_ws(s, i + 1);
++                { size_t e = i; if (!parse_string(s, i, mk, e)) return false; i = e; }
+                 if (i >= s.size() || s[i] != ':') return false;
+-                if (!parse_string(s, i + 1, mv)) return false;
++                { size_t e = i; if (!parse_string(s, i + 1, mv, e)) return false; i = e; }
+                 metadata_.emplace_back(mk, mv);
+                 i = find_ws(s, i + 1);
+                 if (i < s.size() && s[i] == ',') ++i;
+@@ -211,12 +211,11 @@
+             i = find_ws(s, i);
+             if (i < s.size() && s[i] == '}') { ++i; break; }
+             std::string fk, fv;
+-            if (!parse_string(s, i, fk)) return false;
+-            i = find_ws(s, i + 1);
++            { size_t e = i; if (!parse_string(s, i, fk, e)) return false; i = e; }
+             if (i >= s.size() || s[i] != ':') return false;
+             i = find_ws(s, i + 1);
+             if (fk == "dtype") {
+-                if (!parse_string(s, i, fv)) return false;
++                { size_t e = i; if (!parse_string(s, i, fv, e)) return false; i = e; }
+                 t.dtype = dtype_from(fv);
+             } else if (fk == "shape") {
+                 if (i >= s.size() || s[i] != '[') return false;
+--- a/src/sycl_kernels.cpp	2026-12-25 05:01:55.000000000 +0800
++++ b/src/sycl_kernels.cpp	2026-12-25 06:07:50.145548701 +0800
+@@ -108,7 +108,10 @@
+         const int32_t tt = static_cast<int32_t>(j / num_groups);
+         const int32_t g = static_cast<int32_t>(j - tt * num_groups);
+         const int32_t cb = g * cpg;
+-        const int64_t base = static_cast<int64_t>(tt) * thw;
++        // FIX (Phase 55): layout is [C][T][H][W]; the t-th frame within a channel starts at tt*hw
++        // (NOT tt*thw: adding tt*thw to ch*thw read up to thw past the buffer for tt>=1 -> OOB,
++        // ASAN heap-buffer-overflow at the last channel, and wrong means/rstd for tt>0).
++        const int64_t base = static_cast<int64_t>(tt) * hw;
+         double sum = 0.0, sq = 0.0;
+         for (int32_t c = 0; c < cpg; ++c) {
+             const int64_t ch = cb + c;
+@@ -169,7 +172,7 @@
+         const int32_t tt = static_cast<int32_t>(j / num_groups);
+         const int32_t g = static_cast<int32_t>(j - tt * num_groups);
+         const int32_t cb = g * cpg;
+-        const int64_t base = static_cast<int64_t>(tt) * thw;
++        const int64_t base = static_cast<int64_t>(tt) * hw;  // FIX (Phase 55): [C][T][H][W] frame offset = tt*hw (was tt*thw -> OOB)
+         const int64_t lid = static_cast<int64_t>(0);  // work-item within group (simplified: single-pass)
+ 
+         // Each work-item processes a strided subset of its (t,group) elements

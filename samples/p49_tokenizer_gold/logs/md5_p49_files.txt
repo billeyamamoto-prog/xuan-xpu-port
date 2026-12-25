@@ -1,0 +1,11 @@
+2b469917ef6d3d60ca63d394683290c1  xpu-missing-modules/src/tokenizer.cpp
+89bed331f5da22de8cfeed138c292c86  xpu-missing-modules/include/tokenizer.hpp
+65c8b2debfb2bf74b93d695eee57d93e  xpu-missing-modules/include/qwen3vl_unicode_tables.hpp
+3da3dc4f3989dc0356682156e6050842  xpu-pipeline/src/pipeline_stages.cpp
+c2c3126cb61bca2a60066011cd7b9466  xpu-pipeline/include/pipeline_stages.hpp
+94367df6f2baef553dd109468d1ed4b4  xpu-pipeline/src/xpu_pipeline.cpp
+c1b0c89b35a55d8409a33dbc81d8ff5f  xpu-pipeline/include/module_interfaces.hpp
+68e5091fb379fe3340ea960f3cb5343f  xpu-cli-runner/src/cli_runner.cpp
+0ab4b99d823b0a95cbb6dba73a621bc3  xpu-cli-runner/include/cli_runner.hpp
+a85cb2724288b2f3ce82642a4df22a3b  xpu-pipeline-integration/tests/test_pipeline_stages.cpp
+6b6d379d4aee9eefd1e64db202e5d156  xpu-superbuild/build_sycl49/xpu_cli_runner/xpu_cli_runner

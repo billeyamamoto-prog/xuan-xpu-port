@@ -1,0 +1,2 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+RESULT op=conv3d_f16gate fastpath=FALLBACK relL2=999 maxabs=999 finite=n/a PASS 0.002 ms note=fail_closed_gate

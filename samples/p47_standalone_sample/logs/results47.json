@@ -1,0 +1,38 @@
+{
+  "phase": 47,
+  "item": 134,
+  "host_tests": {
+    "host_build": "rc 0 (cmake -DXPU_BUILD_SYCL=OFF -DXPU_BUILD_HOST=ON -DXPU_BUILD_PYTHON=ON -DXPU_BUILD_TESTS=ON -DXPU_VAE_USE_ONEDNN=OFF)",
+    "host_ctest": "23/23 passed",
+    "real_modules_ctest": "24/24 passed",
+    "xpu_p43_dit_adapter_test": "342 assertions, 0 failed",
+    "xpu_p43_real_adapters_test": "39 assertions, 0 failed",
+    "te_host_tests": "5/5 PASS",
+    "asan_adapter_test": "342 assertions, 0 failed, 0 ASan errors",
+    "sycl_compile": "icpx -fsycl compile rc 0 for xpu_pipeline.cpp, dit_adapter.cpp, pipeline_stages.cpp, stage_plan_manager.cpp, host_modules.cpp, dit_p6_sycl_runtime.cpp (p6 + P13B_FP)"
+  },
+  "plan_measurement_host_only": {
+    "TE_qwen3vl_32b_int8_convrot": {"plan_S256": "24.62 GiB (26,440,164,352 B)", "plan_S6144": "27.70 GiB (29,741,401,088 B)", "hidden": 5120, "layers": 50},
+    "DiT_P6_p13b_fp": {"plan": "19.83 GiB (safetensors payload + p13b wscratch 28672x5376 bf16 294 MiB + hmat + p6 workspace + 8 MiB margin)"},
+    "video_vae_decoder": {"weights": "9,694,125,312 B (9.03 GiB)", "plan_t7_h4w4": "9,719,772,672 B (9.05 GiB)", "workspace_t2_h4w4": 30776576, "output_frames_t2": 5},
+    "video_vae_encoder": {"plan(2,4,4)": 754922944},
+    "audio_vae": {"weights": 605221376, "plan(1,2,2)": 606040576, "workspace(1,2,2)": 819200},
+    "stage_plan": {"te_bytes": "24.62 GiB", "dit_bytes": "19.83 GiB", "video_vae_bytes_max_enc_dec": "9.05 GiB", "audio_vae_bytes": "0.56 GiB", "max_stage": "25217.9 MiB", "required_plus_headroom": "25476.6 MiB", "fits": true}
+  },
+  "gated_runs": [
+    {"run": "smoke_t2va_runner.txt (attempt 1)", "rc": 139, "result": "GATE FAIL: host segfault (libc) at ~111 s + engine reset bcs 0->1",
+     "diagnosis": "PinnedStaging::~PinnedStaging called std::free on a sycl::malloc_host pointer (VmmStagingAllocator local in HostAudioVaeAdapter::alloc_workspace) -> glibc heap corruption; engine reset was a consequence of the host crash",
+     "fix": "pinned staging destructor uses sycl::free(...,*q_) when q known; adapter calls alloc.release(*q_) before the allocator dies"},
+    {"run": "smoke_t2va_runner_2.txt (attempt 2, after fix)", "rc": 0, "gate": "resets 1->1 Oops 0->0 zombies 0->0 GATE PASS",
+     "result": "full standalone T2VA pipeline PASS; VRAM peak 28,986 MiB (28.3 GiB) -> above the 28 GiB target because the TE probe reset max_seq_len to 6144 (plan 27.70 GiB)",
+     "fix": "HostTextEncoderAdapter remembers the max_seq_len hint and re-applies it after every probe (open_and_probe resets cfg_)"},
+    {"run": "smoke_t2va_runner_3.txt (attempt 3)", "rc": 0, "gate": "resets 1->1 Oops 0->0 zombies 0->0 GATE PASS", "vram_peak_mib": 25706,
+     "result": "TE plan 24.62 GiB; stage plan max_stage 25217.9 MiB required 25476.6 MiB fits; video [1,3,5,64,64] finite maxabs 0.77897 rms 0.31191; audio [2,1600] finite maxabs 0.656 rms 0.19012; stage_ms A=40139 B1=4152 D=38975"},
+    {"run": "smoke_t2va_runner_4.txt (attempt 4, dump paths)", "rc": 0, "gate": "resets 1->1 Oops 0->0 zombies 0->0 GATE PASS", "vram_peak_mib": 25707,
+     "result": "same outputs; dump files video_pixels.f32 245760 B, audio_pcm.f32 12800 B, summary.json, out.mp4 5842 B"},
+    {"run": "smoke_ref2va_runner_2.txt (Ref2VA cond rows active)", "rc": 0, "gate": "resets 1->1 Oops 0->0 zombies 0->0 GATE PASS", "vram_peak_mib": 25838,
+     "result": "Ref2VA (CondVideo [24,2,4,4] + RefAudio [32,2,2] cond rows, segments [text|CondVideo|RefAudio|audio|video] S=31) PASS; outputs differ from T2VA: video maxabs 1.0 rms 0.65831; audio maxabs 0.5375 rms 0.12241; stage_ms A=38991 B1=4227 D=39583"}
+  ],
+  "b70_state_end": {"uptime": "2 days 0:12 (continuous, no reboot)", "engine_reset_dmesg": 1, "oops": 0, "zombies": 0, "containers": "healthy", "gpu": "idle 228 MiB"},
+  "printf_note": "engine reset count 1 comes from the first failed run (segfault at 08:18:55 UTC); all subsequent gated runs were 1->1"
+}

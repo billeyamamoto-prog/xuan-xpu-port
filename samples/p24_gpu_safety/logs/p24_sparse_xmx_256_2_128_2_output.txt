@@ -1,0 +1,9 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics mode=xmx S=256 H=2 D=128 topk=1.000
+device local_mem_size=131072 max_wg=1024
+NQ=4 NK=4 workspace_bytes=10496 xmx_available=1
+DIAG got_rms=1.8488e-02 ref_rms=1.8487e-02 got_nonzero=65536/65536 ref_nonzero=65536/65536
+DIAG got[0]=0.009033 ref[0]=0.009094
+DIAG got[1]=0.010620 ref[1]=0.010620
+DIAG got[2]=0.002686 ref[2]=0.002701
+DIAG got[3]=0.000075 ref[3]=0.000130
+RESULT mode=xmx relL2=2.2675e-03 maxabs=4.8828e-04 finite=yes PASS 3.801 ms

@@ -1,0 +1,55 @@
+make: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[1]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+[  5%] Built target xpu_elementwise_host
+[ 10%] Built target xpu_preprocess_host
+[ 15%] Built target xpu_conditioning_host
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+[ 21%] Built target xpu_vmm_staging_allocator_host
+[ 26%] Built target xpu_vmm_staging_allocator_sycl
+[ 36%] Built target xpu_video_vae_encode
+[ 57%] Built target xpu_av_vd
+[ 52%] Built target xpu_missing_modules_host
+[ 73%] Built target xpu_qwen3vl_encoder_sycl
+[ 73%] Built target xpu_dit_p6_sycl_runtime
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+[ 84%] Built target xpu_pipeline
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+[ 94%] Built target xpu_pipeline_integration_host
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+[ 94%] Built target xpu_cli_runner_host
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+[100%] Built target xpu_cli_runner
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[1]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[1]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[2]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Entering directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[3]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+Built target xpu_dit_p6_sycl_runtime
+make[2]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make[1]: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'
+make: Leaving directory '/tmp/xuan-xpu-p48/xpu-superbuild/build_sycl48'

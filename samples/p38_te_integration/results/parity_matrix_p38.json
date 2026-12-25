@@ -1,0 +1,35 @@
+{
+  "phase": 38,
+  "item": 119,
+  "date_utc": "2026-12-24",
+  "snapshot": "/tmp/xuan-xpu-p38 (cp -a of /tmp/xuan-xpu-p37; cleaned up at end)",
+  "build": {
+    "superbuild_b70_preset": "cmake --preset b70 + cmake --build build/b70 --target xpu_qwen3vl_encoder_host xpu_qwen3vl_encoder_sycl xpu_qwen3vl_encoder_host_mmap_test xpu_qwen3vl_encoder_host_gemm_test -> rc 0",
+    "compiler": "icpx 2026.2.1 -fsycl -O3 -std=c++20; oneDNN 2026.1; host stub g++ 13.3.0",
+    "te_sources": "phase37 snapshot work/xpu-qwen3vl-encoder == phase36 tree (Phase 26 gold-faithful + Phase 36 mmap/ILP patch already applied; md5 identical to phase36 work tree)"
+  },
+  "host_tests": {
+    "xpu_qwen3vl_encoder_host_mmap_test": {"result": "ALL_OK fail=0", "ctest": "pass (with TE_P38_TE_PATH) / pass (synthetic only without path)", "notes": "real TE probe mmap 0.002-0.06 s, mmap_used=1, hash MATCH (7bcd595cc763e00d / 22a1621a48cc728b); TE_NO_MMAP=1 -> pread, same hash; synthetic error paths (truncated, bad hlen, missing file, directory, missing metadata, forbidden quant, bad offsets, size mismatch) all rejected; 200 open/close cycles no fd leak; RSS after probe ~4.3 MB, after 41.9 MB spot read hwm ~86 MB"},
+    "xpu_qwen3vl_encoder_host_gemm_test": {"result": "ALL_OK fail=0", "ctest": "pass", "notes": "scalar vs ilp/ilp2/vec/coal on 8 shapes; relL2 within 1.4e-6 (fp32 reassociation); vec on-device bit-identical (Phase 36/38 GPU runs); host-stub icpx -O3 may FMA-contract -> host contract is tolerance"}
+  },
+  "gpu_parity_matrix": [
+    {"mode": "scalar", "S": 7, "max_seq": 256, "relL2": 8.33321256028408e-06, "maxabs": 0.1318359375, "finite": true, "encode_s": 3.47, "stage_s": 2.4, "vram_peak_gib": 25.11, "reset": "27->27", "bitident_vs_phase36": true},
+    {"mode": "ilp", "S": 7, "max_seq": 256, "relL2": 7.4030743894585596e-06, "maxabs": 0.1181640625, "finite": true, "encode_s": 1.28, "stage_s": 2.9, "vram_peak_gib": null, "reset": "27->27", "bitident_vs_phase36": true},
+    {"mode": "vec", "S": 7, "max_seq": 256, "relL2": 8.33321256028408e-06, "maxabs": 0.1318359375, "finite": true, "encode_s": 1.36, "stage_s": 2.4, "vram_peak_gib": null, "reset": "27->27", "bitident_vs_phase36": true, "bitident_vs_scalar": true},
+    {"mode": "ilp2", "S": 7, "max_seq": 256, "relL2": 9.005383926400274e-06, "maxabs": 0.1435546875, "finite": true, "encode_s": 1.30, "stage_s": 2.4, "vram_peak_gib": null, "reset": "27->27"},
+    {"mode": "coal", "S": 7, "max_seq": 256, "relL2": 8.207273519671457e-06, "maxabs": 0.130859375, "finite": true, "encode_s": 4.43, "stage_s": 2.4, "vram_peak_gib": null, "reset": "27->27", "note": "Phase 36 reported 11.21 s in post-reset degraded window; now 4.43 s"},
+    {"mode": "scalar", "S": 16, "max_seq": 256, "relL2": 3.7134749586326986e-06, "maxabs": 0.056640625, "finite": true, "encode_s": 6.52, "stage_s": 2.4, "vram_peak_gib": null, "reset": "27->27", "note": "Phase 26 3.703e-6 (pre std:: math fix G2); final R1 tree 8.333e-6 at S=7"},
+    {"mode": "ilp", "S": 16, "max_seq": 256, "relL2": 4.736023877316049e-06, "maxabs": 0.0732421875, "finite": true, "encode_s": 2.04, "stage_s": 2.4, "vram_peak_gib": 24.8, "reset": "27->27", "bitident_vs_phase36": true},
+    {"mode": "scalar", "S": 30, "max_seq": 256, "relL2": 1.1697639201674334e-06, "maxabs": 0.013671875, "finite": true, "encode_s": 11.38, "stage_s": 2.4, "vram_peak_gib": null, "reset": "27->27", "note": "Phase 26 1.337e-6 (pre std:: math fix)"},
+    {"mode": "ilp", "S": 30, "max_seq": 256, "relL2": 2.084318163560623e-06, "maxabs": 0.0302734375, "finite": true, "encode_s": 3.43, "stage_s": 2.4, "vram_peak_gib": null, "reset": "27->27", "bitident_vs_phase36": true},
+    {"mode": "ilp", "S": 512, "max_seq": 512, "relL2": null, "maxabs": null, "finite": true, "encode_s": 68.97, "stage_s": 2.4, "vram_peak_gib": 25.24, "reset": "27->27", "bitident_vs_phase36": true, "note": "no gold for S=512; finite + VRAM<28 + timing only"}
+  ],
+  "host_rss": {
+    "probe_only_mmap": "~4.3 MB RSS (hwm 86 MB incl. 41.9 MB spot read)",
+    "full_run_mmap_max_rss_gib": 24.3,
+    "full_run_pread_max_rss_mb": 138,
+    "note": "mmap run reports VmHWM ~25.48 GB because the mapped file pages touched by stage() are resident page-cache pages counted in RSS (shared, reclaimable); pread fallback keeps RSS 138 MB. Outputs bit-identical (pread == mmap)"
+  },
+  "safety": {"engine_resets": "27->27 (all runs)", "oops": "6->6", "zombie": "0->0", "healthy": 3, "gpu_end_state": "idle 0%, 415 MiB (228 baseline + xpu-smi sample)"},
+  "recommendation": "keep default scalar (unchanged); TE_GEMM_MODE=ilp is safe (bit-identical to Phase 36/26 values, relL2 7.4e-6/4.7e-6/2.1e-6, 2.7-3.3x faster) and could be enabled by default; Phase 38 leaves default scalar (this stage is integration/verification only)."
+}

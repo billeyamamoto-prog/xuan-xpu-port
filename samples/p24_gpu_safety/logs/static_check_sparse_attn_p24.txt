@@ -1,0 +1,162 @@
+Phase 24 — xpu-sparse-attn static re-audit (before any GPU launch)
+==================================================================
+Source: xpu/phase23/snapshot/xpu-sparse-attn (unchanged except the
+XPU_SPARSE_FORCE_SCALAR test hook in xpu/phase24/work/xpu-sparse-attn).
+
+1. Device resources (from Phase 23 devprobe, unchanged):
+   device=Intel(R) Arc(TM) Pro B70 Graphics
+   local_mem_size=131072 B (128 KiB)  max_work_group_size=1024
+   max_work_item_sizes=[1024,1024,1024]  max_compute_units=256
+   sub_group_sizes: 16, 32  global_mem_size=34242297856 (~31.9 GiB)
+   (re-checked in the driver: device local_mem_size print line)
+
+2. SLM budget (static_assert attn_sparse_xpu.cpp:966):
+   smem_q: 2*64*128  = 16384 B  (bf16 [64,128])
+   smem_s: 4*64*64   = 16384 B  (f32 [64,64], reused as bf16 P head)
+   smem_o: 4*64*128  = 32768 B  (f32 [64,128])
+   TOTAL             = 65536 B == 64 KiB exactly = 50% of 131072.
+   => 2 WGs/XVE do NOT fit (2*64 KiB = 128 KiB exactly: it would fit only
+      if the device grants the full 128 KiB SLM to 2 workgroups with zero
+      other SLM use; 1 WG/XVE minimum).  Occupancy risk noted, not a
+      correctness bug.  local_accessor default init: the SYCL 2020
+      local_accessor(range, h) default-initializes (not no_init) in
+      oneAPI 2026.2 unless the property list says no_init; the kernel
+      initializes smem_q and smem_s/smem_o before reads (checked below).
+
+3. Launch geometry (launch_attn_sparse_xpu):
+   kThreadsPerWG=256, kMaxWorkgroups=384 => gws <= 384*256 = 98,304
+   num_wgs = min(384, max(1, H*NQ)); gws = num_wgs*256; lws=256
+   S=128,H=1,D=128 => NQ=NK=2 => num_wgs=2 => gws=512, lws=256
+   S=256,H=2,D=128 => NQ=NK=4 => num_wgs=8 => gws=2048, lws=256
+   S=256,H=1,D=128 => NQ=NK=4 => num_wgs=4 => gws=1024, lws=256
+   All <= 98,304 and lws 256 <= 1024.  OK.
+
+4. sparse_xmx_available(q): is_gpu() && local_mem_size >= 65536 => TRUE on
+   B70 (131072 >= 65536).  So the normal xmx binary takes the XMX path.
+   The scalar binary is built with -DXPU_SPARSE_FORCE_SCALAR (phase-24
+   test hook, never in production) so the SAME fused kernel runs the
+   scalar sub-group path with the SAME 64 KiB SLM allocation.
+
+5. Kernel index audit (attn_sparse_xpu.cpp):
+   - sparse_prep_kernel: gws=(ceil(NK/8), ceil(NQ/8), H), lws=256.
+     q_mean[128] / per-thread loops bounded by D <= 128, klen<=64;
+     writes q_blk_mean[kb], proxy[qb][kb] with h < H guard. OK.
+   - fused kernel: slot = group(0) in [0, num_wgs); idx = slot + k*num_slots
+     < H*NQ; h = idx/NQ, qb = idx%NQ; tlen = clamp(S_q - qb*64, 0, 64).
+     smem_q[e] for e < 64*D (row r < tlen reads q_bf16; else zero) OK.
+     k_head = k_bf16 + h*D (k layout [S,H,D] row stride kv_row_stride=D).
+     v_head likewise.  o_head = out + t0*out_stride + h*D,
+     out_stride = H*D.  OK.
+     qmean = q_blk_mean + (h*NQ + qb)*D.  kmean_base = k_blk_mean + h*NK*D.
+     exact_idx = exact_idx_ws + (h*NQ+qb)*max(1,topk_cap); exact_cnt =
+     exact_cnt_ws + h*NQ+qb.  exact_idx has topk_cap uint16 per (h,qb):
+     select_topk_blocks writes cnt <= topk <= min(topk_cap, NK) <= 64
+     (kTopkCap=64, cfg.topk_cap=64) => in bounds.  OK.
+   - probe: prox_row = proxy + (h*NQ+qb)*NK, reads NK bf16 (proxy has
+     H*NQ*NK bf16).  OK.
+   - tail: kb loop tid..NK step 256; kb_len clamp(S_kv - kb*64, 0, 64).
+     tail_logit reads qmean[0..D) and kmean_base[kb*D + 0..D). OK.
+     smem_o[tid] = my_max then tree max over 256 slots (smem_o has
+     64*128=8192 floats >= 256). OK.
+     tail_vec_part: my_d = tid % D (D=128 -> tid and tid+128 share d);
+     smem_o[tid] = tail_vec_part (256 slots), then
+        tail_vec_final for tid < D sums smem_o[tid + k*D] for
+        off = 0; off < 256; off += D  -> D=128: off=0,128 -> 2 terms
+        (tid, tid+128).  OK for D=128.  D=64: off=0,64,128,192 (4 terms).
+        (D must divide 256: D=128 OK, D=64 OK; D=16 -> 16 terms OK; any
+        divisor of 256.)
+     tail_l_part reduce over smem_o[0..256) tree sum: OK.
+     publish tail_vec_final at smem_o[0..D): tid<D writes; barrier;
+     row owners (tid < tlen <= 64) copy smem_o[d] to smem_o[r*D+d] for
+     r<tlen.  NOTE: read of smem_o[d] (d<D) while writing row r*D+d can
+     overwrite smem_o[d] for r=0 (self) and for r>0 writes at r*D+d >= D,
+     which are the tail_vec source slots only when r*D+d < D -> r=0
+     only (r*D+d = d).  But r=0 row writes smem_o[d] = smem_o[d] (same
+     value) -- then r=1 reads smem_o[d] which may already be overwritten
+     by r=0's write of the SAME value => benign (same bits: tail_vec_final
+     at slot d, r=0 writes smem_o[0*D+d] = smem_o[d] identical).  All
+     threads read smem_o[d] BEFORE any write?  No: row owners write
+     smem_o[r*D+d] while other row owners read smem_o[d]; for r>=1 the
+     write is at slot r*D+d >= D, distinct from source slots [0,D).
+     Source slot [0,D) is overwritten ONLY by r=0 with the same value.
+     => no data race hazard in practice (same value written), but this is
+     a formal race: thread tid=0 reads smem_o[d] then writes smem_o[d] =
+     same value; other threads (r>=1) read smem_o[d] concurrently with
+     tid=0's same-value write -> benign value-wise; in SYCL terms a data
+     race (read/write without barrier).  It is a real (though
+     same-value) race -- flagged for a Phase 25 cleanup.
+   - exact block loop: klen clamp; xmx_ok = use_xmx && D%16==0 && klen%16==0.
+     xmx_qk_bf16_impl(&smem_q[0], D, k_head + k0*k_stride, k_stride, tlen,
+       klen, D, attn_scale, &smem_s[0], kBlockTokens, it):
+       tq = tlen <= 64; tk = klen <= 64 and klen%16==0 (0,16,32,48,64);
+       lds = 64; scores buffer 64*64 f32 = 16 KiB.
+       q_tile stride q_ld = D (<=128) rows r0+15 can exceed tlen?!  tq =
+       tlen.  num_row_tiles = ceil(tq/16).  r0 = rb*16 up to (ceil-1)*16;
+       tile loads rows [r0, r0+16) from smem_q: smem_q has 64 rows of D
+       (zero-padded rows >= tlen by the staging loop) -> loads within the
+       buffer.  Stores scores rows [r0, r0+16) x [c0, c0+16): buffer 64x64
+       with lds=64: r0+15 <= 63?  If tlen=64 -> num_row_tiles=4, r0 max 48
+       -> 48+15=63 OK.  tlen<64 (e.g. 37) -> r0 max 32 -> 47 <= 63 OK.
+       c0+15 <= 63 since tk <= 64 and c tiles = ceil(tk/16) -> c0 max 48
+       -> 63 OK.  scores read in softmax only rows < tlen, cols < klen.
+       OK for tq<=64, tk<=64, lds=64.
+     - xmx_pv_bf16_impl(p_bf16=&smem_s[0], p_ld=64, tq=tlen, tk=klen, ...
+       D, out=&smem_o[0], ldo=D): P rows [r0,r0+16) x k [k0,k0+16) with
+       r0 max (ceil(tlen/16)-1)*16 <= 48, k0 max 48: P buffer 64x64 bf16
+       (smem_s as bf16 head: 64*64*2 = 8192 B <= 16 KiB) OK.  V load rows
+       [k0, k0+16) at v_base + k0*v_row_stride + d0, v_row_stride = D:
+       v_head = v_bf16 + h*D; rows k0..k0+15 within [0, S_kv) since
+       k0+16 <= klen + (16 - klen%16) = klen (klen%16==0) and klen <=
+       min(64, S_kv - k0block)... klen = clamp(S_kv - kb*64, 0, 64);
+       k0 = kc*16 < klen; k0+16 <= klen <= S_kv - kb*64 => in bounds. OK.
+       out rows [r0, r0+16) x d [d0, d0+16): d0 < D (D%16==0) ->
+       d0+16 <= D <= 128; rows r0+16 <= 64 (tq <= 64); smem_o 64*128. OK.
+       jm_load/store strides: ldo = D (128), lds=64 (scores) -> strides
+       are in elements; joint_matrix store with stride D.  OK.
+   - scalar path (xmx_ok false): scalar_qk_tile: row=tid%64, quarter=
+     tid/64 (0..3).  tid 0..255 -> row 0..63; quarter 0..3.
+     cstep = (tk+3)/4; quarter* cstep .. min(tk,(q+1)*cstep) covers
+     [0,tk) for tk>0.  q_slm row q_ld=D, k_head + c*k_row_stride.  OK.
+     scalar_pv_tile: row=tid%64, quarter 0..3; dstep=(D+3)/4; covers
+     [0,D).  out_tile[row*ldo+d] += ... OK.
+     NOTE: for tk=64: cstep=16, quarters 0..3 -> 0..15,16..31,32..47,
+     48..63.  OK.
+   - online softmax: thread t < tlen owns row t.  s_row[64] registers,
+     reads smem_s[r*64+c] for c<klen; alpha rescale smem_o[r*D+d] for
+     d<D; writes P bf16 into smem_s head (reinterpret cast): p_row[c] =
+     bf16(s_row[c]) for c<klen; zero pad klen..64 for tid<tlen; rows
+     tid in [tlen,64) zeroed entirely by the else-if (tid<64).  P is bf16
+     [64,64] = 8192 B = first half of smem_s (16384 B) OK.  Barriers
+     between: after QK (xmx helper has its own grouped barrier; scalar
+     qk_tile has group_barrier), after softmax reads + O rescale, after P
+     write, after PV.  Note: the xmx helpers end with sycl::group_barrier
+     and the kernel also has sycl::group_barrier(it.get_group()) calls:
+     all threads of the WG reach them (loops uniform; `if (klen <= 0)
+     continue;` is uniform because sel list is workgroup-wide; `if (tid
+     < tlen)` branches contain no barrier).  OK.
+   - epilogue: tid < tlen normalizes with inv_l = l_i>0 ? 1/l_i : 0 and
+     vs[d]=v_scale[h*D+d] (set to 1.0 by prep: q.fill(v_scale, 1.0f) —
+     placeholder).  OK.
+   - Tree reductions in tail: smem_o[tid] written by all 256 threads
+     (tid<256).  smem_o has 64*128=8192 floats.  OK.
+   - exact_cnt/exact_idx written by tid==0 only via select_topk_blocks(
+     ..., (tid==0)?exact_idx:nullptr, ...).  OK.
+   - `std::string* err` = nullptr passed to xmx impls.  OK.
+   - host pointer check: launch only passes device pointers (dws, dq...)
+     from the driver's malloc_device. OK.
+
+6. SPIR-V (phase 22 bundle, same source + phase-24 hook only): 
+   Workgroup SC pointers x5, OpCooperativeMatrixMulAddKHR x5, 
+   OpControlBarrier x20  (from phase 22/23 audit; not re-unbundled here).
+
+7. Gate decision for Phase 24 (strict):
+   - test the SCALAR path first (XPU_SPARSE_FORCE_SCALAR binary, S=128/H=1/
+     D=128/topk=1.0; same 64 KiB SLM kernel; no XMX instructions executed),
+     with pre/post xpu-smi/dmesg/zombie checks and STOP on any reset;
+   - only if scalar passes: the XMX binary on the same tiny shape;
+   - if the FIRST XMX fused launch segfaults or trips an engine reset:
+     STOP immediately, no retry, record the blocker and defer to Phase 25
+     (shrink SLM: O split into two d-halves -> 48 KiB, or a 0-SLM scalar
+     path; standalone minimal debug).
+   - optional larger-but-still-small shape (S=256/H=2/D=128) only if both
+     scalar and XMX small-shape runs pass.

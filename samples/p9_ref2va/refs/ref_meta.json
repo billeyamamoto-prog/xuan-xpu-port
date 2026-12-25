@@ -1,0 +1,109 @@
+{
+ "images": [
+  {
+   "path": "refs_src/preview_000.png",
+   "orig_wh": [
+    512,
+    768
+   ],
+   "resized_wh": [
+    512,
+    768
+   ],
+   "latent": [
+    1,
+    24,
+    1,
+    48,
+    32
+   ],
+   "rms": 1.0854015350341797,
+   "s": 5.065258026123047
+  }
+ ],
+ "videos": [
+  {
+   "path": "refs_src/xuan_xpu_p8_fl2va.mp4",
+   "orig_wh": [
+    512,
+    768
+   ],
+   "canvas_wh": [
+    512,
+    768
+   ],
+   "frames_in": 39,
+   "frame_count": 39,
+   "latent": [
+    1,
+    24,
+    12,
+    48,
+    32
+   ],
+   "ref_audio_t": 65,
+   "qwen_frames": 4,
+   "s": 7.3895227909088135
+  }
+ ],
+ "audios": [
+  {
+   "path": "refs_src/xuan_xpu_p8_fl2va.wav",
+   "kind": "video_audio",
+   "sr": 32000,
+   "samples": 52000,
+   "ref_audio_t": 65,
+   "latent": [
+    1,
+    32,
+    2,
+    65
+   ]
+  },
+  {
+   "path": "refs_src/xuan_xpu_p7_res8.wav",
+   "kind": "audio",
+   "sr": 32000,
+   "samples": 52000,
+   "ref_audio_t": 65,
+   "latent": [
+    1,
+    32,
+    2,
+    65
+   ],
+   "rms": 0.4947778582572937,
+   "s": 0.031039953231811523
+  }
+ ],
+ "timings": {
+  "vae_load_s": 3.02410626411438,
+  "encode_s": 9.135422945022583,
+  "total_s": 13.767619848251343
+ },
+ "ref_image_size": "match",
+ "items": [
+  {
+   "type": "image",
+   "data_file": "image_0_resized.npy"
+  },
+  {
+   "type": "audio"
+  },
+  {
+   "type": "video",
+   "data_file": "video_0_qwen.npy",
+   "timestamps": [
+    0.0,
+    0.5,
+    1.0,
+    1.5
+   ]
+  },
+  {
+   "type": "audio"
+  }
+ ],
+ "n_items": 4,
+ "n_blocks": 3
+}

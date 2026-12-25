@@ -1,0 +1,43 @@
+--- a/xpu-pipeline-integration/CMakeLists.txt	2026-12-24 13:47:25.653823353 +0800
++++ b/xpu-pipeline-integration/CMakeLists.txt	2026-12-24 17:59:38.369648900 +0800
+@@ -77,7 +77,18 @@
+     # (Qwen3VLEncoderXpu / VideoVaeEncoderXpu / AudioVaeXpu).  Target names as
+     # exposed by the module CMakeLists (present when built through xpu-superbuild
+     # or when xpu-pipeline's real-modules block added the modules).
+-    foreach(_real xpu_qwen3vl_encoder_host xpu_video_vae_encode xpu_av_vd)
++    # phase 48: in the SYCL build (-fsycl) the adapters call the real SYCL
++    # module symbols (sycl::_V1::queue types): link the SYCL-built TE target
++    # (xpu_qwen3vl_encoder_sycl) and the SYCL vmm allocator when present.
++    set(_real_targets xpu_qwen3vl_encoder_host xpu_video_vae_encode xpu_av_vd)
++    if(TARGET xpu_qwen3vl_encoder_sycl)
++        list(REMOVE_ITEM _real_targets xpu_qwen3vl_encoder_host)
++        list(APPEND _real_targets xpu_qwen3vl_encoder_sycl)
++    endif()
++    if(TARGET xpu_vmm_staging_allocator_sycl)
++        list(APPEND _real_targets xpu_vmm_staging_allocator_sycl)
++    endif()
++    foreach(_real IN LISTS _real_targets)
+         if(TARGET ${_real})
+             target_link_libraries(xpu_pipeline_integration_host PUBLIC ${_real})
+         else()
+@@ -161,6 +172,20 @@
+ endif()
+ 
+ # ---------------------------------------------------------------------------
++# phase 48 (item 136): SYCL path (icpx -fsycl): compile the integration host
++# lib with the real SYCL headers under a DPC++ compiler (the host build keeps
++# the host stub).  A no-op genex for g++/clang++.
++# ---------------------------------------------------------------------------
++target_compile_options(xpu_pipeline_integration_host PRIVATE
++    $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++target_link_options(xpu_pipeline_integration_host PUBLIC
++    $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++if(TARGET xpu_p43_dit_adapter_test)
++    target_compile_options(xpu_p43_dit_adapter_test PRIVATE
++        $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++endif()
++
++# ---------------------------------------------------------------------------
+ # Install
+ # ---------------------------------------------------------------------------
+ install(TARGETS xpu_pipeline_integration_host ARCHIVE DESTINATION lib)

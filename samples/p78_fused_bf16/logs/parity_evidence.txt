@@ -1,0 +1,51 @@
+Phase-78 parity-gate evidence (tiny-S S=128, chunk 0 -> R=128, rt=32, P71_OPT_PAR=1 WG-parallel ConvRot path)
+
+FINAL built p78 lib: md5 c3303bcaaf765e2c227e53c16e79d412
+  dit_perf_opt.cpp  e48882cfeb96490f3133ee6c75900805  (p77 6bbb284b + Phase78 reconcile)
+  p10_long_dit.cpp  ba2b101d7614619321917a1f587141fa  (p77 34ba5c93 + Phase78 Option A toggle)
+  dit_perf_opt.hpp  e50d9d3d9b5d97cb3b5848506920c46f  (unchanged)
+p77 lib (prev):     md5 e2da218ac4cc28aa812efa6e6449b69a
+p76 lib (radix-2):  md5 dfe4d06527d7c4dd7c7fe2945756b742
+
+build: p78_build_p10.sh rc=0, errors=0, warnings=4 (same 2 kinds x2 as p75-original:
+  'main' macro redefined p6_dit.cpp:47; tautological compare p10_long_dit.cpp:692)
+
+env (same as p77 gate + P10_FUSED_FC1_F32 unset -> Option A bf16 fc1):
+  P11_ATTN_MICRO=0 P10_USE_FUSED_KV=1 P10_USE_FUSED_MLP=1 P10_FUSED_PARITY_GATE=1
+  P68_OPT_FAST=1 P68_OPT_TILE=1 P71_OPT_PAR=1 P68_OPT_WARMUP=1
+  P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072
+  P10_FUSED_FC1_F32=<unset> => f32_fc1_output=0 (Option A: fused MLP fc1 bf16 output = dense)
+  stderr: [p10][fused-config] f32_fc1_output=0 (P10_FUSED_FC1_F32=0; Option A default bf16 fc1)
+
+--- p78_gate_bf16fc1 (22:46 CST; rc=0; wall 10.82 s; GATE PASS resets 0->0 healthy 3->3)
+[p10][fused-kv-gate] FAIL k_relL2=3.451051e-03 k_maxabs=6.250000e-02 k_mismatch=300539 k_nonfinite=0/0
+                     v_relL2=2.069456e-04 v_maxabs=3.906250e-03 v_mismatch=4394 v_nonfinite=0/0 pad_mismatch=0 n=917504
+[p10][fused-mlp-gate] PASS delta_relL2=6.300955e-04 delta_maxabs=1.000000e+00 mismatch=22976 n=688128 nonfinite fused=0 dense=0
+-> [p10] fused KV/MLP disabled for this process after a parity failure  x49 (fail-closed)
+forward rc 0 wall 0.71 ms [710.4, 2.2, 7.9, 358.7, 308.5] finite True True absmax 1.8648546934127808 0.912539541721344
+
+--- p77 gate (previous, for contrast)
+p77 k_relL2=3.242595e-03 k_maxabs=4.687500e-02 k_mismatch=530614 ; v 2.069456e-04 ; delta 6.133860e-03
+p78 k_relL2=3.451051e-03 k_maxabs=6.250000e-02 k_mismatch=300539 ; v 2.069456e-04 ; delta 6.300955e-04 (PASS)
+
+=> MLP delta PASS (Option A bf16 fc1 effective: 6.133860e-03 -> 6.300955e-04, 9.7x better)
+=> KV k FAIL (3.451051e-03 > 3e-3); v PASS unchanged (2.069456e-04)
+=> gate = FAIL -> stopped per rules: NO 1-step, NO 8-step, NO R=8192, NO retry (1 GPU run total)
+
+CPU parity (pure Python, logs/cpu_parity_check.txt): scalar radix-4 WITH inner m loop
+  == ESIMD radix4_stage relL2=0.000000e+00 maxabs=0.000e+00 for group=4/16/64/256 and K=5376 (21 groups).
+  (bot-2 inner m loop port verified exact; the missing-inner-m-loop gap is closed for host + 7 device lane-0 sites.)
+
+Static/CPU analysis of the residual KV k (no GPU run):
+  - bf16_round() is the bot-2 helper: (bits + 0x8000) & 0xFFFF0000 = round-half-up (away from zero).
+  - the validated dense p5_dit_run rope (launch_qk_rmsnorm_rope_chunked) uses the SYCL
+    (bf16) constructor = round-to-nearest-EVEN; same for the p77 (float)(T) casts.
+  - CPU simulation (rope elements, gaussian bf16 data): p77 arithmetic (RNE intermediates,
+    no output bf16 rounding) vs dense relL2 ~1.47e-3; half-up everywhere + output rounding
+    ~4.4e-4; RNE everywhere + output rounding 0.0 (exact). So half-up is not the dominant
+    cause of k growing 3.2426e-3 -> 3.4511e-3: mismatch count dropped 530614 -> 300539 and
+    maxabs rose 0.046875 -> 0.0625 (a changed error distribution -> needs device-side dump
+    to localise; NOT run, no GPU allowance left in this phase).
+  - p77 rope arithmetic edit had produced IDENTICAL gate numbers (unchanged k) - the p77
+    rope regression to the dense p13d arithmetic remains unexplained statically
+    (device-IR / dump needed), consistent with the Phase-77 note.

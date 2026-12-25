@@ -1,0 +1,307 @@
+{
+ "phase": 75,
+ "item": 255,
+ "date_utc": "2026-12-25T11:27:56Z..11:38:19Z",
+ "b70_tree": "/tmp/xuan-xpu-p75 (copy of /tmp/xuan-xpu-p74, kept); /tmp/xuan-xpu-p74 untouched",
+ "lib_md5": "150c75a4328a8e4c0dbdde18f93ca816 (copy from p74 build, no rebuild needed)",
+ "te_dir": "/tmp/xuan-xpu-p75/te_124f (copy of p74 te_124f; cond.bf16 fdd65448f33acb0839567581481fdfb6)",
+ "cell": "p11_run.py --stage dit, 1344x768, 124f, S=37740, res_multistep 8 steps, seed 4242, nlayers 50, P10_VSCALE=2^-12, timeout 900 s INT + 45 s grace, single process/handle/queue",
+ "stage_scope": "DiT stage only (--stage dit, saves final_latents.pt + timings_dit.json); VAE stage NOT repeated in p75 (no VAE libs/scripts required by --stage dit; p11_res8 VAE timings: video decode 55.37 s, audio decode 1.78 s, mux 1.81 s, vae stage total 67.96 s from samples/p11_1344x768_124f/res8)",
+ "old_res8": {
+  "forward_ms_avg": 26069.7,
+  "forward_ms_min": 26002.1,
+  "forward_ms_max": 26094.4,
+  "attn_ms_avg": 16857.8,
+  "kv_ms_avg": 3512.6,
+  "mlp_ms_avg": 3412.6,
+  "final_ms_avg": 82.7,
+  "embed_ms_avg": 176.6,
+  "upload_ms_avg": 38.4,
+  "sampler_s": 211.333,
+  "dit_load_s": 8.86,
+  "text_refiner_s": 0.721,
+  "dit_stage_wall_s": 221.002,
+  "p10_mem_mib": [
+   18470.8,
+   2808.2,
+   21279.1
+  ],
+  "forward_ms": [
+   26084.658373,
+   26002.139051,
+   26057.214071,
+   26085.140481,
+   26083.12733,
+   26090.770325999998,
+   26094.363759,
+   26060.191444
+  ],
+  "attn_ms": [
+   16720.844499000013,
+   16837.128868,
+   16877.424186999993,
+   16888.492727000008,
+   16883.176033999993,
+   16888.687585,
+   16899.389491,
+   16867.093522999992
+  ],
+  "kv_ms": [
+   3608.9670739999992,
+   3492.0051659999995,
+   3494.374787,
+   3499.109200000001,
+   3499.6940319999985,
+   3505.4334040000003,
+   3501.9601320000006,
+   3499.2086149999996
+  ],
+  "mlp_ms": [
+   3435.81535,
+   3395.0549189999997,
+   3405.720104000001,
+   3415.798295,
+   3415.2447030000003,
+   3411.735824,
+   3407.1100879999995,
+   3414.0802630000003
+  ]
+ },
+ "micro3_res8": {
+  "forward_ms_avg": 25068.9,
+  "forward_ms_min": 25029.9,
+  "forward_ms_max": 25092.7,
+  "attn_ms_avg": 16843.7,
+  "kv_ms_avg": 3440.6,
+  "mlp_ms_avg": 3415.0,
+  "final_ms_avg": 86.7,
+  "embed_ms_avg": 177.7,
+  "upload_ms_avg": 38.4,
+  "sampler_s": 203.378,
+  "dit_load_s": 8.866,
+  "text_refiner_s": 0.729,
+  "dit_stage_wall_s": 213.048,
+  "p10_mem_mib": [
+   18470.8,
+   4852.3,
+   23323.1
+  ],
+  "forward_ms": [
+   25092.705463,
+   25029.920305,
+   25076.039763,
+   25087.870188999997,
+   25083.721696999997,
+   25077.491665999998,
+   25066.830796,
+   25036.883653999997
+  ],
+  "attn_ms": [
+   16740.87414,
+   16842.154643999995,
+   16867.800136999995,
+   16875.707561,
+   16854.300718999995,
+   16876.860376,
+   16860.156176000008,
+   16831.371372000005
+  ],
+  "kv_ms": [
+   3495.291344,
+   3424.5031300000005,
+   3430.72518,
+   3435.1698860000006,
+   3442.2844479999994,
+   3429.9372310000003,
+   3432.3855289999988,
+   3434.1219149999997
+  ],
+  "mlp_ms": [
+   3436.059579,
+   3402.6155949999998,
+   3413.848857,
+   3412.624428,
+   3423.44208,
+   3409.0609829999994,
+   3412.7531389999986,
+   3409.3141729999998
+  ]
+ },
+ "delta": {
+  "forward_ms_avg": {
+   "old": 26069.7,
+   "micro3": 25068.9,
+   "delta": -1000.8,
+   "pct": -3.84
+  },
+  "attn_ms_avg": {
+   "old": 16857.8,
+   "micro3": 16843.7,
+   "delta": -14.1,
+   "pct": -0.08
+  },
+  "kv_ms_avg": {
+   "old": 3512.6,
+   "micro3": 3440.6,
+   "delta": -72.0,
+   "pct": -2.05
+  },
+  "mlp_ms_avg": {
+   "old": 3412.6,
+   "micro3": 3415.0,
+   "delta": 2.4,
+   "pct": 0.07
+  },
+  "final_ms_avg": {
+   "old": 82.7,
+   "micro3": 86.7,
+   "delta": 4.0,
+   "pct": 4.84
+  },
+  "embed_ms_avg": {
+   "old": 176.6,
+   "micro3": 177.7,
+   "delta": 1.1,
+   "pct": 0.62
+  },
+  "upload_ms_avg": {
+   "old": 38.4,
+   "micro3": 38.4,
+   "delta": 0.0,
+   "pct": 0.0
+  },
+  "sampler_s": {
+   "old": 211.333,
+   "micro3": 203.378,
+   "delta": -8.0,
+   "pct": -3.76
+  }
+ },
+ "old_res8_mon": {
+  "raw_samples": 98,
+  "power_peak_w": 401,
+  "power_avg_w": 350.6,
+  "vram_peak_mib": 24318,
+  "vram_avg_mib": 23278.4,
+  "temp_core_peak_c": 69,
+  "temp_mem_peak_c": 76,
+  "util_peak_pct": 100,
+  "util_avg_pct": 95.9,
+  "host_avail_min_mib": 27421,
+  "host_avail_max_mib": 29158,
+  "host_samples": 112,
+  "vram_flat_mib": 24129,
+  "samples": 98
+ },
+ "micro3_res8_mon": {
+  "raw_samples": 95,
+  "power_peak_w": 403,
+  "power_avg_w": 352.5,
+  "vram_peak_mib": 26022,
+  "vram_avg_mib": 24474.3,
+  "temp_core_peak_c": 70,
+  "temp_mem_peak_c": 76,
+  "util_peak_pct": 100,
+  "util_avg_pct": 95.5,
+  "host_avail_min_mib": 27319,
+  "host_avail_max_mib": 29159,
+  "host_samples": 108,
+  "vram_flat_mib": 25626,
+  "samples": 95
+ },
+ "parity": {
+  "video_latent": {
+   "relL2": 0.0,
+   "cos": 0.9999999999999998,
+   "bit_identical": true,
+   "max_abs_diff": 0.0,
+   "finite_a": true,
+   "finite_b": true,
+   "rms": 1.1462643724389354
+  },
+  "audio_latent": {
+   "relL2": 0.0,
+   "cos": 0.9999999999999999,
+   "bit_identical": true,
+   "max_abs_diff": 0.0,
+   "finite_a": true,
+   "finite_b": true,
+   "rms": 0.5106080033499543
+  },
+  "pt_files_sha256_equal": "a211c114a6640fd4049b949caa8969de7c576d69345c7b8b42a98eb07980d8b0",
+  "pt_files_byte_identical": true
+ },
+ "gate": {
+  "old_res8": "PASS rc=0 resets 0->0 oops 0->0 oom 0->0 zombies 0->0 healthy 3->3",
+  "micro3_res8": "PASS rc=0 resets 0->0 oops 0->0 oom 0->0 zombies 0->0 healthy 3->3"
+ },
+ "incidents": "0: no segfault/timeout/reset/Oops/OOM/zombie/SSH hang; no retry; 2 gated runs only",
+ "omni_ref": {
+  "per_step_cold_s": [
+   23.59,
+   23.19,
+   23.07,
+   23.03,
+   23.04,
+   22.99,
+   23.0,
+   22.98
+  ],
+  "avg_s": 23.045
+ },
+ "gap_vs_omni_pct": {
+  "old_vs_omni": 13.13,
+  "micro3_vs_omni": 8.78
+ },
+ "p74_step1_ref": {
+  "old_forward_ms": 26092.0,
+  "micro3_forward_ms": 25066.0,
+  "delta_ms": -1026.0
+ },
+ "p54_old_res8_ref": {
+  "per_step_s": 26.124,
+  "attn_ms_avg": 16905,
+  "kv_ms_avg": 3506,
+  "mlp_ms_avg": 3420,
+  "vram_peak_mib": 24316
+ },
+ "p11_res8_ref": {
+  "per_step_s": 26.19,
+  "forward_ms_avg": 26109.4,
+  "attn_ms_avg": 16892.4,
+  "kv_ms_avg": 3498.6,
+  "mlp_ms_avg": 3421.6,
+  "sampler_s": 211.584
+ },
+ "recommendation": "keep P11_ATTN_MICRO=0 default for now; micro=3 saves -1000.8 ms/step (-3.84%) 8-step, bit-identical, VRAM peak 26,295 MiB (<28 GiB, +1.8 GiB over old); decision to flip default needs owner/coordinator + remaining ~8.8% gap via fused KV/MLP on p10, R=8192, closed sidecar residual",
+ "b70_final": "resets 0 oops 0 oom 0 zombies 0 healthy 3 GPU 228 MiB idle power 58 W temp 44 C avail 29,115 MiB uptime 6:44 (no reboot); /tmp/xuan-xpu-p75 and /tmp/xuan-xpu-p74 kept",
+ "p74_step1_ref_full": {
+  "old": {
+   "forward_ms": 26091.985127,
+   "attn_ms": 16717.686965,
+   "kv_ms": 3619.028111,
+   "mlp_ms": 3434.444258,
+   "final_ms": 81.755586,
+   "embed_ms": 179.39117,
+   "upload_ms": 88.549137,
+   "sampler_s": 26.5607,
+   "dit_wall_s": 36.5,
+   "vram_peak_mib": 23795,
+   "host_avail_min_mib": 27559
+  },
+  "micro3": {
+   "forward_ms": 25065.988889,
+   "attn_ms": 16724.16876,
+   "kv_ms": 3491.383352,
+   "mlp_ms": 3430.678476,
+   "final_ms": 86.836925,
+   "embed_ms": 177.935416,
+   "upload_ms": 88.172913,
+   "sampler_s": 25.477,
+   "dit_wall_s": 35.1,
+   "vram_peak_mib": 25812,
+   "host_avail_min_mib": 27155
+  }
+ },
+ "vram_timeline_note": "old: 23,608 MiB flat after weights load; 24,129-24,222 during sampling; single peaks 24,315 (idx 88) and 24,318 (idx 51) = per-step allocator spikes; micro3: 25,626 flat; spikes 25,720 / 25,813 / 25,961 / 26,022 (idx 16, step 0 chunk) \u2014 26,022 MiB max < 28 GiB"
+}

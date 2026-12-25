@@ -1,0 +1,24 @@
+[  0%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/qwen3vl_encoder_xpu.cpp.o
+[  0%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/xmx_fastpath.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/src/sycl_kernels.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp:35:15: warning: unused function 'align256' [-Wunused-function]
+   35 | inline size_t align256(size_t x) { return (x + 255ULL) & ~255ULL; }
+      |               ^~~~~~~~
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+1 warning generated.
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_host.dir/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+/tmp/xuan-xpu-p41/snap/xpu-qwen3vl-encoder/src/qwen3vl_encoder_xpu.cpp:63:14: warning: unused function 'read_elem_f32' [-Wunused-function]
+   63 | inline float read_elem_f32(const uint8_t* base, int dt, size_t idx) {
+      |              ^~~~~~~~~~~~~
+1 warning generated.
+[100%] Linking CXX static library libxpu_qwen3vl_encoder_host.a
+[100%] Built target xpu_qwen3vl_encoder_host
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_gemm_convrot.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/qwen3vl_encoder_xpu.cpp.o
+[ 33%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/xmx_fastpath.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/src/sycl_kernels.cpp.o
+[ 66%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_rmsnorm_rope.cpp.o
+[100%] Building CXX object xpu_qwen3vl_encoder/CMakeFiles/xpu_qwen3vl_encoder_sycl.dir/tmp/xuan-xpu-p41/snap/xpu-xmx-kernels/src/kernels/xmx_swiglu.cpp.o
+[100%] Linking CXX static library libxpu_qwen3vl_encoder_sycl.a
+[100%] Built target xpu_qwen3vl_encoder_sycl

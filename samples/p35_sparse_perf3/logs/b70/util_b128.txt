@@ -1,0 +1,48 @@
+1798066859.518458395   GPU Utilization (%)          Tile 0: 0                                                     
+1798066859.518458395   Compute Engines Util (%)     Tile 0: 0                                                     
+1798066859.518458395   GPU Power (W)                Tile 0: avg: 60, min: 59, max: 60, current: 59                
+1798066859.518458395   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+1798066860.158971763   GPU Utilization (%)          Tile 0: 0                                                     
+1798066860.158971763   Compute Engines Util (%)     Tile 0: 0                                                     
+1798066860.158971763   GPU Power (W)                Tile 0: avg: 60, min: 59, max: 60, current: 59                
+1798066860.158971763   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+1798066860.772372732   GPU Utilization (%)          Tile 0: 0                                                     
+1798066860.772372732   Compute Engines Util (%)     Tile 0: 0                                                     
+1798066860.772372732   GPU Power (W)                Tile 0: avg: 60, min: 59, max: 60, current: 59                
+1798066860.772372732   GPU Memory Used (MiB)        Tile 0: avg: 386, min: 293, max: 479, current: 479            
+1798066861.359654756   GPU Utilization (%)          Tile 0: 19                                                    
+1798066861.359654756   Compute Engines Util (%)     Tile 0: 0                                                     
+1798066861.359654756   GPU Power (W)                Tile 0: avg: 60, min: 58, max: 62, current: 62                
+1798066861.359654756   GPU Memory Used (MiB)        Tile 0: avg: 994, min: 293, max: 1695, current: 1695          
+1798066861.946557905   GPU Utilization (%)          Tile 0: 100                                                               
+1798066861.946557905   Compute Engines Util (%)     Tile 0: 100                                                               
+1798066861.946557905   GPU Power (W)                Tile 0: avg: 135, min: 133, max: 136, current: 133                        
+1798066861.946557905   GPU Memory Used (MiB)        Tile 0: avg: 1656, min: 1562, max: 1749, current: 1749                    
+1798066862.534499201   GPU Utilization (%)          Tile 0: 100                                                               
+1798066862.534499201   Compute Engines Util (%)     Tile 0: 100                                                               
+1798066862.534499201   GPU Power (W)                Tile 0: avg: 133, min: 132, max: 135, current: 135                        
+1798066862.534499201   GPU Memory Used (MiB)        Tile 0: avg: 1656, min: 1562, max: 1749, current: 1749                    
+1798066863.122339381   GPU Utilization (%)          Tile 0: 100                                                               
+1798066863.122339381   Compute Engines Util (%)     Tile 0: 100                                                               
+1798066863.122339381   GPU Power (W)                Tile 0: avg: 135, min: 135, max: 135, current: 135                        
+1798066863.122339381   GPU Memory Used (MiB)        Tile 0: avg: 1562, min: 1562, max: 1562, current: 1562                    
+1798066863.700508077   GPU Utilization (%)          Tile 0: 100                                                               
+1798066863.700508077   Compute Engines Util (%)     Tile 0: 100                                                               
+1798066863.700508077   GPU Power (W)                Tile 0: avg: 136, min: 136, max: 137, current: 136                        
+1798066863.700508077   GPU Memory Used (MiB)        Tile 0: avg: 1656, min: 1562, max: 1749, current: 1749                    
+1798066864.290680568   GPU Utilization (%)          Tile 0: 100                                                               
+1798066864.290680568   Compute Engines Util (%)     Tile 0: 100                                                               
+1798066864.290680568   GPU Power (W)                Tile 0: avg: 136, min: 136, max: 136, current: 136                        
+1798066864.290680568   GPU Memory Used (MiB)        Tile 0: avg: 1749, min: 1562, max: 1935, current: 1935                    
+1798066864.887404538   GPU Utilization (%)          Tile 0: 36                                                                
+1798066864.887404538   Compute Engines Util (%)     Tile 0: 36                                                                
+1798066864.887404538   GPU Power (W)                Tile 0: avg: 116, min: 98, max: 135, current: 98                          
+1798066864.887404538   GPU Memory Used (MiB)        Tile 0: avg: 1562, min: 1562, max: 1562, current: 1562                    
+1798066865.477871662   GPU Utilization (%)          Tile 0: 0                                                     
+1798066865.477871662   Compute Engines Util (%)     Tile 0: 0                                                     
+1798066865.477871662   GPU Power (W)                Tile 0: avg: 67, min: 66, max: 67, current: 66                
+1798066865.477871662   GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+1798066866.096011347   GPU Utilization (%)          Tile 0: 0                                                             
+1798066866.096011347   Compute Engines Util (%)     Tile 0: 0                                                             
+1798066866.096011347   GPU Power (W)                Tile 0: avg: 60, min: 60, max: 60, current: 60                        
+1798066866.096011347   GPU Memory Used (MiB)        Tile 0: avg: 321, min: 228, max: 413, current: 413                    

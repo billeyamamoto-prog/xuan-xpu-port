@@ -1,0 +1,95 @@
+--- a/src/dit_perf_opt.cpp (p68b tree)
++++ b/src/dit_perf_opt.cpp (p69 tree)
+@@ -145,6 +145,37 @@
+     return on;
+ }
+ 
++// PHASE69 (safety only; default = p68 behaviour): per-kernel SLM budget cap in
++// BYTES, read once from the environment.  Used to pick a conservative row tile
++// when the theoretical per-WG SLM equals the device local_mem_size exactly (no
++// driver reserve margin).  Unset / 0 => the p68 formula (kMaxSlmBytes) is kept.
++//   P69_KV_SLM_CAP=65536    => KV prologue R_t = 65536 / 2,048 = 32 (2 tiles at
++//                              R=64; SLM 65,536 B, WI 32*256 = 8,192)
++//   P69_MLP_SLM_CAP=131072  => MLP R_t = min(131072/2048, 131072/58368) = 2
++//                              (SLM 116,736 B, WI 2*256 = 512)
++static int64_t p69_env_slm_cap(const char* name) {
++    const char* p = std::getenv(name);
++    if (!p || p[0] == '\0') return 0;
++    long long v = std::atoll(p);
++    return v > 0 ? static_cast<int64_t>(v) : 0;
++}
++static inline int64_t p69_slm_budget(int64_t hw_cap, const char* env_name) {
++    const int64_t e = p69_env_slm_cap(env_name);
++    return (e > 0 && e < hw_cap) ? e : hw_cap;
++}
++// PHASE69: runtime per-WG SLM cap from the SYCL device (B70 = 131,072 B), capped
++// by the port constant kMaxSlmBytes.  The no-gpu reject preflight passes a null
++// queue reference (g_q == nullptr) on purpose: &q == nullptr -> do NOT touch the
++// queue, fall back to the compile-time constant (same as p68 behaviour).
++static inline int64_t p69_device_slm_cap(const sycl::queue& qref) {
++    if (reinterpret_cast<const void*>(&qref) == nullptr) return static_cast<int64_t>(xpu_dit_perf_opt::kMaxSlmBytes);
++    try {
++        return static_cast<int64_t>(qref.get_device().get_info<sycl::info::device::local_mem_size>());
++    } catch (...) {
++        return static_cast<int64_t>(xpu_dit_perf_opt::kMaxSlmBytes);
++    }
++}
++
+ namespace xpu_dit_perf_opt {
+ namespace {
+ 
+@@ -948,7 +979,11 @@
+     const int32_t qkv_combined = 3 * inner;
+     const int32_t group = (cfg.convrot_group > 0) ? cfg.convrot_group : kConvrotGroup;
+     const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+-    const int64_t slm_cap = kMaxSlmBytes;
++    // PHASE69: query the runtime per-WG SLM cap from the device (B70 = 131,072 B)
++    // and never exceed it; optionally tighten it per kernel via P69_*_SLM_CAP.
++    const int64_t p69_hw_slm_cap = p69_device_slm_cap(q);
++    const int64_t slm_cap_hw = std::min<int64_t>(static_cast<int64_t>(kMaxSlmBytes), p69_hw_slm_cap);
++    const int64_t slm_cap = p69_slm_budget(slm_cap_hw, "P69_KV_SLM_CAP");
+     // PHASE68 (P68_OPT_TILE, default off): the compact prologue kernel
+     // (launch_fused_prologue_tile_compact) drops the rowbuf[hidden] f32 SLM and
+     // needs only (wg_size + g) f32 = 2,048 B/WG => KV R_t = min(98304/256,
+@@ -993,9 +1028,12 @@
+     double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
+     if (p68_profile_main())
+         std::printf("[P68PROF] kv tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+-                    "prologue_wi=%lld rope_wi=%lld opt_tile=%d\n", (int)R, (long long)rt,
++                    "prologue_wi=%lld rope_wi=%lld opt_tile=%d slm_cap_hw=%lld slm_cap_used=%lld "
++                    "slm_total=%lld\n", (int)R, (long long)rt,
+                     (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
+-                    (long long)(rt * 256), (long long)(rt * H), (int)opt_tile);
++                    (long long)(rt * 256), (long long)(rt * H), (int)opt_tile,
++                    (long long)slm_cap_hw, (long long)slm_cap,
++                    (long long)(rt * slm_prologue_per_wg));
+     if (static_cast<int64_t>(row_offset) + R > Sp) {
+         if (result) result->err = "kv: row_offset + R exceeds Sp";
+         return false;
+@@ -1180,7 +1218,10 @@
+     const int32_t fc1_combined = 2 * ffn;
+     const int32_t group = (cfg.convrot_group > 0) ? cfg.convrot_group : kConvrotGroup;
+     const int64_t cap = static_cast<int64_t>(kMaxWorkItemsPerLaunch);
+-    const int64_t slm_cap = kMaxSlmBytes;
++    // PHASE69: runtime per-WG SLM cap from the device + optional P69_MLP_SLM_CAP.
++    const int64_t p69_hw_slm_cap = p69_device_slm_cap(q);
++    const int64_t slm_cap_hw = std::min<int64_t>(static_cast<int64_t>(kMaxSlmBytes), p69_hw_slm_cap);
++    const int64_t slm_cap = p69_slm_budget(slm_cap_hw, "P69_MLP_SLM_CAP");
+     // PHASE68 (P68_OPT_TILE, default off): compact prologue (SLM (wg+g)*4 =
+     // 2,048 B/WG) and in-place-convrot epilogue (SLM (ffn+g)*4 = 58,368 B/WG,
+     // no second ffn-sized buffer) => MLP R_t = min(98304/256, 131072/58368) = 2
+@@ -1251,9 +1292,12 @@
+     double p68_alloc_ms = 0.0, p68_wait_ms = 0.0;
+     if (p68_profile_main())
+         std::printf("[P68PROF] mlp tile plan: R=%d rt=%lld tiles=%lld prologue_slm=%lld B/row "
+-                    "epilogue_slm=%lld B/row fc1_f32=%d opt_tile=%d\n", (int)R, (long long)rt,
++                    "epilogue_slm=%lld B/row fc1_f32=%d opt_tile=%d slm_cap_hw=%lld slm_cap_used=%lld "
++                    "slm_total=%lld\n", (int)R, (long long)rt,
+                     (long long)((R + rt - 1) / rt), (long long)slm_prologue_per_wg,
+-                    (long long)slm_epilogue_per_wg, (int)fc1_f32, (int)opt_tile);
++                    (long long)slm_epilogue_per_wg, (int)fc1_f32, (int)opt_tile,
++                    (long long)slm_cap_hw, (long long)slm_cap,
++                    (long long)(rt * std::max(slm_prologue_per_wg, slm_epilogue_per_wg)));
+     int64_t p68_g_hits0 = 0, p68_g_misses0 = 0, p68_g_entries0 = 0;
+     if (p68v) xpu_i8_gemm_stats(&p68_g_hits0, &p68_g_misses0, &p68_g_entries0);
+ 

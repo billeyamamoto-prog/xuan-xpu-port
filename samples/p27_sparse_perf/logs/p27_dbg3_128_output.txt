@@ -1,0 +1,22 @@
+q_blk_mean[0..3] = -0.11582 -0.05728 -0.03269 0.06069
+k_blk_mean[0..3] = 0.02109 0.08289 0.00754 0.04152
+proxy[h0 qb0]: -0.0339 0.0153 
+proxy[h0 qb1]: 0.0265 0.0591 
+expected proxy[qb0,kb0]=-0.03394
+expected proxy[qb0,kb1]=0.01534
+expected proxy[qb1,kb0]=0.02649
+expected proxy[qb1,kb1]=0.05920
+got nonzero=16384/16384 rms=7.6429e-02
+got[0]=-0.019409
+got[1]=0.044678
+got[2]=0.059814
+got[3]=0.021729
+got[4]=-0.104004
+got[5]=-0.062988
+got[6]=0.021606
+got[7]=0.036133
+stats ok=1 magic=31534158 xmx=2 scalar=0 slots=2 tail=0 kv=1 prep=1
+exact_cnt: 0 0 
+exact_idx first rows: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 
+raw nonzero at 3072: 827539800
+raw tail region (last 16 words): 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 

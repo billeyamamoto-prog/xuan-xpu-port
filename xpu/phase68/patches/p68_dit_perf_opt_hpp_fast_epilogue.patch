@@ -1,0 +1,24 @@
+--- a/include/xpu_dit_perf_opt/dit_perf_opt.hpp (p68b)
++++ b/include/xpu_dit_perf_opt/dit_perf_opt.hpp (p68c)
+@@ -659,6 +659,21 @@
+     int32_t row_offset, const __hip_bfloat16* /*gate*/,
+     int32_t R, int32_t K, int32_t group_size, float eps);
+ 
++// PHASE68c (P68_OPT_FAST=1, default OFF; reconcile bot-2 PHASE68-NOTES): "fast
++// epilogue" — SwiGLU row goes to caller-provided f32 sw_temp[rows, ffn] (global
++// USM), ConvRot uses only groupbuf[g] f32 SLM (~1 KB/WG at g=256), rowwise
++// max/quant read sw_temp.  Same arithmetic as the p68b compact / p67 epilogue.
++// SLM/row = g*4 = 1,024 B => MLP R_t limited by the prologue SLM only
++// (compact prologue: R_t=64).  NOT GPU-validated in Phase 68.
++sycl::event launch_fused_mlp_epilogue_tile_fast_f32in(
++    queue& q, const float* fc1_out, float* sw_temp,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
++sycl::event launch_fused_mlp_epilogue_tile_fast_bf16in(
++    queue& q, const __hip_bfloat16* fc1_out, float* sw_temp,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
++
+ // Fused final: modulate fp32 + linear proj [R,hidden]x[out_dim,hidden]
+ // -> f32 out [R,out_dim]. One work-item per output element.
+ // WI = R * out_dim (enforced <= 98,304).

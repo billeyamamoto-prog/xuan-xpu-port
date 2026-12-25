@@ -1,0 +1,11 @@
+Thu Dec 24 02:25:54 AM UTC 2026
+ 10:25:54 up 1 day, 17:45,  2 users,  load average: 0.40, 0.55, 0.57
+29
+6
+0
+open-webui Up 42 hours (healthy)
+artex-artex-gateway-1 Up 42 hours
+artex-artex-1 Up 42 hours
+artex-postgres-1 Up 42 hours (healthy)
+artex-docker-socket-proxy-1 Up 42 hours (healthy)
+juice-shop Up 42 hours

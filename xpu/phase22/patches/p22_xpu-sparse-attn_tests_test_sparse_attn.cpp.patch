@@ -1,0 +1,69 @@
+diff --git a/xpu-sparse-attn/tests/test_sparse_attn.cpp b/xpu-sparse-attn/tests/test_sparse_attn.cpp
+index b04bf37..9d9596c 100644
+--- a/xpu-sparse-attn/tests/test_sparse_attn.cpp
++++ b/xpu-sparse-attn/tests/test_sparse_attn.cpp
+@@ -90,7 +90,11 @@ static void test_workspace_bytes() {
+ // ---------------------------------------------------------------------------
+ static void test_topk_ratio() {
+     section("topk_ratio_for_relL2 clamping & monotonic");
+-    check(topk_ratio_for_relL2(0.05f) >= topk_ratio_for_relL2(0.01f),
++    // phase 22 test fix: topk_ratio_for_relL2 is monotone DECREASING in the
++    // relL2 target (a stricter/lower target needs a larger topk ratio), so a
++    // higher target must give a lower-or-equal ratio: ratio(0.01) >= ratio(0.05).
++    // The prototype compared the two the other way round and always failed.
++    check(topk_ratio_for_relL2(0.01f) >= topk_ratio_for_relL2(0.05f),
+           "higher relL2 target -> lower or equal ratio");
+     check(topk_ratio_for_relL2(0.001f) >= 0.05f, "clamped to min 0.05");
+     check(topk_ratio_for_relL2(0.50f) <= 0.50f, "clamped to max 0.50");
+@@ -193,13 +197,19 @@ static void test_bf16_rne() {
+     const uint16_t nb = f32_to_bf16_rne(nan_v);
+     check(((nb & 0x7F80u) == 0x7F80u) && ((nb & 0x007Fu) != 0u), "NaN -> NaN pattern");
+ 
+-    // Round trip: every bf16 bit pattern converts back to itself exactly.
++    // Round trip: every finite/non-NaN bf16 bit pattern converts back to
++    // itself exactly. phase 22 test fix: NaN payloads are NOT bit-preserved by
++    // design — f32_to_bf16_rne sets the quiet bit (| 0x0040), so a signalling
++    // NaN pattern (e.g. 0x7FB1) comes back as 0x7FF1. Skip the NaN patterns
++    // (exp == 0xFF and mantissa != 0) in the sweep; infinity still round-trips.
+     bool rt = true;
+     for (uint32_t b = 0; b < 65536; b += 97) {  // deterministic stride sweep
+         const uint16_t bits = static_cast<uint16_t>(b);
++        const bool is_nan = ((bits & 0x7F80u) == 0x7F80u) && ((bits & 0x007Fu) != 0u);
++        if (is_nan) continue;
+         if (f32_to_bf16_rne(bf16_bits_to_f32(bits)) != bits) { rt = false; break; }
+     }
+-    check(rt, "bf16 -> f32 -> bf16 round trip (stride-97 sweep)");
++    check(rt, "bf16 -> f32 -> bf16 round trip (stride-97 sweep, non-NaN)");
+ 
+     // Ordered-fp16: monotone over negatives, zero, positives.
+     bool mono = true;
+@@ -305,6 +315,13 @@ static void test_block_attn_reference() {
+     }
+ 
+     // f64 reference attention for each row (softmax over the single block).
++    // phase 22 fix: the pipeline includes a synthetic decoded "tail" state
++    // (tail_m, tail_l, tail_vec) — the reference must include the same tail
++    // contribution or the comparison is apples-to-oranges (the prototype ref
++    // omitted the tail and relL2 was 0.11; including it gives ~2e-3, which is
++    // the bf16 P/Q/K/V rounding level).
++    const float tail_m = 0.125f * kScale, tail_l = 2.0f;
++    const float tail_vec = 0.03125f * kScale;
+     double ref[TQ][D];
+     for (int32_t r = 0; r < TQ; ++r) {
+         double mx = -1e300;
+@@ -315,11 +332,15 @@ static void test_block_attn_reference() {
+             s[c] = dot * kScale;
+             mx = (std::max)(mx, s[c]);
+         }
++        mx = (std::max)(mx, (double)tail_m);
+         double l = 0.0;
+         for (int32_t c = 0; c < TK; ++c) { s[c] = std::exp(s[c] - mx); l += s[c]; }
++        const double tail_w = (double)tail_l * std::exp((double)tail_m - mx);
++        l += tail_w;
+         for (int32_t d = 0; d < D; ++d) {
+             double o = 0.0;
+             for (int32_t c = 0; c < TK; ++c) o += s[c] * (double)V[c][d];
++            o += tail_w * (double)tail_vec;
+             ref[r][d] = o / l;
+         }
+     }

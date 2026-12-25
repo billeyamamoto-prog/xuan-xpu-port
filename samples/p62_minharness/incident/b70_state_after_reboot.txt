@@ -1,0 +1,23 @@
+Fri Dec 25 04:55:27 AM UTC 2026
+ 12:55:27 up 1 min,  2 users,  load average: 0.32, 0.14, 0.05
+==== xpu-smi
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+==== counts
+resets=0
+oops=0
+oom=0
+zombies=0
+healthy=3
+==== mem
+29042
+==== reboot
+runlevel (to lvl 5)   7.0.0-43-generic Fri Dec 25 12:54   still running
+reboot   system boot  7.0.0-43-generic Fri Dec 25 12:54   still running
+runlevel (to lvl 5)   7.0.0-43-generic Tue Dec 22 16:40 - 12:54 (2+20:14)
+reboot   system boot  7.0.0-43-generic Tue Dec 22 16:40   still running
+==== ps
+no-qgemm
+==== p62tree
+ls: cannot access '/tmp/xuan-xpu-p62': No such file or directory

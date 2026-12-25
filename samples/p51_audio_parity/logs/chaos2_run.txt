@@ -1,0 +1,7 @@
+p13b_open h= 0
+base vs gold_out rel all 0.00383 audio 0.07298 video 0.00582
+flip100-all: vs base rel all 0.00024 audio 0.00179 video 0.00024 | vs gold audio 0.07299 video 0.00582
+flip100-audio: vs base rel all 0.00010 audio 0.00178 video 0.00018 | vs gold audio 0.07299 video 0.00582
+flip100-video: vs base rel all 0.00010 audio 0.00142 video 0.00024 | vs gold audio 0.07297 video 0.00582
+flip10-all: vs base rel all 0.00024 audio 0.00161 video 0.00023 | vs gold audio 0.07303 video 0.00582
+done b''

@@ -1,0 +1,22 @@
+Phase 34 build audit (B70, oneAPI 2026.2.1 icpx, dnnl 2026.1.1; /tmp/xuan-xpu-p34):
+  module = phase-33 snapshot + p34 patch (per-layer lifetime free + encode_video_f32 tiling)
+  scalar build objects:
+    icpx -fsycl -O3 -std=c++20 -I include -I src -c src/sycl_kernels.cpp          rc 0
+    icpx -fsycl -O3 -std=c++20 -I include -I src -c src/enc_planners.cpp          rc 0
+    icpx -fsycl -O3 -std=c++20 -I include -I src -c src/video_vae_encode_xpu.cpp  rc 0
+    link p34_gold_driver_scalar (+ smoke_video_encode_p34_scalar)                 rc 0
+  oneDNN build (ALL TUs compiled WITH -DXPU_VAE_USE_ONEDNN=1; dnnl include/lib 2026.1):
+    icpx -fsycl -O3 -std=c++20 -DXPU_VAE_USE_ONEDNN=1 ... -c src/sycl_kernels.cpp         rc 0
+    icpx -fsycl -O3 -std=c++20 -DXPU_VAE_USE_ONEDNN=1 ... -c src/enc_planners.cpp         rc 0
+    icpx -fsycl -O3 -std=c++20 -DXPU_VAE_USE_ONEDNN=1 ... -c src/video_vae_encode_xpu.cpp rc 0
+    icpx -fsycl -O3 -std=c++20 -DXPU_VAE_USE_ONEDNN=1 -I $DNNL/include -c src/onednn_conv3d.cpp rc 0
+    link p34_gold_driver_onednn (-ldnnl -Wl,-rpath,...)                             rc 0
+  (GOTCHA: without -DXPU_VAE_USE_ONEDNN=1 on video_vae_encode_xpu.cpp the launch_onednn_conv3d
+   call is compiled out -> the "onednn" binary silently runs the scalar path; first builds hit it.)
+  host CPU stub (g++ 13.3 -std=c++20 -O2 -I tests/cpu_sycl -I include -I src):
+    p33_pad_tests        RESULT pass=92 fail=0
+    p32_bounds_tests     RESULT pass=50 fail=0
+    shape_probe 17x64x64 -> out[48,5,4,4] layers=46 max_wi=8912896
+    p32_chunk_probe 17x64x64 -> launches=1645 total_wi=156,760,992 max_global=98304 over_cap=0
+  oneDNN path confirmed active on 17x32x32/17x64x64/17x272x256/17x512x768/39x512x768/17x1344x768
+  (e.g. 17x64x64: oneDNN warm 71.6 ms vs scalar 1364 ms; 17x32x32: 28.7 ms vs 378 ms).

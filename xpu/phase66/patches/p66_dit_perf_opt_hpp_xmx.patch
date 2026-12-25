@@ -1,0 +1,229 @@
+--- samples/p65_minharness/tree/dit_perf_opt.hpp
++++ samples/p66_minharness/tree/dit_perf_opt.hpp
+@@ -23,13 +23,16 @@
+ // No ComfyUI code copied; no private files/keys/personal data.
+ //
+ // PROTOTYPE: no DPC++ compiler / Arc B70 here; NOT compiled here. SYCL device
+-// bodies are scalar SYCL prototypes for fill-in on B70. Host C++20 reference
+-// compiles standalone with g++ -std=c++20. Label: "not compiled here".
++// bodies are parallel work-group + SLM reduction prototypes for fill-in on B70.
++// Host C++20 reference compiles standalone with g++ -std=c++20. Label:
++// "not compiled here".
+ //
+ // Safety rules: kernels see device pointers only; weights copied once via pinned
+ // staging; single kernel launch <= 98,304 work-items; SLM <= 131072 bytes per
+ // workgroup; workspace bounds checked before allocation; VRAM < 28 GiB target
+ // (weight-resident budget counted); fail-closed on any violation.
++// Fused toggles (use_fused_kv/use_mlp/use_final) default OFF: validated path
++// bit-identical. Enable only after B70 device-body compile + relL2 gate passes.
+ //
+ // H3 checkpoint constants (from src/p5_dit_run.cpp, public architecture facts):
+ //   HIDDEN=5376, HEADS=56, HDIM=128, INNER=HEADS*HDIM=7168,
+@@ -68,6 +71,32 @@
+ static constexpr size_t kVramBudgetBytes = 28ULL * 1024 * 1024 * 1024;  // 28 GiB
+ 
+ // ---------------------------------------------------------------------------
++// oneDNN/XMX int8 GEMM (validated p10/p5 dense path).
++//
++// Declared extern "C" so the fused module can call the oneDNN-backed
++// `xpu_i8_gemm_bf16` from `xpu/src/xpu_i8_gemm.cpp` WITHOUT modifying any
++// xpu/ file.  The definition lives in p10/p5 build (oneAPI oneDNN); this
++// module only provides the declaration.  On hosts without oneDNN the symbol
++// is unresolved but never referenced (fused toggles default off, and the
++// host preflight runs ref_* on host arrays only).
++//
++//   out[M,N] = bf16_rne( (a[M,K] int8  @  w[N,K] int8^T) * a_scale[M] * w_scale[N] )
++//   FP32 accumulation via XMX dot; single bf16 RNE output cast.
++//   w_scale_scalar==0 => w_scale is per-row [N]; !=0 => single f32 scalar.
++//   bias/res_scale optional (nullptr OK).
++// ---------------------------------------------------------------------------
++// PHASE66: a C linkage declaration cannot carry a SYCL type (it has no C
++// language linkage); the extern "C" is on the symbol itself, declared inside
++// namespace xpu_dit_perf_opt with C language linkage, exactly matching
++// xpu/src/xpu_i8_gemm.cpp's definition.
++extern "C" int xpu_i8_gemm_bf16(
++    const int8_t* a_i8, const int8_t* w_i8, const float* a_scale,
++    const float* w_scale, int w_scale_scalar, const float* bias,
++    const float* res_scale, void* out_bf16,
++    int64_t M, int64_t K, int64_t N,
++    sycl::queue* q, const char** impl_out);
++
++// ---------------------------------------------------------------------------
+ // H3 / MiniMax-H3 DiT dimension constants (public architecture facts, p5/p10)
+ // ---------------------------------------------------------------------------
+ 
+@@ -100,7 +129,9 @@
+     bool use_fused_mlp = false;              // fused MLP SwiGLU (fc1+SwiGLU+fc2+res)
+     bool use_fused_final = false;            // fused final layer (modulate+proj)
+     bool weight_resident = false;            // keep weights on device across runs
+-    bool use_xmx = false;                    // XMX joint_matrix fast path (B70 only)
++    bool use_xmx_gemm = true;                // use oneDNN/XMX int8 GEMM for fused GEMM
++                                             // (fast hardware path; requires oneDNN lib).
++                                             // false => scalar SYCL GEMM (slow, ref only).
+     bool pinned_staging_reuse = false;       // reuse pinned staging buffer across runs
+ 
+     int32_t chunk_rows = 8192;               // row chunk for long sequences (S=37,740)
+@@ -255,6 +286,20 @@
+     std::string err;
+     int64_t kernel_launches = 0;
+     double elapsed_ms = 0.0;
++    // PHASE66: count of SYCL-row launcher entries (prologue + RoPE launches;
++    // the oneDNN GEMM path is one xpu_i8_gemm_bf16 call per row tile and
++    // kMaxLaunchesGuard chunks per call, see xmx_rc) and the first non-zero
++    // xpu_i8_gemm_bf16 return code (0 = all GEMM calls succeeded).
++    int64_t rope_launches = 0;
++    int64_t xmx_gemm_calls = 0;
++    int xmx_rc = 0;
++    // PHASE66 (opt-in, P66_PROFILE=1 env): accumulated ms of the row-level
++    // stages (prologue SYCL / xmx GEMM / RoPE SYCL).  Zero when profiling off.
++    double prof_prologue_ms = 0.0;
++    double prof_gemm_ms = 0.0;
++    double prof_rope_ms = 0.0;
++    // PHASE66: oneDNN impl_info_str of the last GEMM primitive (for the log).
++    std::string gemm_impl;
+ };
+ 
+ bool launch_fused_kv_projection(
+@@ -298,6 +343,15 @@
+     std::string err;
+     int64_t kernel_launches = 0;
+     double elapsed_ms = 0.0;
++    // PHASE66: see FusedKvResult (prologue/epilogue SYCL launches; xmx GEMM
++    // calls and first rc; optional stage profile ms; last GEMM impl string).
++    int64_t epilogue_launches = 0;
++    int64_t xmx_gemm_calls = 0;
++    int xmx_rc = 0;
++    double prof_prologue_ms = 0.0;
++    double prof_gemm_ms = 0.0;
++    double prof_epilogue_ms = 0.0;
++    std::string gemm_impl;
+ };
+ 
+ bool launch_fused_mlp_swiglu(
+@@ -461,12 +515,15 @@
+ // int8 quant. REVIEW3 FIX (C5): the AdaLN tables are PER-ROW
+ // ([M,K], row = mod_row[row_offset + r]; mod_row < 0 -> quantized zeros),
+ // matching ref_kv_projection / ref_mlp_swiglu.
+-// PHASE60 (item 200): parallel body — one work-group per row, WG_SIZE=256
+-// work-items over K, WG SLM reduce.  WI = R * 256 (R <= 384 fits 98,304).
+-// SLM per WG: reduce[256] + rowbuf[K] + groupbuf[group] f32
+-// (K=5376,g=256 => 23,552 B <= 131,072).  P60-F1: the rowwise quant max is
+-// taken AFTER ConvRot (host ref order).
+-// gate param is retained for signature compatibility but unused (validated
++//
++// Parallelization: one work-group per row, WG_SIZE=256 work-items
++// parallelizing over K. RMSNorm sum-of-squares uses WG SLM reduce.
++// ConvRot butterfly runs in SLM per group. Quant is per-WI over its K chunk.
++//
++// WI = R * 256 (enforced <= 98,304 => R <= 384 per launch).
++// SLM per WG: reduce[256] + rowbuf[K] + groupbuf[g] f32.
++//   K=5376,g=256 => ~23.5 KB per WG <= 131,072.
++// gate param retained for signature compatibility but unused (validated
+ // path applies the gate to the attention output, not here).
+ sycl::event launch_fused_prologue_tile(
+     queue& q, const __hip_bfloat16* x, int8_t* qi8, float* qscale,
+@@ -477,21 +534,26 @@
+ 
+ // Fused qkv GEMM: int8 act [R,hidden] × int8 w [QKV_COMBINED,hidden] ->
+ // bf16 [R,QKV_COMBINED] (int64 accumulator, per-row/col scale).
+-// PHASE60: parallel body — one 64-WI sub-group per output element [r,n],
+-// strided int64 reduce over hidden + sycl::reduce(sub_group, plus<int64_t>);
+-// WI = R * QKV_COMBINED (R <= 4 fits 98,304).  SLM: none.  Wrapper cap is
+-// now the real max WI (P60-F6), not the old R*ceil(inner/8) contract cap.
++//
++// Parallelization: one work-group per output element [r,n], WG of 64
++// work-items parallel-reduces over hidden via sub_group. Each WI handles
++// ceil(hidden/64) elements, then sub_group reduce.
++//
++// WI = R * QKV_COMBINED (enforced <= 98,304 => R <= 4 at default dims).
++// SLM: none (sub_group reduce uses registers/hardware).
++
+ sycl::event launch_fused_qkv_gemm_tile(
+     queue& q, const int8_t* qi8, const float* qscale,
+     const int8_t* w_i8, const float* w_scale,
+     __hip_bfloat16* qkv_out, int32_t R, int32_t hidden, int32_t qkv_combined);
+ 
+ // QK RMSNorm + RoPE + gather to f16 K/V buffers (per chunk).
+-// WI = R * heads. SLM: none (cos/sin read from global). Head_dim must be
+-// >= kRotDim (split-half rotation reads d + kRotDim/2 within the head).
+-// PHASE60 (P60-F3): the rotation window is kRotDim=96 (not D=128); dims
+-// [48,96) are written by the d<half_rot pairing, dims >= 96 unchanged.
++// WI = R * heads (for R=4, heads=56 => 224 WIs; well under cap).
++// For large R, cap chunk_rows so R*heads <= 98,304.
++// SLM: none (cos/sin read from global). Head_dim must be >= kRotDim.
+ // qn/kn are the per-head QK norm weights ([head_dim] bf16 each).
++// PHASE66: q_out restored (the bot-2 header lost the q output parameter;
++// the wrapper call, the kernel and the harness all write q_out [R,inner]).
+ sycl::event launch_qk_rmsnorm_rope_gather_tile(
+     queue& q, const __hip_bfloat16* qkv, const float* cosf, const float* sinf,
+     const __hip_bfloat16* qn, const __hip_bfloat16* kn,
+@@ -501,10 +563,17 @@
+ // Fused SwiGLU: gate/up GEMM (shared act) -> silo(gate)*up -> ConvRot+quant
+ // (rowwise: scale=max/127, round-half-even, clamp +/-127) -> down_proj GEMM
+ // -> PURE delta (caller applies the gated residual).
+-// PHASE60: parallel body — one work-group per row, WG_SIZE=256 work-items
+-// over ffn (gate/up) and hidden (down).  WI = R * 256 (R <= 384 fits
+-// 98,304).  SLM per WG: swbuf[ffn] f32 + swq8[ffn] int8 + groupbuf[g] f32
+-// (~= 72,704 B at default ffn=14336,g=256 <= 131,072).
++//
++// FALLBACK / REFERENCE ONLY.  The fused MLP wrapper now uses the split
++// oneDNN/XMX path: fc1 GEMM via xpu_i8_gemm_bf16 + launch_fused_mlp_epilogue_tile
++// (SwiGLU+ConvRot+quant) + fc2 GEMM via xpu_i8_gemm_bf16.  This kernel keeps
++// the validated scalar semantics for parity comparison and is not called by
++// the wrapper when use_xmx_gemm=true.
++// Parallelization: one work-group per row, WG_SIZE=256 work-items
++// parallelizing over ffn (gate/up) and hidden (down).
++// WI = R * 256 (enforced <= 98,304 => R <= 384 per launch).
++// SLM per WG: swbuf[ffn] + swq8[ffn] + groupbuf[g] (~=115.7 KB at default
++// ffn=14336,g=256 <= 131,072).
+ sycl::event launch_fused_mlp_swiglu_tile(
+     queue& q, const int8_t* act_i8, const float* act_scale,
+     const int8_t* w_gate, const float* w_gate_scale,
+@@ -513,9 +582,23 @@
+     const __hip_bfloat16* /*x_residual*/, __hip_bfloat16* out,
+     int32_t R, int32_t hidden, int32_t ffn, int32_t group_size);
+ 
++// Fused MLP epilogue: SwiGLU + ConvRot + rowwise int8 quant.
++// Input:  fc1_out [rows, 2*ffn] bf16  (gate=[0,ffn), up=[ffn,2*ffn))
++// Output: sq8   [rows, ffn]   int8   (quantized SwiGLU+ConvRot)
++//         sq_scale [rows]     f32    (rowwise quant scale)
++// Called after fc1 GEMM (oneDNN/XMX) and before fc2 GEMM.
++// Parallelization: 1 WG per row, WG_SIZE=256 parallelizing over ffn.
++// WI = rows * 256 (enforced <= 98,304 => rows <= 384 per launch).
++// SLM per WG: swbuf[ffn] f32 + sqbuf[ffn] f32 + groupbuf[g] f32
++//   ffn=14336,g=256 => ~115.7 KB <= 131,072.
++sycl::event launch_fused_mlp_epilogue_tile(
++    queue& q, const __hip_bfloat16* fc1_out,
++    int8_t* sq8_out, float* sq_scale_out,
++    int32_t rows, int32_t hidden, int32_t ffn, int32_t group_size);
++
+ // Fused final: modulate fp32 + linear proj [R,hidden]x[out_dim,hidden]
+ // -> f32 out [R,out_dim]. One work-item per output element.
+-// PHASE60: WI = R * out_dim (wrapper cap checked).
++// WI = R * out_dim (enforced <= 98,304).
+ sycl::event launch_fused_final_tile(
+     queue& q, const float* x_f32, const float* mod_w, const float* mod_b,
+     const float* proj_w, const float* proj_b, float* out_f32,
+@@ -524,8 +607,11 @@
+ // Fused final modulate+linear: bf16 x [rows,hidden] -> f32 mod_out [rows,
+ // hidden] via exact bf16 RMSNorm+AdaLN modulate (matches
+ // launch_final_modulate / ref_final_modulate_linear).
+-// PHASE60: parallel body — one WG/row, WG_SIZE=256, SLM reduce for rstd.
+-// WI = rows * 256 (rows <= 384 fits 98,304); SLM per WG = reduce[256] 1 KB.
++//
++// Parallelization: one work-group per row, WG_SIZE=256. RMSNorm
++// sum-of-squares parallel-reduced over hidden via WG SLM.
++// WI = rows * 256 (enforced <= 98,304 => rows <= 384).
++// SLM per WG: reduce[256] f32 = 1 KB.
+ sycl::event launch_fused_final_modulate_linear(
+     queue& q, const __hip_bfloat16* x, const __hip_bfloat16* norm_w,
+     const float* raw_adaln, const int32_t* final_mod_row,
+@@ -533,7 +619,7 @@
+ 
+ // Fused final gather+linear: gather mod_buf rows via dlist -> fp32 linear
+ // [n, hidden] x [OUT, hidden] -> [n, OUT]. One work-item per output element.
+-// PHASE60: WI = n * OUT (wrapper cap checked).
++// WI = n * OUT (enforced <= 98,304).
+ sycl::event launch_fused_final_gather_linear(
+     queue& q, const float* mod_buf, const int32_t* dlist,
+     int32_t base, int32_t n, int32_t hidden, const float* wt,

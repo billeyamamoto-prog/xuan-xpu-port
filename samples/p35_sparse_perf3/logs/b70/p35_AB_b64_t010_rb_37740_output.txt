@@ -1,0 +1,17 @@
+device=Intel(R) Arc(TM) Pro B70 Graphics
+device global_mem=30.30 GiB local_mem_size=131072 max_wg=1024
+shape mode=xmx S=37740 H=32 D=128 topk=0.100 iter=2
+knobs req: kv_mode=1 sel_mode=0 slot_grouping=0 slots_per_wg=1 block_kv=64 reblock=1
+effective block_kv=64 (requested 64)
+budget NQ=590 NK=590 topk_eff=59 qkv_each=0.288 GiB (x4=QKV+out) ws=0.6260 GiB total=1.778 GiB (5.9% of 30.30 GiB)
+cfg: xmx_available=1 kv_staged_expected=1 slm_needed_staged=131072 version=0
+warmup_ms=993.730 (first launch incl. JIT)
+TIMING prep_ms min=464.154 med=536.423 mean=500.288 | fused_ms min=565.132 med=566.165 mean=565.649 | total_ms min=1029.286 med=1102.588 mean=1065.937 n=2
+stats ok=1 magic=0x31534158 xmx_blocks=1112239 scalar_blocks=1681 slots_done=18880 tail_blocks=10025280 kv_staged=0 prep_mode=1
+stats2 kv_mode_used=1 sel_mode_used=0 grouping_used=0 slots_per_wg_used=1 kv_fresh_stages=0 kv_reuse_blocks=0 block_iters=1113920
+stats3 block_kv_used=64 reblock_on=1 overlap_pm=3519331 samples=18848 (overlap=18.67%) span_pm=18347691 (avg=97.3% of NK) span_orig_pm=18512132 (avg=98.2%) selected_tokens=71257260 tail_tokens=641617920
+stats_expect35 xmx+scalar=1113920 selected_tokens=71257260 block_iters=1113920 (single-slot: ==xmx+scalar)
+stats_expect xmx+scalar=1113920 vs slots*topk_eff=1113920; slots_done=18880 vs H*NQ=18880
+exact_cnt n=18880 sum=1113920 min=59 max=59 nonzero=18880 arg_topk_eff=59
+finite=yes nonfinite=0 zero=1 nonzero=154583039 rms=1.0360e-03
+RESULT mode=xmx S=37740 H=32 D=128 topk=0.100 kv=1 sel=0 grp=0 spw=1 bkv_req=64 bkv_eff=64 reblock=1 total_ms(med)=1102.588 prep_ms(med)=536.423 fused_ms(med)=566.165 finite=yes

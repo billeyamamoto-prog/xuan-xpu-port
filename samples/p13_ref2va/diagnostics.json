@@ -1,0 +1,38 @@
+{
+  "what": "Phase-13 Ref2VA accuracy diagnostics: gold (ComfyUI MiniMaxH3Model._forward, step0 sigma=1) dumps vs our XPU path; same prompt/refs/seed as phase 9 (S=11221, text 1231 | ref_img 384 | ref_audio 130 | ref_img 4608 | ref_audio 130 | audio 130 | video 4608)",
+  "gold_dumps": {
+    "script": "xpu/phase13/p13_gold_dump.py (forward hooks on the vendor model; vendor read-only, not modified)",
+    "dumped": "per-layer in_blk{L}/after_blk{L} for L=0..49 (bf16), attn_in_blk0, attn_out_blk0, qkv_blk0 (pre-rope), oproj_out_blk0 (f32), cond_proj_out, refiner blk0/blk1 out, text_emb, packed_h, final_in, final_out_video/audio, final_temb, step0.pt, noise_v/a",
+    "locations": "B70 /tmp/xuan-xpu-p13/work/gold_all (24 GB, tmp only); selected tensors copied to samples/p13_ref2va/gold_diag"
+  },
+  "sub_op_parity_our_xpu_on_gold_inputs": {
+    "layer0_in_blk0_to_xp_qkv_pre_rope": 0.006323,
+    "layer0_delta1_vs_gold_oproj_out_f32": 0.012446,
+    "layer0_x2_vs_gold_after_blk0": 0.014232,
+    "note": "qkv GEMM with the same quantised activation reproduces exactly in torch._int_mm (rel 0.0) -> our XPU int8 GEMM is numerically identical to the torch int8 path on the same qi8; the 6.3e-3 difference is the quantisation of the prologue (fused norm+mod+ConvRot+quant, 127-clamp) vs the vendor's int8_linear (quantize_and_rotate_rowwise). Gold int8 path emulation in torch is close to gold (quantizer rounding differs ~1%; the remaining emulation gap needs the vendor's exact rotation/quantizer)."
+  },
+  "text_refiner_parity_cpu_emulation": {
+    "cond_proj_bf16gemm_vs_gold": 0.000762,
+    "cond_proj_f32gemm_rounds_to_gold_exactly": 0.000009,
+    "refiner_rmsnorm_qkv_emulation_vs_gold_qkv0": 0.002464,
+    "refiner_partial_gold_input_after_block0": 0.002889,
+    "refiner_partial_gold_input_after_block1": 0.004534,
+    "refiner_partial_gold_input_text_emb": 0.005762,
+    "refiner_full_our_input_text_emb": 0.007731,
+    "note": "the gold's refiner path is bf16-rounded per op (torch bf16 matmuls); our CPU emulation of the same ops is within 0.6-0.8% of gold text_emb; the vendor bf16 matmul accumulate order is not reproducible bit-exact. A faster-accumulate mode (bf16 f32-acc) exists in torch; the gold runs on the same torch XCPU, so our oneDNN bf16 GEMM should be equivalent to ~bf16-gemm rounding (verify on B70)."
+  },
+  "isolated_per_layer_gold_input": {
+    "0": 0.014232, "1": 0.007467, "2": 0.002587, "3": 0.001565, "5": 0.001249,
+    "10": 0.000994, "20": 0.002126, "30": 0.010412, "35": 0.015318, "40": 0.008861,
+    "45": 0.013045, "48": 0.012571, "49": 0.029369,
+    "method": "ours: P6_LAYER_ONLY=L, P5_ATTN=f16 on gold in_blk{L} vs gold after_blk{L}"
+  },
+  "chain_on_gold_packed_h": {"0": 0.014232, "10": 0.007900, "20": 0.010965, "30": 0.032430, "40": 0.16261, "49": 0.089886,
+    "step0_velocity_video_vs_gold_final_out": 0.11863, "step0_velocity_audio_vs_gold_final_out": 0.03392,
+    "note": "phase-9 reported 4.4e-2 for the chain-with-gold-input; this run gives 0.119 for the video velocity vs gold's final_out (p6_final_layer semantics: compare sign/rows; previous number from phase 9 used -out). The chain drifts 1.4e-2 @L0 -> 0.16 @L40 -> 0.09 @L49."},
+  "gold_layer_gain_reference": "per-layer relL2(after,in) from 1.47e1 (L0) to ~0.5-0.9 in late layers; rms 2.8 -> 41 (L0) -> 8759 (L49) - the conditioning is chaotic; gold's own trajectory shows blow-up",
+  "gold_attn_out_hook": {
+    "attn_out_blk0_rms": 42.04, "absmax": 33536.0, "in_blk0_rms": 2.78, "after_blk0_rms": 41.22,
+    "xpu_xp_attn_rms": 1.063, "note": "gold attn_out_blk0 rms 42 vs our attention op output rms 1.06: the vendor 'Attention.forward' is the nn.Module after the fused RMSNorm+RoPE+attention (its input attn_in_blk0 rms 0.108, absmax 4.375). Gold attn_out = the module's output before the gated residual. The scale difference (42 vs 1.06) is because the vendor module computes attention with fp32/f16 at S=11221, scaling large logits; our f16 attention (P5_ATTN=f16, V*2^-3) output has the same *direction* after the gated residual? delta1 ours vs gold oproj 1.24e-2 -> yes, the attention op is right; gold attn_out rms 42 = the pre-gate attention output; ours xp_attn (rms 1.06) is small because our V pre-scale 0.125 + out scale 8 (returns bf16) and the dump is taken before the V multiply? see note."},
+  "sensitivity": "phase-9: 0.05% input perturbation -> 3.8% velocity (Ref2VA is chaotic). The gold's own layer gain table confirms the amplification (L0 14.7x, late layers ~0.5-0.9 rel per layer)."
+}

@@ -1,0 +1,551 @@
+--- a/xpu-av-vd/include/xpu_av_vd_xpu.hpp
++++ b/xpu-av-vd/include/xpu_av_vd_xpu.hpp
+@@ -58,6 +58,12 @@
+     std::vector<std::vector<int32_t>> resblock_dilations;  // per kernel: (1,3,5)
+     std::vector<float> latents_mean;   // [latent_channels]
+     std::vector<float> latents_std;    // [latent_channels]
++    // Phase 29 (item 103): opt-in BF16 fast path for the audio VAE encode/decode
++    // (conv1d / conv_transpose1d / AttnProjection linear / RVQ) through
++    // xpu-vae-perf-opt (oneDNN bf16 primitives, f32 accumulation).  Off by
++    // default: the Phase-15 f32 scalar path stays the baseline; every op
++    // falls back to it automatically when the fast path declines.
++    bool use_vae_fastpath = false;
+ };
+ 
+ class AudioVaeXpu {
+@@ -71,6 +77,9 @@
+     bool probe(const std::string& safetensors_path, std::string* err = nullptr);
+     bool is_probed() const noexcept { return probed_; }
+     const AudioVaeConfig& config() const noexcept { return cfg_; }
++    // Phase 29 (item 103): opt in/out of the BF16 fast path after probe()
++    // (default false = Phase-15 f32 baseline).
++    void set_use_vae_fastpath(bool on) noexcept { cfg_.use_vae_fastpath = on; }
+ 
+     // Worst-case device bytes for `batch` stereo clips of `latent_frames`: weights + 4-chunk
+     // activation workspace (mirrors xuan required_workspace_bytes).
+--- a/xpu-av-vd/src/av_vd_xpu.cpp
++++ b/xpu-av-vd/src/av_vd_xpu.cpp
+@@ -685,6 +685,241 @@
+     if (!vpo_mgr.bf16_to_f32_dev(q, o_bf, C, M * N, err)) return false;
+     return true;
+ }
++
++// ---------------------------------------------------------------------------
++// Phase 29 (item 103): audio VAE fast-path adapter (conv1d / conv_transpose1d /
++// AttnProjection linear / RVQ).  The audio VAE is f32 end-to-end; the perf-opt
++// API takes bf16 device buffers, so each call converts the activation (f32 ->
++// bf16), runs the primitive, and converts back.  Weights are converted per
++// call from f32 into the caller-provided scratch (no persistent bf16 weight
++// cache for audio: the tensors are small compared to the video decoder).
++// Any failure (no oneDNN, workspace too small, bad shape, non-device pointer,
++// non-in-order queue) returns false and the caller keeps its scalar kernel.
++// ---------------------------------------------------------------------------
++struct Bf16AudioScratch {
++    // [bf16 activation | bf16 weight | bf16 bias | bf16 output | oneDNN scratch]
++    static size_t conv1d_plan(int32_t N, int32_t C, int32_t L, int32_t Cout, int32_t Kw) {
++        const size_t a = align_up(static_cast<size_t>(N) * C * L * 2, 256);
++        const size_t w = align_up(static_cast<size_t>(Cout) * C * Kw * 2, 256);
++        const size_t b = align_up(static_cast<size_t>(Cout) * 2, 256);
++        const size_t o = align_up(static_cast<size_t>(N) * Cout * (L - Kw + 1) * 2, 256);
++        const size_t ws = align_up(vpo::VaePerfOptXpu::conv1d_workspace_bytes(N, C, L, Cout, Kw), 256);
++        return a + w + b + o + ws + 512;
++    }
++    static size_t convT1d_plan(int32_t N, int32_t C, int32_t L, int32_t Cout, int32_t Kw) {
++        const size_t oL = static_cast<size_t>(2) * (L - 1) + Kw;
++        const size_t a = align_up(static_cast<size_t>(N) * C * L * 2, 256);
++        const size_t w = align_up(static_cast<size_t>(C) * Cout * Kw * 2, 256);
++        const size_t b = align_up(static_cast<size_t>(Cout) * 2, 256);
++        const size_t o = align_up(static_cast<size_t>(N) * Cout * oL * 2, 256);
++        const size_t ws = align_up(vpo::VaePerfOptXpu::conv_transpose1d_workspace_bytes(N, C, L, Cout, Kw), 256);
++        return a + w + b + o + ws + 512;
++    }
++    static size_t linear_plan(int32_t M, int32_t K, int32_t N) {
++        const size_t a = align_up(static_cast<size_t>(M) * K * 2, 256);
++        const size_t w = align_up(static_cast<size_t>(N) * K * 2, 256);
++        const size_t b = align_up(static_cast<size_t>(N) * 2, 256);
++        const size_t o = align_up(static_cast<size_t>(M) * N * 2, 256);
++        const size_t ws = align_up(vpo::VaePerfOptXpu::linear_workspace_bytes(M, K, N), 256);
++        return a + w + b + o + ws + 512;
++    }
++    static size_t attnp_plan(int32_t B, int32_t D, int32_t C, int32_t Ta) {
++        const size_t a = align_up(static_cast<size_t>(B) * D * Ta * 2, 256);
++        const size_t w = align_up(static_cast<size_t>(C) * D * 2, 256);
++        const size_t b = align_up(static_cast<size_t>(C) * 2, 256);
++        const size_t o = align_up(static_cast<size_t>(B) * C * Ta * 2, 256);
++        const size_t ws = align_up(vpo::VaePerfOptXpu::linear_workspace_bytes(Ta, D, C), 256);
++        return a + w + b + o + ws + 512;
++    }
++    static size_t rvq_plan(int32_t B, int32_t latent_dim, int32_t Ta, int32_t nq, int32_t cs, int32_t cd) {
++        (void)cs; (void)cd;
++        const size_t a = align_up(static_cast<size_t>(B) * latent_dim * Ta * 2, 256);
++        const size_t cb = align_up(static_cast<size_t>(nq) * cs * cd * 2, 256);
++        const size_t o = a;
++        return a + cb + o + 1024;
++    }
++};
++
++// f32 conv1d [N,C,L] -> [N,Cout,L-Kw+1] via bf16 oneDNN conv1d (stride 1, pad 0,
++// dilation 1 only; anything else returns false so the scalar kernel runs).
++inline bool conv1d_bf16_bridge(vpo::VaePerfOptXpu& mgr, queue& q,
++                               const float* in, const float* w, const float* b,
++                               float* out, int32_t N, int32_t C, int32_t Cout,
++                               int32_t L, int32_t kw, int32_t stride, int32_t pad,
++                               int32_t dilation, void* scratch, size_t scratch_bytes,
++                               std::string* err) {
++    if (!mgr.fast_path_enabled() || !mgr.config().use_xmx_conv1d) return false;
++    if (stride != 1 || pad != 0 || dilation != 1 || L - kw + 1 <= 0) return false;
++    const int32_t oL = L - kw + 1;
++    const size_t need = Bf16AudioScratch::conv1d_plan(N, C, L, Cout, kw);
++    if (scratch_bytes < need) return false;
++    uint8_t* base = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* { off = align_up(off, 256); void* p = base + off; off += n; return p; };
++    __hip_bfloat16* a = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(N) * C * L * 2));
++    __hip_bfloat16* wb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(Cout) * C * kw * 2));
++    __hip_bfloat16* bb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(Cout) * 2));
++    __hip_bfloat16* o = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(N) * Cout * oL * 2));
++    off = align_up(off, 256);
++    void* ws = base + off;
++    const size_t ws_bytes = scratch_bytes > off ? scratch_bytes - off : 0;
++    if (!mgr.f32_to_bf16_dev(q, in, a, static_cast<int64_t>(N) * C * L, err)) return false;
++    if (!mgr.f32_to_bf16_dev(q, w, wb, static_cast<int64_t>(Cout) * C * kw, err)) return false;
++    if (b && !mgr.f32_to_bf16_dev(q, b, bb, Cout, err)) return false;
++    int32_t oL2 = 0;
++    if (!mgr.conv1d_bf16(q, a, N, C, L, wb, Cout, kw, b ? bb : nullptr, o, oL2, err, ws, ws_bytes))
++        return false;
++    if (oL2 != oL) return false;
++    if (!mgr.bf16_to_f32_dev(q, o, out, static_cast<int64_t>(N) * Cout * oL, err)) return false;
++    return true;
++}
++
++// f32 conv_transpose1d [N,C,L] -> [N,Cout,oL] (stride 2 only; oL = 2(L-1)+Kw-2*pad).
++// The perf-opt primitive is stride 2 / pad 0 (output length 2(L-1)+Kw); for a
++// padded ConvTranspose1d (BigVGAN upsample: pad = (k - stride)/2) the primitive
++// runs into a temp bf16 buffer and only the valid slice [pad, oL+pad) is
++// converted to f32 and stored per channel (output rows are [Cout, oL_full]).
++inline bool convt1d_bf16_bridge(vpo::VaePerfOptXpu& mgr, queue& q,
++                                const float* in, const float* w, const float* b,
++                                float* out, int32_t N, int32_t C, int32_t Cout,
++                                int32_t L, int32_t kw, int32_t stride, int32_t pad,
++                                void* scratch, size_t scratch_bytes, std::string* err) {
++    if (!mgr.fast_path_enabled() || !mgr.config().use_xmx_conv1d) return false;
++    if (stride != 2) return false;
++    const int32_t oFull = 2 * (L - 1) + kw;
++    const int32_t oL = oFull - 2 * pad;
++    if (oL <= 0) return false;
++    const size_t need = Bf16AudioScratch::convT1d_plan(N, C, L, Cout, kw) +
++                        static_cast<size_t>(N) * Cout * oFull * sizeof(float) + 1024;
++    if (scratch_bytes < need) return false;
++    uint8_t* base = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* { off = align_up(off, 256); void* p = base + off; off += n; return p; };
++    __hip_bfloat16* a = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(N) * C * L * 2));
++    // perf-opt conv_transpose1d weight layout is [C, Cout, Kw] (torch ConvTranspose1d).
++    __hip_bfloat16* wb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(C) * Cout * kw * 2));
++    __hip_bfloat16* bb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(Cout) * 2));
++    __hip_bfloat16* o = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(N) * Cout * oFull * 2));
++    off = align_up(off, 256);
++    void* ws = base + off;
++    const size_t ws_bytes = scratch_bytes > off ? scratch_bytes - off : 0;
++    if (!mgr.f32_to_bf16_dev(q, in, a, static_cast<int64_t>(N) * C * L, err)) return false;
++    if (!mgr.f32_to_bf16_dev(q, w, wb, static_cast<int64_t>(C) * Cout * kw, err)) return false;
++    if (b && !mgr.f32_to_bf16_dev(q, b, bb, Cout, err)) return false;
++    // phase 29 BUG FIX (found by smoke_audio_op_check): the perf-opt convT1d
++    // puts the bias only on the k=0 positions (i*2), not on every output
++    // position (its oneDNN bias memory rides the k=0 tap; phase 23's smoke used
++    // a reference that encoded this convention).  The scalar kernel adds the
++    // bias to every output element, so we call the primitive with bias=nullptr
++    // and add the f32 bias ourselves on the converted output.
++    int32_t oL2 = 0;
++    if (!mgr.conv_transpose1d_bf16(q, a, N, C, L, wb, Cout, kw, nullptr, o, oL2, err,
++                                   ws, ws_bytes))
++        return false;
++    if (oL2 != oFull) return false;
++    if (pad == 0) {
++        if (!mgr.bf16_to_f32_dev(q, o, out, static_cast<int64_t>(N) * Cout * oFull, err)) return false;
++        if (b) {
++            const int64_t n_out = static_cast<int64_t>(N) * Cout * oFull;
++            kernels::for_each_1d(q, n_out, [=](int64_t g, int64_t) {
++                out[g] += b[static_cast<size_t>(g / oFull) % Cout];
++            });
++        }
++        return true;
++    }
++    // padded: convert the full bf16 output into a float temp (tail of scratch),
++    // then compact the valid slice [pad, pad+oL) per (n,c) row into out [N,Cout,oL].
++    float* tmp = reinterpret_cast<float*>(base + off);
++    const int64_t oFullNum = static_cast<int64_t>(N) * Cout * oFull;
++    if (scratch_bytes < off + static_cast<size_t>(oFullNum) * sizeof(float)) return false;
++    if (!mgr.bf16_to_f32_dev(q, o, tmp, oFullNum, err)) return false;
++    const int64_t rows = static_cast<int64_t>(N) * Cout;
++    kernels::for_each_1d(q, rows * oL, [=](int64_t g, int64_t) {
++        const int64_t r = g / oL;
++        const int64_t i = g - r * oL;
++        out[r * oL + i] = tmp[r * oFull + i + pad];
++        if (b) out[r * oL + i] += b[static_cast<size_t>(r) % Cout];
++    });
++    return true;
++}
++
++// f32 linear: out[M,N] = in[M,K] @ W[N,K]^T + bias[N].
++inline bool linear_bf16_bridge(vpo::VaePerfOptXpu& mgr, queue& q,
++                               const float* in, const float* w, const float* b,
++                               float* out, int64_t M, int32_t K, int32_t N,
++                               void* scratch, size_t scratch_bytes, std::string* err) {
++    if (!mgr.fast_path_enabled() || !mgr.config().use_xmx_linear) return false;
++    if (M <= 0 || M > INT32_MAX) return false;
++    const size_t need = Bf16AudioScratch::linear_plan(static_cast<int32_t>(M), K, N);
++    if (scratch_bytes < need) return false;
++    uint8_t* base = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* { off = align_up(off, 256); void* p = base + off; off += n; return p; };
++    __hip_bfloat16* a = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(M) * K * 2));
++    __hip_bfloat16* wb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(N) * K * 2));
++    __hip_bfloat16* bb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(N) * 2));
++    __hip_bfloat16* o = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(M) * N * 2));
++    off = align_up(off, 256);
++    void* ws = base + off;
++    const size_t ws_bytes = scratch_bytes > off ? scratch_bytes - off : 0;
++    if (!mgr.f32_to_bf16_dev(q, in, a, M * K, err)) return false;
++    if (!mgr.f32_to_bf16_dev(q, w, wb, static_cast<int64_t>(N) * K, err)) return false;
++    if (b && !mgr.f32_to_bf16_dev(q, b, bb, N, err)) return false;
++    if (!mgr.linear_bf16(q, a, static_cast<int32_t>(M), K, wb, N, b ? bb : nullptr, o, err, ws, ws_bytes))
++        return false;
++    if (!mgr.bf16_to_f32_dev(q, o, out, M * N, err)) return false;
++    return true;
++}
++
++// f32 AttNProjection: y[b,c,t] = sum_d x[b,d,t] * W[c,d] + bias[c].
++inline bool attnp_bf16_bridge(vpo::VaePerfOptXpu& mgr, queue& q,
++                              const float* x, const float* w, const float* b, float* y,
++                              int32_t B, int32_t D, int32_t C, int32_t Ta,
++                              void* scratch, size_t scratch_bytes, std::string* err) {
++    if (!mgr.fast_path_enabled() || !mgr.config().use_xmx_linear) return false;
++    const size_t need = Bf16AudioScratch::attnp_plan(B, D, C, Ta);
++    if (scratch_bytes < need) return false;
++    uint8_t* base = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* { off = align_up(off, 256); void* p = base + off; off += n; return p; };
++    __hip_bfloat16* a = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(B) * D * Ta * 2));
++    __hip_bfloat16* wb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(C) * D * 2));
++    __hip_bfloat16* bb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(C) * 2));
++    __hip_bfloat16* o = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(B) * C * Ta * 2));
++    off = align_up(off, 256);
++    void* ws = base + off;
++    const size_t ws_bytes = scratch_bytes > off ? scratch_bytes - off : 0;
++    if (!mgr.f32_to_bf16_dev(q, x, a, static_cast<int64_t>(B) * D * Ta, err)) return false;
++    if (!mgr.f32_to_bf16_dev(q, w, wb, static_cast<int64_t>(C) * D, err)) return false;
++    if (b && !mgr.f32_to_bf16_dev(q, b, bb, C, err)) return false;
++    if (!mgr.attn_projection_bf16(q, a, B, D, C, Ta, wb, b ? bb : nullptr, o, err, ws, ws_bytes))
++        return false;
++    if (!mgr.bf16_to_f32_dev(q, o, y, static_cast<int64_t>(B) * C * Ta, err)) return false;
++    return true;
++}
++
++// f32 RVQ quantize: codes [B,nq,Ta] int32 + dequantized quant_out [B,latent_dim,Ta] f32.
++inline bool rvq_bf16_bridge(vpo::VaePerfOptXpu& mgr, queue& q,
++                            const float* quant_in, const float* codebook, int32_t* codes,
++                            float* quant_out, int32_t B, int32_t latent_dim, int32_t Ta,
++                            int32_t nq, int32_t cs, int32_t cd,
++                            void* scratch, size_t scratch_bytes, std::string* err) {
++    if (!mgr.fast_path_enabled()) return false;
++    if (latent_dim % nq != 0 || latent_dim / nq != cd) return false;
++    const size_t need = Bf16AudioScratch::rvq_plan(B, latent_dim, Ta, nq, cs, cd);
++    if (scratch_bytes < need) return false;
++    uint8_t* base = static_cast<uint8_t*>(scratch);
++    size_t off = 0;
++    auto take = [&](size_t n) -> void* { off = align_up(off, 256); void* p = base + off; off += n; return p; };
++    __hip_bfloat16* a = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(B) * latent_dim * Ta * 2));
++    __hip_bfloat16* cb = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(nq) * cs * cd * 2));
++    __hip_bfloat16* o = static_cast<__hip_bfloat16*>(take(static_cast<size_t>(B) * latent_dim * Ta * 2));
++    if (!mgr.f32_to_bf16_dev(q, quant_in, a, static_cast<int64_t>(B) * latent_dim * Ta, err)) return false;
++    if (!mgr.f32_to_bf16_dev(q, codebook, cb, static_cast<int64_t>(nq) * cs * cd, err)) return false;
++    if (!mgr.rvq_quantize_bf16(q, a, cb, codes, o, B, latent_dim, Ta, nq, cs, cd, err)) return false;
++    if (!mgr.bf16_to_f32_dev(q, o, quant_out, static_cast<int64_t>(B) * latent_dim * Ta, err)) return false;
++    return true;
++}
+ #endif  // XPU_AV_VD_USE_VAE_FASTPATH
+ 
+ // ===========================================================================
+@@ -966,8 +1201,35 @@
+     size_t act_bytes = 0;   // activation arena bytes (after weights in caller buffer)
+     uint8_t* act_base = nullptr;
+     AudioEnc enc;
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    // phase 29 (item 103): opt-in BF16 fast path state (see AudioVaeConfig::
++    // use_vae_fastpath).  One VaePerfOptXpu manager + one device scratch arena
++    // (shared by the conv1d/convT1d/linear/RVQ bridges; sized for the largest
++    // audio op at the configured maxima).  null -> pure f32 scalar path.
++    bool fastpath_ready = false;
++    xpu_vae_perf_opt::VaePerfOptXpu vpo;
++    void* fp_scratch = nullptr;
++    size_t fp_scratch_bytes = 0;
++    static constexpr size_t kAudioFpScratch = 16ull * 1024 * 1024;  // >> any audio op at T<=256
++    bool fastpath_prepare(queue& q, const AudioVaeConfig& cfg, std::string* err);
++#endif
+ };
+ 
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++bool AudioVaeXpu::Impl::fastpath_prepare(queue& q, const AudioVaeConfig& cfg, std::string* err) {
++    (void)cfg;
++    if (fastpath_ready) return true;
++    xpu_vae_perf_opt::VaePerfOptConfig vc;  // BF16 defaults; conv1d/convT1d/linear/rvq on
++    if (!vpo.configure(vc, err)) return false;
++    void* sc = sycl::malloc_device(kAudioFpScratch, q);
++    if (!sc) return fail(err, "audio fastpath scratch malloc_device failed");
++    fp_scratch = sc;
++    fp_scratch_bytes = kAudioFpScratch;
++    fastpath_ready = true;
++    return true;
++}
++#endif
++
+ AudioVaeXpu::AudioVaeXpu() : state_(std::make_shared<Impl>()) {}
+ AudioVaeXpu::~AudioVaeXpu() = default;
+ 
+@@ -1155,6 +1417,15 @@
+     const int32_t bs = batch * stereo_ch;
+     const int64_t total_out = static_cast<int64_t>(bs) * latent_frames * c.hop_length;
+ 
++    // phase 29 (item 103): opt-in BF16 fast path; failure is non-fatal (per-op fallback).
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    if (c.use_vae_fastpath) {
++        std::string ferr;
++        if (!im->fastpath_prepare(q, c, &ferr) && verbose_enabled())
++            std::fprintf(stderr, "audio fastpath prepare failed: %s\n", ferr.c_str());
++    }
++#endif
++
+     // workspace split (4 chunks of need/4 each; each chunk has >= 2*max_stage_elems floats)
+     const size_t chunk = need / 4;
+     uint8_t* ws = static_cast<uint8_t*>(d_workspace);
+@@ -1176,6 +1447,22 @@
+     auto conv1d = [&](const float* in, const float* w, const float* b, float* out,
+                       int32_t cin, int32_t cout, int32_t len, int32_t k, int32_t pad,
+                       int32_t dilation = 1) {
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++        // phase 29 (item 103): BF16 fast path (oneDNN conv1d, stride 1/pad 0/dil 1
++        // only; padded/dilated convs keep the scalar kernel).  On any failure the
++        // scalar kernel below is used (automatic fallback).
++        if (c.use_vae_fastpath && im->fastpath_ready && dilation == 1 && pad == 0) {
++            std::string ferr;
++            if (conv1d_bf16_bridge(im->vpo, q, in, w, b, out, bs, cin, cout, len, k, 1, pad,
++                                   dilation, im->fp_scratch, im->fp_scratch_bytes, &ferr))
++                return;
++            if (verbose_enabled()) {
++                static bool warned = false;
++                if (!warned) { warned = true;
++                    std::fprintf(stderr, "audio conv1d fastpath fallback: %s\n", ferr.c_str()); }
++            }
++        }
++#endif
+         kernels::launch_conv1d(q, in, w, b, out, bs, cin, cout, len, k, 1, pad, dilation);
+     };
+ 
+@@ -1215,8 +1502,24 @@
+     // 4. upsample stages + AMPBlock1 resblocks (average over num_kernels)
+     for (int32_t i = 0; i < c.num_upsamples; ++i) {
+         const AudioTables::Up& up = at.ups[static_cast<size_t>(i)];
+-        kernels::launch_conv_transpose1d(q, buf_a, up.w, up.b, buf_b,
+-                                         bs, up.in_ch, up.out_ch, cur_len, up.k, up.stride, up.padding);
++        bool ct_fast = false;
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++        // phase 29 (item 103): BF16 fast path for stride-2/pad-0 upsample convT1d.
++        if (c.use_vae_fastpath && im->fastpath_ready) {
++            std::string ferr;
++            ct_fast = convt1d_bf16_bridge(im->vpo, q, buf_a, up.w, up.b, buf_b, bs, up.in_ch,
++                                          up.out_ch, cur_len, up.k, up.stride, up.padding,
++                                          im->fp_scratch, im->fp_scratch_bytes, &ferr);
++            if (!ct_fast && verbose_enabled()) {
++                static bool warned = false;
++                if (!warned) { warned = true;
++                    std::fprintf(stderr, "audio convT1d fastpath fallback: %s\n", ferr.c_str()); }
++            }
++        }
++#endif
++        if (!ct_fast)
++            kernels::launch_conv_transpose1d(q, buf_a, up.w, up.b, buf_b,
++                                             bs, up.in_ch, up.out_ch, cur_len, up.k, up.stride, up.padding);
+         cur_len *= up.stride;
+         q.wait();
+         dump(("a_ups" + std::to_string(i)).c_str(), buf_b, up.out_ch, cur_len);
+@@ -2905,10 +3208,22 @@
+ };
+ 
+ // Encoder forward on device.  `pad_l`: zero-pad the last axis from L to Lpad first.
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++// phase 29: audio encoder BF16 fast-path context (nullptr -> scalar f32 path).
++struct AudioFpArg {
++    xpu_vae_perf_opt::VaePerfOptXpu* vpo = nullptr;
++    void* scratch = nullptr;
++    size_t scratch_bytes = 0;
++};
++#endif
+ bool audio_encode_run(queue& q, const AudioEnc& enc, const AudioVaeConfig& cfg,
+                       const AudioTables& at, const float* wave_in, float* lat_out,
+                       int32_t bs, int32_t L_in, int32_t T_lat, void* d_workspace,
+-                      size_t workspace_bytes, std::string* err) {
++                      size_t workspace_bytes, std::string* err
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++                      , const AudioFpArg* fp = nullptr
++#endif
++                      ) {
+     const int32_t Lpad = T_lat * cfg.hop_length;
+     // -------- workspace: bump arena --------
+     EncArena ar;
+@@ -2935,13 +3250,50 @@
+         return fail(err, "audio encode workspace too small");
+     (void)at;
+ 
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    // phase 29 (item 103): BF16 fast-path conv1d (k=1 pad=0 only: the perf-opt
++    // oneDNN conv1d is stride 1/pad 0/dilation 1).  Any failure falls back to
++    // the scalar kernel.
++    auto conv1d = [&](const float* in, const float* w, const float* b_, float* out,
++                      int32_t cin, int32_t cout, int32_t len, int32_t k, int32_t stride,
++                      int32_t pad, int32_t dil) {
++        if (fp && fp->vpo && k == 1 && pad == 0 && stride == 1 && dil == 1) {
++            std::string ferr;
++            if (conv1d_bf16_bridge(*fp->vpo, q, in, w, b_, out, bs, cin, cout, len, k, stride,
++                                   pad, dil, fp->scratch, fp->scratch_bytes, &ferr))
++                return;
++        }
++        kernels::launch_conv1d(q, in, w, b_, out, bs, cin, cout, len, k, stride, pad, dil);
++    };
++    // phase 29: BF16 linear bridge for the pre-block projections (small but run on
++    // every encode; M = bs*T rows).
++    auto gemm = [&](const float* A, const float* W, const float* bias, float* C,
++                    int64_t M, int32_t K, int32_t N) {
++        if (fp && fp->vpo && M > 0 && M <= INT32_MAX) {
++            std::string ferr;
++            if (linear_bf16_bridge(*fp->vpo, q, A, W, bias, C, M, K, N, fp->scratch,
++                                   fp->scratch_bytes, &ferr))
++                return;
++        }
++        gemm_nt(q, A, W, bias, C, M, K, N);
++    };
++#else
++    auto conv1d = [&](const float* in, const float* w, const float* b_, float* out,
++                      int32_t cin, int32_t cout, int32_t len, int32_t k, int32_t stride,
++                      int32_t pad, int32_t dil) {
++        kernels::launch_conv1d(q, in, w, b_, out, bs, cin, cout, len, k, stride, pad, dil);
++    };
++    auto gemm = [&](const float* A, const float* W, const float* bias, float* C,
++                    int64_t M, int32_t K, int32_t N) { gemm_nt(q, A, W, bias, C, M, K, N); };
++#endif
++
+     // 1) pad waveform [bs, 1, L_in] -> [bs, 1, Lpad] in `up`; then conv_in k=7 pad=3
+     kernels::for_each_1d(q, static_cast<int64_t>(bs) * Lpad, [=](int64_t g, int64_t) {
+         const int64_t r = g / Lpad;
+         const int64_t t = g - r * Lpad;
+         up[g] = (t < L_in) ? wave_in[r * L_in + t] : 0.0f;
+     });
+-    kernels::launch_conv1d(q, up, enc.conv_in_w, enc.conv_in_b, a, bs, 1, 64, Lpad, 7, 1, 3, 1);
++    conv1d(up, enc.conv_in_w, enc.conv_in_b, a, 1, 64, Lpad, 7, 1, 3, 1);
+     int32_t cur_len = Lpad;
+     int32_t cur_ch = 64;
+     q.wait();
+@@ -2977,9 +3329,9 @@
+             // vendor ResidualUnit: xt = Snake1d(x); xt = conv1(xt); xt = Snake1d(xt);
+             //                      xt = conv2(xt); out = xt + x  (x preserved!)
+             kernels::launch_snake_alpha(q, state, ru.alpha0, tmp, bs, rch, cur_len);
+-            kernels::launch_conv1d(q, tmp, ru.w1, ru.b1, up, bs, rch, rch, cur_len, k, 1, pad, dil);
++            conv1d(tmp, ru.w1, ru.b1, up, rch, rch, cur_len, k, 1, pad, dil);
+             kernels::launch_snake_alpha(q, up, ru.alpha1, tmp, bs, rch, cur_len);
+-            kernels::launch_conv1d(q, tmp, ru.w2, ru.b2, up, bs, rch, rch, cur_len, 1, 1, 0, 1);
++            conv1d(tmp, ru.w2, ru.b2, up, rch, rch, cur_len, 1, 1, 0, 1);
+             kernels::launch_add_inplace(q, state, up, static_cast<int64_t>(bs) * rch * cur_len);
+         }
+         // Snake1d(rch) then Conv1d(rch -> blk.c_out, k=2*stride, stride=stride, pad=ceil(stride/2))
+@@ -2988,7 +3340,7 @@
+         const int32_t pad = (stride + 1) / 2;  // ceil(stride/2)
+         kernels::launch_snake_alpha(q, state, blk.alpha_out, tmp, bs, rch, cur_len);
+         const int32_t new_len = (cur_len + 2 * pad - k) / stride + 1;
+-        kernels::launch_conv1d(q, tmp, blk.w_out, blk.b_out, a, bs, rch, blk.c_out, cur_len, k, stride, pad, 1);
++        conv1d(tmp, blk.w_out, blk.b_out, a, rch, blk.c_out, cur_len, k, stride, pad, 1);
+         // a now holds [bs, blk.c_out, new_len] (we alternate a<->b; use `state` pointer swap)
+         (void)state;
+         cur_len = new_len;
+@@ -3003,7 +3355,7 @@
+     }
+     // 3) final Snake1d(cur_ch) + Conv1d(cur_ch -> 2048, k=3, pad=1) -> a [bs, 2048, T]
+     kernels::launch_snake_alpha(q, a, enc.final_alpha, b, bs, cur_ch, cur_len);
+-    kernels::launch_conv1d(q, b, enc.final_w, enc.final_b, a, bs, cur_ch, 2048, cur_len, 3, 1, 1, 1);
++    conv1d(b, enc.final_w, enc.final_b, a, cur_ch, 2048, cur_len, 3, 1, 1, 1);
+     cur_ch = 2048;
+     q.wait();
+     edumpf("e_final", a, 2048, cur_len);
+@@ -3023,7 +3375,7 @@
+     // norm1: LayerNorm over 2048 (affine w/b)
+     kernels::launch_ln_affine(q, pre_x, enc.n1w, enc.n1b, pre_tmp, static_cast<int64_t>(bs) * T, 2048, kLnEps);
+     // GEMM: qkv = pre_tmp @ qkv_w^T  [bs*T, 6144]
+-    gemm_nt(q, pre_tmp, enc.qkv_w, nullptr, pre_qkv, static_cast<int64_t>(bs) * T, 2048, 6144);
++    gemm(pre_tmp, enc.qkv_w, nullptr, pre_qkv, static_cast<int64_t>(bs) * T, 2048, 6144);
+     // add biases (q_bias in [0,2048), v_bias in [4096,6144))
+     // causal attention per sample: heads=8, head_dim=256; qkv layout [bs*T, 3*2048]
+     const float* q_bias = enc.q_bias;
+@@ -3055,10 +3407,10 @@
+     kernels::launch_mean_heads(q, pre_head, pre_tmp, static_cast<int64_t>(bs) * T, 8, 256);
+     kernels::launch_adaptive_pool_c(q, pre_tmp, pre_in, static_cast<int64_t>(bs) * T, 256, 32);
+     // proj (32 -> 32) linear: pre_in @ proj_w^T + proj_b  -> pre_tmp [bs*T, 32]
+-    gemm_nt(q, pre_in, enc.attn_proj_w, enc.attn_proj_b, pre_tmp, static_cast<int64_t>(bs) * T, 32, 32);
++    gemm(pre_in, enc.attn_proj_w, enc.attn_proj_b, pre_tmp, static_cast<int64_t>(bs) * T, 32, 32);
+     // res = proj(norm3(x)): norm3 [bs*T,2048] -> pre_tmp2 (reuse pre_head) @ proj_w^T+b -> [bs*T, 32]
+     kernels::launch_ln_affine(q, pre_x, enc.n3w, enc.n3b, pre_head, static_cast<int64_t>(bs) * T, 2048, kLnEps);
+-    gemm_nt(q, pre_head, enc.proj_w, enc.proj_b, pre_in, static_cast<int64_t>(bs) * T, 2048, 32);
++    gemm(pre_head, enc.proj_w, enc.proj_b, pre_in, static_cast<int64_t>(bs) * T, 2048, 32);
+     // x = pre_in + pre_tmp  -> pre_tmp (the residual stream, width 32)
+     kernels::for_each_1d(q, static_cast<int64_t>(bs) * T * 32, [=](int64_t g, int64_t) {
+         pre_tmp[g] = pre_in[g] + pre_tmp[g];
+@@ -3068,12 +3420,12 @@
+     // GeGluMlp has its own LayerNorm (`mlp.norm`) applied after norm2
+     kernels::launch_ln_affine(q, pre_in, enc.mlp_norm_w, enc.mlp_norm_b, pre_in, static_cast<int64_t>(bs) * T, 32, kLnEps);
+     // w0 out [bs*T, 64], w1 out [bs*T, 64]
+-    gemm_nt(q, pre_in, enc.w0, enc.b0, pre_head, static_cast<int64_t>(bs) * T, 32, 64);   // gate
++    gemm(pre_in, enc.w0, enc.b0, pre_head, static_cast<int64_t>(bs) * T, 32, 64);   // gate
+     float* mlp_up = pre_head + static_cast<int64_t>(bs) * T * 64;  // need extra room: pre_head is big enough?
+     // pre_head size: bs*8*256*(T+4) >= bs*T*2048; we need bs*T*64*2 = bs*T*128. OK.
+-    gemm_nt(q, pre_in, enc.w1, enc.b1, mlp_up, static_cast<int64_t>(bs) * T, 32, 64);
++    gemm(pre_in, enc.w1, enc.b1, mlp_up, static_cast<int64_t>(bs) * T, 32, 64);
+     kernels::launch_gelu_tanh(q, pre_head, mlp_up, pre_head, static_cast<int64_t>(bs) * T * 64);
+-    gemm_nt(q, pre_head, enc.w2, enc.b2, pre_in, static_cast<int64_t>(bs) * T, 64, 32);
++    gemm(pre_head, enc.w2, enc.b2, pre_in, static_cast<int64_t>(bs) * T, 64, 32);
+     kernels::for_each_1d(q, static_cast<int64_t>(bs) * T * 32, [=](int64_t g, int64_t) {
+         pre_tmp[g] += pre_in[g];
+     });
+@@ -3081,7 +3433,7 @@
+     // (token-major); we need [bs, 32, T].  Transpose into pre_in [bs, 32, T]:
+     kernels::launch_transpose_std(q, pre_tmp, pre_in, bs, 32, T);
+     // mean_proj: [32,32,1] conv1d -> out [bs, 32, T]
+-    kernels::launch_conv1d(q, pre_in, enc.mean_proj_w, enc.mean_proj_b, a, bs, 32, 32, T, 1, 1, 0, 1);
++    conv1d(pre_in, enc.mean_proj_w, enc.mean_proj_b, a, 32, 32, T, 1, 1, 0, 1);
+     q.wait();
+     edumpf("e_pb_s", pre_tmp, 32, T);
+     edumpf("e_mean_proj", a, 32, T);
+@@ -3123,8 +3475,26 @@
+     const size_t need = plan_encode_workspace_bytes(batch, stereo_ch, num_samples);
+     if (!d_workspace || workspace_bytes < need)
+         return fail(err, "insufficient encode workspace (need " + std::to_string(need) + ")");
++#ifdef XPU_AV_VD_USE_VAE_FASTPATH
++    AudioFpArg fp{};
++    const AudioFpArg* fpp = nullptr;
++    if (c.use_vae_fastpath) {
++        std::string ferr;
++        if (im->fastpath_prepare(*q_, c, &ferr)) {
++            fp.vpo = &im->vpo;
++            fp.scratch = im->fp_scratch;
++            fp.scratch_bytes = im->fp_scratch_bytes;
++            fpp = &fp;
++        } else if (verbose_enabled()) {
++            std::fprintf(stderr, "audio encode fastpath prepare failed: %s\n", ferr.c_str());
++        }
++    }
++    return audio_encode_run(*q_, im->enc, c, im->at, d_waveform, d_latents_out,
++                            batch * stereo_ch, num_samples, T_lat, d_workspace, workspace_bytes, err, fpp);
++#else
+     return audio_encode_run(*q_, im->enc, c, im->at, d_waveform, d_latents_out,
+                             batch * stereo_ch, num_samples, T_lat, d_workspace, workspace_bytes, err);
++#endif
+ }
+ 
+ }  // namespace xpu_av_vd

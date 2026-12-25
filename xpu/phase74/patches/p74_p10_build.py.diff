@@ -1,0 +1,18 @@
+--- /tmp/xuan-p74-stage/phase10/p10_build.py	2026-12-22 05:39:19.830371083 +0000
++++ final/phase10/p10_build.py	2026-12-25 11:00:36.286776784 +0000
+@@ -24,4 +24,15 @@
+         shutil.copy(os.path.join(SRC, f), os.path.join(OUT, "src", f))
+ shutil.copy(os.path.join(P6, "p6_dit.cpp"), os.path.join(OUT, "src", "p6_dit.cpp"))
+ shutil.copy(os.path.join(P10, "p10_long_dit.cpp"), os.path.join(OUT, "src", "p10_long_dit.cpp"))
++# Phase-11/53 attention backend (P11_ATTN_BACKEND=new|old|off): flash-style
++# tiled SDPA TU + host reference header (self-test oracle). Live in phase10/.
++for f in ("p11_attn_flash.cpp", "p11_attn_flash.hpp", "attn_flash_ref.hpp"):
++    p = os.path.join(P10, f)
++    if os.path.exists(p):
++        shutil.copy(p, os.path.join(OUT, "src", f))
++# Phase-55 micro-optimizations (P11_ATTN_MICRO): compact-GEMM scatter kernels.
++for f in ("p11_attn_micro.cpp", "p11_attn_micro.hpp"):
++    p = os.path.join(P10, f)
++    if os.path.exists(p):
++        shutil.copy(p, os.path.join(OUT, "src", f))
+ print("prepared", OUT)

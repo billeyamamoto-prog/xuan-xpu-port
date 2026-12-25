@@ -1,0 +1,9 @@
+2026-12-25T19:06:51+08:00
+tag=micro3_step1 steps=1 sampler=res_multistep chunk=0 timeout=600
+P11_ATTN_MICRO=3 P10_VSCALE=<unset> P10_DUMP_QKVROPE=<unset> P10_DUMP_ATTN=<unset> P10_DBG_LAYER=<unset>
+lib md5: 150c75a4328a8e4c0dbdde18f93ca816  /tmp/xuan-xpu-p74/build/libp10dit.so
+src md5: 4bb0b243dd661b6d98ec6098a02a0a93  /tmp/xuan-xpu-p74/src/p10_long_dit.cpp
+f75886aa53f09892fa452e851b2110f0  /tmp/xuan-xpu-p74/src/p11_attn_micro.cpp
+a3bd3f3cb787360d262cdd0ae1c5abc1  /tmp/xuan-xpu-p74/src/p11_attn_micro.hpp
+python: 2.15.0+xpu
+icpx: 

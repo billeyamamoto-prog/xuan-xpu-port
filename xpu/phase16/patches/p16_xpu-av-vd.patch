@@ -1,0 +1,21 @@
+diff -ruN a/xpu-av-vd/CMakeLists.txt b/xpu-av-vd/CMakeLists.txt
+--- a/xpu-av-vd/CMakeLists.txt	2026-12-23 02:46:28.000000000 +0000
++++ b/xpu-av-vd/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
+@@ -12,7 +12,7 @@
+ # xpu-xmx-kernels include dir and compile its host reference source so the
+ # audio/video VAE decode can delegate conv1d/conv_transpose1d/snake/conv3d
+ # to XmxKernels (oneDNN/XMX). Scalar SYCL remains the default fallback.
+-// ---------------------------------------------------------------------------
++# ---------------------------------------------------------------------------
+ option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" OFF)
+ 
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")
+@@ -32,7 +32,7 @@
+     ${XMX_KERNELS_SRCS}
+ )
+ 
+-target_compile_options(xpu_av_vd PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++target_compile_options(xpu_av_vd PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+ 
+ install(TARGETS xpu_av_vd ARCHIVE DESTINATION lib)
+ install(DIRECTORY include/ DESTINATION include/xpu_av_vd)

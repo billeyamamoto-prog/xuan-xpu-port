@@ -1,0 +1,15 @@
+2026-12-25T22:46:45+08:00
+tag=p78_gate_bf16fc1 timeout=300 cmd=p74_smoke.py build/libp10dit.so out/smoke_p78_bf16fc1 128 0 
+P10_USE_FUSED_KV=1 P10_USE_FUSED_MLP=1 P10_FUSED_PARITY_GATE=1
+P11_ATTN_MICRO=0 P10_VSCALE=<unset>
+P68_OPT_FAST=1 P68_OPT_TILE=1 P71_OPT_PAR=1 P68_OPT_WARMUP=1 P69_KV_SLM_CAP=65536 P69_MLP_SLM_CAP=131072
+P10_FUSED_FC1_F32=<unset> (P78 Option A: unset/0 => fused MLP fc1 bf16 output = dense parity; 1 => old p67 f32 fc1)
+lib md5: c3303bcaaf765e2c227e53c16e79d412  /tmp/xuan-xpu-p78/build/libp10dit.so
+src md5: ba2b101d7614619321917a1f587141fa  /tmp/xuan-xpu-p78/src/p10_long_dit.cpp
+e48882cfeb96490f3133ee6c75900805  /tmp/xuan-xpu-p78/src/dit_perf_opt.cpp
+e50d9d3d9b5d97cb3b5848506920c46f  /tmp/xuan-xpu-p78/src/dit_perf_opt.hpp
+f75886aa53f09892fa452e851b2110f0  /tmp/xuan-xpu-p78/src/p11_attn_micro.cpp
+a3bd3f3cb787360d262cdd0ae1c5abc1  /tmp/xuan-xpu-p78/src/p11_attn_micro.hpp
+6bbea47fa37c8d86cf7b27d06ea023ab  /tmp/xuan-xpu-p78/src/xpu_i8_gemm.cpp
+python: 2.15.0+xpu
+icpx: 

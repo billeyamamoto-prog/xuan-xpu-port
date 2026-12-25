@@ -1,0 +1,7 @@
+load 0.24s: in_ch=3 base=128 z=24 moments=48 levels=6 blocks=12 spatial=16 temporal=4 clip=17 drop=3
+stage 0.06s  plan_memory_bytes(17,256,256)=1338946624
+rep 0: out [24,2,2,2] wall=265.1 ms
+rep 1: out [24,2,2,2] wall=28.7 ms
+rep 0: absmax=3.471103 finite=yes nonzero=yes relL2_vs_rep0=0.000000e+00 maxabs_vs_rep0=0.000000e+00
+rep 1: absmax=3.471103 finite=yes nonzero=yes relL2_vs_rep0=0.000000e+00 maxabs_vs_rep0=0.000000e+00
+RESULT t=17 h=32 w=32 mode=video out_c=24 out_t=2 out_h=2 out_w=2 reps=2 ms_first=265.1 ms_rep_last=28.7 finite=yes n=192

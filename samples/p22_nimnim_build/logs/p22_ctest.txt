@@ -1,0 +1,37 @@
+Test project /tmp/xuan-xpu-p22/xpu-superbuild/build/b70
+      Start  1: xpu_addguide_reinject_sycl_kernels_test
+ 1/16 Test  #1: xpu_addguide_reinject_sycl_kernels_test ..........   Passed    0.00 sec
+      Start  2: xpu_audio_vae_encode_test
+ 2/16 Test  #2: xpu_audio_vae_encode_test ........................   Passed    0.01 sec
+      Start  3: xpu_cli_runner_test
+ 3/16 Test  #3: xpu_cli_runner_test ..............................   Passed    0.05 sec
+      Start  4: xpu_conditioning_elementwise_sycl_kernels_test
+ 4/16 Test  #4: xpu_conditioning_elementwise_sycl_kernels_test ...   Passed    0.00 sec
+      Start  5: xpu_conditioning_test
+ 5/16 Test  #5: xpu_conditioning_test ............................   Passed    0.00 sec
+      Start  6: xpu_controlnet_test
+ 6/16 Test  #6: xpu_controlnet_test ..............................   Passed    0.01 sec
+      Start  7: xpu_cross_attn_grounding_test
+ 7/16 Test  #7: xpu_cross_attn_grounding_test ....................   Passed    0.01 sec
+      Start  8: xpu_elementwise_test
+ 8/16 Test  #8: xpu_elementwise_test .............................   Passed    0.00 sec
+      Start  9: xpu_lora_upscale_sycl_kernels_test
+ 9/16 Test  #9: xpu_lora_upscale_sycl_kernels_test ...............   Passed    0.13 sec
+      Start 10: xpu_pipeline_integration_test
+10/16 Test #10: xpu_pipeline_integration_test ....................   Passed    0.00 sec
+      Start 11: xpu_preprocess_test
+11/16 Test #11: xpu_preprocess_test ..............................   Passed    0.00 sec
+      Start 12: test_stage_runtime
+12/16 Test #12: test_stage_runtime ...............................   Passed    0.00 sec
+      Start 13: test_vmm_staging_allocator
+13/16 Test #13: test_vmm_staging_allocator .......................   Passed    0.00 sec
+      Start 14: xpu_xmx_kernels_test
+14/16 Test #14: xpu_xmx_kernels_test .............................   Passed    0.00 sec
+      Start 15: xpu_sparse_attn_test
+15/16 Test #15: xpu_sparse_attn_test .............................   Passed    0.00 sec
+      Start 16: xpu_vae_perf_opt_test
+16/16 Test #16: xpu_vae_perf_opt_test ............................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 16
+
+Total Test time (real) =   0.24 sec

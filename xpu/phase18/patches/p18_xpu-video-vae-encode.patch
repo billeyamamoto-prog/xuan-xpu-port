@@ -1,0 +1,218 @@
+diff -ruN p17/xpu-video-vae-encode/CMakeLists.txt p18/xpu-video-vae-encode/CMakeLists.txt
+--- a/xpu-video-vae-encode/CMakeLists.txt	2026-12-23 06:02:56.184807535 +0000
++++ b/xpu-video-vae-encode/CMakeLists.txt	2026-12-23 08:50:41.429227759 +0000
+@@ -77,7 +77,7 @@
+ 
+ # DPC++ needs -fsycl for the translation units that use SYCL. With icpx/dpcpp the
+ # flag is inferred from <sycl/sycl.hpp> usage in some toolchains; be explicit here.
+-target_compile_options(xpu_video_vae_encode PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
++target_compile_options(xpu_video_vae_encode PRIVATE $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
+ 
+ if(XPU_VAE_USE_ONEDNN)
+     target_include_directories(xpu_video_vae_encode PRIVATE ${dnnl_INCLUDE_DIRS})
+diff -ruN p17/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp p18/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp
+--- a/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp	2026-12-23 06:48:38.978382967 +0000
++++ b/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp	2026-12-23 08:42:32.399316660 +0000
+@@ -34,6 +34,7 @@
+     int32_t spatial_downsample_factor = 1;  // phase 17: same as spatial_ratio (driver sets/reads it)
+     int32_t temporal_downsample_factor = 1;  // phase 17: same as temporal_ratio
+     int32_t out_channels = 0;                // phase 17: driver reads schema.out_channels
++    std::vector<int32_t> level_max_blk;      // phase 18: per-level last block index (driver fills/reads)
+     int32_t temporal_ratio = 1;     // 4
+     int32_t clip_length = 17;
+     int32_t token_drop = 3;
+diff -ruN p17/xpu-video-vae-encode/src/onednn_conv3d.cpp p18/xpu-video-vae-encode/src/onednn_conv3d.cpp
+--- a/xpu-video-vae-encode/src/onednn_conv3d.cpp	2026-12-23 03:03:58.000000000 +0000
++++ b/xpu-video-vae-encode/src/onednn_conv3d.cpp	2026-12-23 08:50:41.797229731 +0000
+@@ -9,7 +9,15 @@
+ #include "video_vae_encode_xpu.hpp"
+ #include "sycl_kernels.hpp"
+ 
++// phase 18: oneDNN 2026.1 C++ API — the old convolution_forward::desc class
++// was replaced by convolution_forward::primitive_desc (constructed from an
++// engine + prop_kind + algorithm + memory descriptors).  The SYCL interop
++// <dnnl_sycl.hpp> is required for engine/stream construction from a sycl::queue.
+ #include <dnnl.hpp>
++#include <dnnl_sycl.hpp>
++
++#include <memory>
++#include <unordered_map>
+ 
+ namespace xpu_vae {
+ 
+@@ -24,18 +32,14 @@
+     sycl::queue& q,
+     const float* in, int32_t in_t, int32_t in_h, int32_t in_w,
+     float* out, int32_t& out_t, int32_t& out_h, int32_t& out_w,
+-    const Conv3dSpec& spec) {
++    const xpu_vae::sycl_kernels::Conv3dSpec& spec) {
+     try {
+         using namespace dnnl;
+ 
+-        // oneDNN engine + stream from the SYCL queue.
+-        auto sycl_ctx = q.get_context();
+-        auto sycl_dev = q.get_device();
+-        engine eng(engine::kind::gpu, 0);  // device 0 = the SYCL queue's device
+-        // NOTE: For SYCL interop, construct engine from the native device:
+-        //   engine eng(engine::kind::gpu, 0);
+-        // The stream below is created from the engine.
+-        stream strm(eng);
++        // phase 18: oneDNN 2026.1 SYCL interop — engine/stream are created
++        // from the SYCL queue's device+context (dnnl_sycl.hpp), not (gpu, 0).
++        engine eng = sycl_interop::make_engine(q.get_device(), q.get_context());
++        stream strm = sycl_interop::make_stream(eng, q);
+ 
+         const int32_t kt = spec.k_t, kh = spec.k_h, kw = spec.k_w;
+         const int32_t stride_t = spec.stride_t, stride_h = spec.stride_h, stride_w = spec.stride_w;
+@@ -63,17 +67,14 @@
+         auto md_w = memory::desc(w_dims, memory::data_type::f32, memory::format_tag::oidhw);
+         auto md_out = memory::desc(out_dims, memory::data_type::f32, memory::format_tag::ndhwc);
+ 
+-        // oneDNN primitive descriptors.
+-        auto conv_desc = convolution_forward::desc(
+-            prop_kind::forward_training,
+-            algorithm::convolution_direct,
+-            md_in, md_w,
+-            spec.bias ? memory::desc({out_ch}, memory::data_type::f32, memory::format_tag::x)
+-                      : memory::desc(),
+-            md_out,
+-            strides, pad_l, pad_r,
+-            padding_kind::zero);
+-        auto conv_prim = convolution_forward(conv_desc);
++        // oneDNN 2026.1 primitive descriptor + primitive (no ::desc class).
++        auto bias_md = spec.bias
++                           ? memory::desc({out_ch}, memory::data_type::f32, memory::format_tag::x)
++                           : memory::desc();
++        auto conv_pd = convolution_forward::primitive_desc(
++            eng, prop_kind::forward_inference, algorithm::convolution_direct,
++            md_in, md_w, bias_md, md_out, strides, pad_l, pad_r);
++        auto conv_prim = convolution_forward(conv_pd);
+ 
+         // Allocate oneDNN memory (USM accessible from SYCL queue).
+         auto mem_in = memory(md_in, eng, const_cast<float*>(in));
+@@ -95,7 +96,7 @@
+         };
+         if (mem_bias) args[DNNL_ARG_BIAS] = *mem_bias;
+ 
+-        // Execute.
++        // Execute (2026 API: primitive::execute(stream, args)).
+         conv_prim.execute(strm, args);
+         strm.wait();
+ 
+diff -ruN p17/xpu-video-vae-encode/src/sycl_kernels.hpp p18/xpu-video-vae-encode/src/sycl_kernels.hpp
+--- a/xpu-video-vae-encode/src/sycl_kernels.hpp	2026-12-23 03:04:10.000000000 +0000
++++ b/xpu-video-vae-encode/src/sycl_kernels.hpp	2026-12-23 08:42:32.322316139 +0000
+@@ -49,6 +49,11 @@
+         base += count;
+     }
+ }
++// phase 18: the driver calls the 3-argument spelling with the default local size.
++template <typename Fn>
++void for_each_1d(queue& q, int64_t total, Fn&& body) {
++    for_each_1d(q, total, /*local_size=*/static_cast<size_t>(256), std::forward<Fn>(body));
++}
+ 
+ // ---------------------------------------------------------------------------
+ // Pixel normalization: [1,3,T,H,W] f32 in [-1,1] -> ((x+1)*0.5 - mean)/std
+diff -ruN p17/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp p18/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+--- a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-23 06:38:50.985477495 +0000
++++ b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp	2026-12-23 08:42:32.332316207 +0000
+@@ -53,7 +53,6 @@
+     bool loaded = false;
+     bool staged = false;
+     EncoderSchema schema;
+-    std::vector<int32_t> level_max_blk;  // per-level last block index (loaded)
+ 
+     // Host weight copies (loaded by load()), then device USM copies (staged()).
+     // Pure tensor data only; bias lives under "<prefix>.bias".
+@@ -65,6 +64,13 @@
+     size_t pinned_bytes = 0;
+ 
+     ~Impl() { release(); }
++    // phase 18: the .cpp defines Impl::encode_tile_moments_device out-of-line and
++    // the public methods call impl_->is_staged(); neither was declared.
++    bool is_staged() const noexcept { return staged; }
++    bool encode_tile_moments_device(const float* norm_in, int32_t in_t, int32_t in_h,
++                                    int32_t in_w, std::vector<float>& out_moments,
++                                    int32_t& out_c, int32_t& out_t, int32_t& out_h,
++                                    int32_t& out_w, std::string* err);
+     void release() {
+         for (auto& kv : dev_weights) {
+             if (kv.second && q) sycl::free(kv.second, *q);
+@@ -187,9 +193,9 @@
+     const int32_t num_levels = max_idx("encoder.down.") + 1;
+     if (num_levels <= 0) return fail(err, "no encoder.down.* levels");
+     impl_->schema.num_levels = num_levels;
+-    impl_->level_max_blk.assign(static_cast<size_t>(num_levels), -1);
++    impl_->schema.level_max_blk.assign(static_cast<size_t>(num_levels), -1);
+     for (int32_t lv = 0; lv < num_levels; ++lv) {
+-        impl_->level_max_blk[static_cast<size_t>(lv)] =
++        impl_->schema.level_max_blk[static_cast<size_t>(lv)] =
+             max_idx("encoder.down." + std::to_string(lv) + ".block.");
+     }
+ 
+@@ -281,7 +287,14 @@
+     // the race where the host vector could be modified while an async memcpy is
+     // still in flight, and guarantees all weights are staged before stage()
+     // returns. The pinned buffer is reused in chunks for weights larger than 32 MiB.
++    // phase 18: sycl::event is not contextually convertible to bool (it has no
++    // operator bool); track "have a pending upload" with an explicit flag, and
++    // address the USM buffers as byte pointers via reinterpret_cast (a
++    // static_cast between float* and char* is ill-formed).  Chaining is done
++    // with the previous event (in-order queue: all queued memcpys already run
++    // in submission order).
+     sycl::event upload_event;
++    bool have_upload = false;
+     for (auto& kv : impl_->host_weights) {
+         const std::vector<float>& data = kv.second.data;
+         if (data.empty()) continue;
+@@ -293,18 +306,24 @@
+             const size_t chunk = std::min(nbytes - offset, impl_->pinned_bytes);
+             // host -> pinned staging (synchronous host memcpy into pinned memory)
+             std::memcpy(impl_->pinned_staging,
+-                        static_cast<const char*>(data.data()) + offset,
++                        reinterpret_cast<const char*>(data.data()) + offset,
+                         chunk);
+-            // pinned staging -> device, depends on previous upload
+-            std::vector<sycl::event> deps;
+-            if (upload_event) deps.push_back(upload_event);
+-            upload_event = q.memcpy(static_cast<char*>(dev) + offset,
+-                                    impl_->pinned_staging, chunk, deps);
++            // pinned staging -> device, ordered after the previous upload.
++            // phase 18: oneAPI queue::memcpy takes an event (not a vector<event>)
++            // dependency — the queue is in-order, so a single dependency is enough.
++            if (have_upload) {
++                upload_event = q.memcpy(reinterpret_cast<char*>(dev) + offset,
++                                        impl_->pinned_staging, chunk, upload_event);
++            } else {
++                upload_event = q.memcpy(reinterpret_cast<char*>(dev) + offset,
++                                        impl_->pinned_staging, chunk);
++            }
++            have_upload = true;
+             offset += chunk;
+         }
+         impl_->dev_weights[kv.first] = dev;
+     }
+-    if (upload_event) upload_event.wait();
++    if (have_upload) upload_event.wait();
+     impl_->staged = true;
+     return true;
+ }
+@@ -463,7 +482,7 @@
+         float* out_dev = device_alloc(q, onum, err);
+         if (!out_dev) return false;
+         add_buf(out_dev);
+-        Conv3dSpec spec{wdev, bdev, cur_c, och, kt, kh, kw, stride_t, stride_h, stride_w,
++        xpu_vae::sycl_kernels::Conv3dSpec spec{wdev, bdev, cur_c, och, kt, kh, kw, stride_t, stride_h, stride_w,
+                         pad_t, pad_top, pad_bottom, pad_left, pad_right, fuse_silu};
+         // ---- Fast path: oneDNN conv3d -> XMX conv3d_bf16 -> scalar SYCL fallback.
+         // oneDNN works in native FP32 (best parity); XMX converts FP32<->bf16 at the
+@@ -922,7 +941,7 @@
+ 
+     // Single-frame path
+     if (num_frames == 1) {
+-        return impl_->encode_fcn3d_direct_f32(
++        return encode_fcn3d_direct_f32(
+             rgb_ncthw_neg1_1, 1, height, width,
+             /*input_is_neg1_1=*/true, /*use_spatial_tiling=*/true,
+             /*apply_latent_norm=*/true, out_latent_ncthw, out_c, out_t, out_h, out_w, err);

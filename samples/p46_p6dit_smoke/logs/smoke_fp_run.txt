@@ -1,0 +1,7 @@
+[smoke] runtime available=1
+[smoke] probe ok (plan_device_bytes=21541945344, 20.06 GiB)
+[smoke] stage/open ok in 14125.7 ms (rope_inv_freq_ok=1)
+[smoke] forward ok in 4049.9 ms: video[512] finite=1 maxabs=3.2604e+01 rms=7.9490e+00; audio[128] finite=1 maxabs=1.1718e+01 rms=2.3574e+00
+[smoke] aout[0..3]=0.371606 0.47835 0.391904 3.40215 out[0..3]=-12.8958 2.46658 -16.6614 1.73702
+[smoke] rope tables: cos[528] sin[528] text_cos[144] text_rope_uploaded=1
+[smoke] done (rc 0)

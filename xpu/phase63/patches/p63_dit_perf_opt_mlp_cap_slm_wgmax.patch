@@ -1,0 +1,138 @@
+--- samples/p62_minharness/tree/dit_perf_opt.cpp	2026-12-25 04:59:01.344934204 +0000
++++ samples/p63_minharness/tree/dit_perf_opt.cpp	2026-12-25 05:11:15.698867552 +0000
+@@ -948,15 +948,34 @@
+     // PHASE60-F6: the parallel MLP kernel is 1 work-group/row x 256 WIs, so
+     // the real per-launch WI is R*256 (the old R*ceil(ffn/8) contract cap
+     // under-counted the parallel launch).  Fail-closed before any allocation.
++    // PHASE63-M1: the SLM is ALSO a per-launch limit (1 slab per WG, R WGs):
++    //   MLP      slm_per_wg = ffn*4 + ffn + g*4            (72,704 B @ default)
++    //   prologue slm_per_wg = 256 + hidden + g             f32 (23,552 B)
++    // so kMaxSlmBytes caps R at floor(131072/72704) = 1 at default dims.
++    // Fail-closed BEFORE any allocation (exact cumulative per-WG check).
+     {
++        const int32_t h_s = cfg.hidden > 0 ? cfg.hidden : kHidden;
++        const int32_t f_s = cfg.ffn > 0 ? cfg.ffn : kFfn;
++        const int32_t g_s = cfg.convrot_group > 0 ? cfg.convrot_group : kConvrotGroup;
+         const int64_t wi_prologue = static_cast<int64_t>(R) * 256;
+         const int64_t wi_mlp = static_cast<int64_t>(R) * 256;
++        const int64_t slm_mlp = static_cast<int64_t>(R) * (static_cast<int64_t>(f_s) * 4 +
++                                                           static_cast<int64_t>(f_s) +
++                                                           static_cast<int64_t>(g_s) * 4);
++        const int64_t slm_prologue = static_cast<int64_t>(R) * (256 + static_cast<int64_t>(h_s) +
++                                                                static_cast<int64_t>(g_s)) * 4;
+         if (std::max(wi_prologue, wi_mlp) > kMaxWorkItemsPerLaunch) {
+             if (result)
+                 result->err = "mlp: max WI=" + std::to_string(wi_mlp) +
+                               " exceeds 98,304 cap; reduce chunk_rows";
+             return false;
+         }
++        if (std::max(slm_mlp, slm_prologue) > static_cast<int64_t>(kMaxSlmBytes)) {
++            if (result)
++                result->err = "mlp: SLM " + std::to_string(std::max(slm_mlp, slm_prologue)) +
++                              " B exceeds 131,072 B per launch; reduce chunk_rows (R=1 @ default)";
++            return false;
++        }
+     }
+     // ---------------------------------------------------------------------
+     // P56 B13 wiring: REAL SYCL device path (detail_kernels::launch_fused_
+@@ -968,26 +987,45 @@
+     const int32_t ffn = cfg.ffn > 0 ? cfg.ffn : kFfn;
+     const int32_t group = cfg.convrot_group > 0 ? cfg.convrot_group : kConvrotGroup;
+ 
++    // PHASE63-M1b: the MLP kernel-4 reads w_gate/w_up as ffn rows of `hidden`
++    // (w_up = wfc1 + ffn*hidden, w_up_scale = wfc1.scale + ffn) and w_down as
++    // `hidden` rows of `ffn`.  Fail-closed if the caller's DitLayerWeights
++    // does not match that layout (the harness sets n=2*ffn for wfc1 and
++    // k=ffn for wfc2 — verified true at p62/p63):
++    //   w.wfc1.N == 2*ffn  (fc1 combined gate+up)   w.wfc1.K == hidden
++    //   w.wfc2.N == hidden (down rows)              w.wfc2.K == ffn
++    if (w.wfc1.N != 2 * ffn || w.wfc1.K != hidden || w.wfc1.N <= 0 || w.wfc1.K <= 0 ||
++        w.wfc2.N != hidden || w.wfc2.K != ffn || w.wfc2.N <= 0 || w.wfc2.K <= 0) {
++        if (result) result->err = "mlp: fc1/fc2 weight layout mismatch with kernel-4 mapping";
++        return false;
++    }
++
++    // PHASE63-M4: d_fc1 was allocated but never used (the kernel does the
++    // fc1 GEMM itself from d_qi8 -> SLM).  Drop the dead scratch (was R*2*ffn
++    // bf16 = 1.6 MB at R=1) and keep only the two buffers the prologue/kernel
++    // actually consume.
+     int8_t* d_qi8 = sycl::malloc_device<int8_t>(
+         static_cast<size_t>(R) * hidden, q);
+     float* d_qscale = sycl::malloc_device<float>(static_cast<size_t>(R), q);
+-    __hip_bfloat16* d_fc1 = sycl::malloc_device<__hip_bfloat16>(
+-        static_cast<size_t>(R) * 2 * ffn, q);
+-    if (!d_qi8 || !d_qscale || !d_fc1) {
++    if (!d_qi8 || !d_qscale) {
+         if (d_qi8) sycl::free(d_qi8, q);
+         if (d_qscale) sycl::free(d_qscale, q);
+-        if (d_fc1) sycl::free(d_fc1, q);
+         if (result) result->err = "mlp: device scratch allocation failed";
+         return false;
+     }
+     int64_t launches = 0;
+     // 1) prologue (RMSNorm(n2) + per-row AdaLN + ConvRot + rowwise int8 quant)
+-    detail_kernels::launch_fused_prologue_tile(
++    // PHASE63-M2: explicit event chaining (same USM-ordering contract as the
++    // Phase-62 KV wrapper): prologue -> MLP tile are ordered through events
++    // and every event is waited before the scratch is freed.
++    sycl::event ev_prologue, ev_mlp;
++    ev_prologue = detail_kernels::launch_fused_prologue_tile(
+         q, x_chunk, d_qi8, d_qscale, w.n2, shift_table, scale_table, mod_row,
+         row_offset, nullptr, R, hidden, group, 1e-5f);
+     ++launches;
+-    // 2) gate/up GEMM (fc1) -> d_fc1 [R, 2*ffn]; then SwiGLU + ConvRot +
+-    //    quant + down GEMM -> delta_out (PURE delta), one work-group per row.
++    ev_prologue.wait();
++    // 2) gate/up GEMM (fc1) -> SwiGLU -> ConvRot + quant -> down GEMM ->
++    //    delta_out (PURE delta), one work-group per row.
+     //    detail_kernels::launch_fused_mlp_swiglu_tile performs the fc1 GEMM
+     //    itself from the int8 act; its weights are w_gate = wfc1[0:ffn],
+     //    w_up = wfc1[ffn:2ffn] (checkpoint rows), w_down = wfc2.
+@@ -995,15 +1033,16 @@
+     const int8_t* w_up = w.wfc1.weight + static_cast<size_t>(ffn) * hidden;
+     const float* w_gate_scale = w.wfc1.scale;
+     const float* w_up_scale = w.wfc1.scale + ffn;  // fc1 combined: gate rows [0,ffn), up [ffn,2ffn)
+-    detail_kernels::launch_fused_mlp_swiglu_tile(
++    ev_mlp = detail_kernels::launch_fused_mlp_swiglu_tile(
+         q, d_qi8, d_qscale, w_gate, w_gate_scale, w_up, w_up_scale,
+         w.wfc2.weight, w.wfc2.scale, nullptr, delta_out,
+         R, hidden, ffn, group);
+     ++launches;
++    ev_prologue.wait();
++    ev_mlp.wait();
+     q.wait();
+     sycl::free(d_qi8, q);
+     sycl::free(d_qscale, q);
+-    sycl::free(d_fc1, q);
+     if (result) {
+         result->ok = true;
+         result->kernel_launches = launches;
+@@ -1591,15 +1630,20 @@
+                     sycl::group_barrier(wg);
+                 }
+ 
+-                // ---- 3) rowwise max |sw| (lane 0 serial scan; matches host) ----
+-                if (lid == 0) {
+-                    float mmax = 0.0f;
+-                    for (int32_t k = 0; k < ffn; ++k) {
+-                        const float m = std::fabs(sw[k]);
+-                        if (m > mmax) mmax = m;
+-                    }
+-                    gbuf[0] = mmax;
++                // ---- 3) rowwise max |sw| (PHASE63-M3: WG-parallel reduce) ----
++                // The p60 lane-0 serial scan of all ffn=14336 floats is the
++                // only serial stage of the kernel and runs on one lane of a
++                // 256-WI group; the same shape as the validated prologue
++                // pass-4 uses the WG max reduce (wg_max_reduce over the 256
++                // WIs in gbuf, lane 0 holds the max, broadcast after a
++                // barrier).  Numerically identical (max is associative and
++                // order-independent here: fmax over the same values).
++                float pmax = 0.0f;
++                for (int32_t k = static_cast<int32_t>(lid); k < ffn; k += static_cast<int32_t>(wg_size)) {
++                    const float m = std::fabs(sw[k]);
++                    if (m > pmax) pmax = m;
+                 }
++                (void)wg_max_reduce(item, gbuf, pmax);  // lane0 holds the max in gbuf[0]
+                 sycl::group_barrier(wg);
+                 const float row_max = gbuf[0];
+ 

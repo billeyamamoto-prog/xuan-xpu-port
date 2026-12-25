@@ -1,0 +1,30 @@
+  Device Type                  discrete                                                              
+  Health Status                N/A                                                                   
+  GPU Utilization (%)          Tile 0: 0                                                             
+  Compute Engines Util (%)     Tile 0: 0                                                             
+  GPU Power (W)                Tile 0: avg: 60, min: 58, max: 61, current: 61                        
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415                    
+---
+ 18:26:03 up 1 day,  1:45,  3 users,  load average: 0.31, 0.31, 0.33
+0
+open-webui Up 26 hours (healthy)
+artex-artex-gateway-1 Up 26 hours
+artex-artex-1 Up 26 hours
+artex-postgres-1 Up 26 hours (healthy)
+artex-docker-socket-proxy-1 Up 26 hours (healthy)
+juice-shop Up 26 hours
+---
+[89396.474583] xpu_lora_upscal[3823459]: segfault at 3483ab60 ip 0000000000407424 sp 00007ffc10771f30 error 4 in xpu_lora_upscale_sycl_kernels_test[7424,401000+15000] likely on CPU 6 (core 12, socket 0)
+[89538.752634] xpu_lora_upscal[3830860]: segfault at 2e9b7b60 ip 0000000000407424 sp 00007fff34afacd0 error 4 in xpu_lora_upscale_sycl_kernels_test[7424,401000+15000] likely on CPU 4 (core 8, socket 0)
+[89543.166234] xpu_lora_upscal[3831073]: segfault at 11b6bb60 ip 0000000000407424 sp 00007ffcf6471720 error 4 in xpu_lora_upscale_sycl_kernels_test[7424,401000+15000] likely on CPU 3 (core 4, socket 0)
+[89551.900963] xpu_lora_upscal[3831798]: segfault at 12851b60 ip 0000000000407424 sp 00007ffe8a09a830 error 4 in xpu_lora_upscale_sycl_kernels_test[7424,401000+15000] likely on CPU 4 (core 8, socket 0)
+[90058.625915] traps: xpu_cli_runner_[3914394] general protection fault ip:4347e4 sp:7f9f939fccd0 error:0 in xpu_cli_runner_test[347e4,403000+3d000]
+[90081.192324] traps: xpu_cli_runner_[3963562] general protection fault ip:4347e4 sp:75b1433fdcd0 error:0 in xpu_cli_runner_test[347e4,403000+3d000]
+[92662.739383] smoke_attn[4111621]: segfault at 26848000 ip 00000000004077b6 sp 00007ffffd33fd40 error 4 in smoke_attn[77b6,403000+15000] likely on CPU 2 (core 4, socket 0)
+               	Faulted Address: 0x0000c001ff8e0000
+[92663.816650] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10, state=0x289
+[92689.988048] smoke_attn[4112932]: segfault at 2b29b010 ip 00000000004079e0 sp 00007ffde1f38130 error 4 in smoke_attn[79e0,403000+15000] likely on CPU 2 (core 4, socket 0)
+               	Faulted Address: 0x0000c001ffd40000
+[92691.061989] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=4, state=0x289
+---
+21

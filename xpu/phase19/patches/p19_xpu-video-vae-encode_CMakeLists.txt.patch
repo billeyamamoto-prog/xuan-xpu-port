@@ -1,0 +1,10 @@
+--- a/xpu-video-vae-encode/CMakeLists.txt
++++ b/xpu-video-vae-encode/CMakeLists.txt
+@@ -48,6 +48,7 @@
+ set(XMX_KERNELS_DIR "" CACHE STRING "Path to xpu-xmx-kernels dir (sibling tarball)")
+ if(XPU_USE_XMX_KERNELS AND XMX_KERNELS_DIR)
+     include_directories("${XMX_KERNELS_DIR}/include")
++    add_compile_definitions(XPU_USE_XMX_KERNELS=1)  # phase 19: sources guard the fast path with #ifdef
+     set(XMX_KERNELS_SRCS
+         "${XMX_KERNELS_DIR}/src/onednn/xmx_conv3d.cpp"
+     )

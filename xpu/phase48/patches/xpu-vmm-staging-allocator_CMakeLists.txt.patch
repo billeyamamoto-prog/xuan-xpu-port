@@ -1,0 +1,28 @@
+--- a/xpu-vmm-staging-allocator/CMakeLists.txt	2026-12-23 22:39:19.000000000 +0800
++++ b/xpu-vmm-staging-allocator/CMakeLists.txt	2026-12-24 17:59:38.369510022 +0800
+@@ -28,6 +28,25 @@
+ # target_compile_options(xpu_vmm_staging_allocator_sycl
+ #     PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
+ 
++# ---------------------------------------------------------------------------
++# phase 48 (item 136): SYCL build — the same allocator sources compiled with
++# the DPC++ compiler (-fsycl) so its sycl::queue / sycl::malloc_* symbols are
++# the real SYCL ones (the pipeline/integration libs compiled with -fsycl call
++# VmmStagingAllocator::init(sycl::queue&, ...) with the real sycl::_V1::queue
++# type; linking the host-stub build would be an undefined symbol).
++# ---------------------------------------------------------------------------
++if(XPU_BUILD_SYCL OR CMAKE_CXX_COMPILER_ID MATCHES "Intel")
++    add_library(xpu_vmm_staging_allocator_sycl STATIC
++        include/vmm_staging_allocator.hpp
++        src/vmm_staging_allocator.cpp
++    )
++    target_compile_options(xpu_vmm_staging_allocator_sycl PRIVATE
++        $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++    target_link_options(xpu_vmm_staging_allocator_sycl PUBLIC
++        $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl>)
++    message(STATUS "xpu_vmm_staging_allocator: SYCL target enabled")
++endif()
++
+ install(TARGETS xpu_vmm_staging_allocator_host ARCHIVE DESTINATION lib)
+ install(TARGETS test_vmm_staging_allocator RUNTIME DESTINATION bin)
+ install(DIRECTORY include/ DESTINATION include/xpu_vmm_staging_allocator)

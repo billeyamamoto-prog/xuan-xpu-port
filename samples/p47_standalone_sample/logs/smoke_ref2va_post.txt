@@ -1,0 +1,23 @@
+== 2026-12-24T08:49:08Z ==
+-- uptime:
+ 16:49:08 up 2 days, 8 min,  2 users,  load average: 1.08, 0.90, 0.68
+-- engine resets:
+1
+-- Oops:
+0
+-- zombies:
+0
+-- mem:
+               total        used        free      shared  buff/cache   available
+Mem:           31852        2044       11026          13       19253       29807
+-- owner containers:
+open-webui Up 2 days (healthy)
+artex-artex-gateway-1 Up 2 days
+artex-artex-1 Up 2 days
+artex-postgres-1 Up 2 days (healthy)
+artex-docker-socket-proxy-1 Up 2 days (healthy)
+juice-shop Up 2 days
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            

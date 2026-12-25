@@ -1,0 +1,8 @@
+[te] probed: layers=50 hidden=5120 q_dim=8192 kv_dim=1024 inter=25600 heads=64 kv_heads=8 head_dim=128 vocab=151936 gs=256 rope_theta=5000000 eps=1.0e-06 final_norm=0 output=unnormalized_hidden_after_layer_50
+[te] plan_device_bytes(max_seq=256) = 26114581504 bytes = 24.321 GiB (budget 28.0 GiB)
+[te] device: Intel(R) Arc(TM) Pro B70 Graphics ; global_mem=31023 MiB
+[te] stage ok: 2.4 s (probe 0.0 s)
+[prof] S=7 layers=50  gemm=0.783 s (350 calls)  rmsnorm=0.126 (100)  attn=0.006 (50)  rope_qk=0.004 (50)  swiglu=0.285 (50)  rotate=0.080 (50)  resid=0.001 (100)
+[prof] embed=0.004  cos_sin=0.000  sum=1.284 s  (encode total 1.285 s, overhead=-0.003 s)
+[te] encode ok: S=7 hidden=5120 time=1.29 s (184.2 ms/token)
+[te] out: n=35840 finite=yes rms=84.768085 maxabs=15889.3789 -> data/x.f32

@@ -1,0 +1,263 @@
+--- a/p10_long_dit.cpp
++++ b/p10_long_dit.cpp
+@@ -83,8 +83,101 @@
+ #include <string>
+ #include <vector>
+ 
++// ---- xpu-dit-perf-opt: fused DiT kernels + WeightResident (additive) ----
++// Provides launch_fused_kv_projection / launch_fused_mlp_swiglu /
++// launch_fused_final_modulate_linear / launch_fused_final_gather_linear +
++// WeightResident.  Host C++20 reference compiles standalone; SYCL device
++// bodies are the detail_kernels::* SYCL kernels.  ALL toggles default false
++// => the validated path is untouched (bit-identical).
++#include "xpu_dit_perf_opt/dit_perf_opt.hpp"
++
++// ---------------------------------------------------------------------------
++// P10 perf-opt runtime config (read from env, opt-in, default off).
++// ---------------------------------------------------------------------------
++struct P10PerfOptConfig {
++    bool use_fused_kv = false;
++    bool use_fused_mlp = false;
++    bool use_fused_final = false;
++    bool weight_resident = false;
++    int32_t chunk_rows = 8192;
++    bool fail_closed = true;
++};
++
++static P10PerfOptConfig p10_perf_opt_cfg() {
++    P10PerfOptConfig c;
++    if (const char* e = std::getenv("P10_USE_FUSED_KV"))
++        c.use_fused_kv = std::atoi(e) != 0;
++    if (const char* e = std::getenv("P10_USE_FUSED_MLP"))
++        c.use_fused_mlp = std::atoi(e) != 0;
++    if (const char* e = std::getenv("P10_USE_FUSED_FINAL"))
++        c.use_fused_final = std::atoi(e) != 0;
++    if (const char* e = std::getenv("P10_WEIGHT_RESIDENT"))
++        c.weight_resident = std::atoi(e) != 0;
++    if (const char* e = std::getenv("P10_CHUNK_ROWS"))
++        c.chunk_rows = std::atoi(e);
++    if (const char* e = std::getenv("P10_PERF_OPT_FAIL_CLOSED"))
++        c.fail_closed = std::atoi(e) != 0;
++    return c;
++}
++
++// FIX 1: converter P10PerfOptConfig -> xpu_dit_perf_opt::DitPerfOptConfig.
++static xpu_dit_perf_opt::DitPerfOptConfig to_perf_opt_cfg(const P10PerfOptConfig& c) {
++    xpu_dit_perf_opt::DitPerfOptConfig d;
++    d.use_fused_kv    = c.use_fused_kv;
++    d.use_fused_mlp   = c.use_fused_mlp;
++    d.use_fused_final = c.use_fused_final;
++    d.weight_resident = c.weight_resident;
++    d.chunk_rows      = c.chunk_rows;
++    d.fail_closed     = c.fail_closed;
++    return d;
++}
++
++// ---------------------------------------------------------------------------
++// Convert p5 BlockWeights -> xpu-dit-perf-opt DitLayerWeights (view, no copy).
++// Block weights are INT8 ConvRot + per-row f32 scales, already resident from
++// p6_open.  Zero-cost view; carries the norm weights the fused wrappers need.
++// ---------------------------------------------------------------------------
++static inline xpu_dit_perf_opt::DitLayerWeights block_weights_view(
++    const BlockWeights& bw) {
++    xpu_dit_perf_opt::DitLayerWeights dlw;
++    dlw.wqkv = {bw.wqkv, bw.wsqkv, xpu_dit_perf_opt::kQkvCombined,
++                xpu_dit_perf_opt::kHidden};
++    dlw.wo   = {bw.wo,   bw.wso,   xpu_dit_perf_opt::kHidden,
++                xpu_dit_perf_opt::kInner};
++    dlw.wfc1 = {bw.wfc1, bw.wsfc1, xpu_dit_perf_opt::kFc1Combined,
++                xpu_dit_perf_opt::kHidden};
++    dlw.wfc2 = {bw.wfc2, bw.wsfc2, xpu_dit_perf_opt::kHidden,
++                xpu_dit_perf_opt::kFfn};
++    dlw.n1 = bw.n1;   // pre-attn RMSNorm weight (required by fused KV)
++    dlw.n2 = bw.n2;   // pre-MLP  RMSNorm weight (required by fused MLP)
++    dlw.qn = bw.qn;   // QK norm Q  (required by fused KV)
++    dlw.kn = bw.kn;   // QK norm K  (required by fused KV)
++    return dlw;
++}
++
++// ---------------------------------------------------------------------------
++// WeightResident wrapper around p6 resident weights.
++// p6_open already loads all 50 BlockWeights into device memory (P6Ctx.c.dw)
++// and keeps them resident until p6_close (process exit).  WeightResident does
++// NOT copy - it wraps the existing buffers, reports byte size for budgeting,
++// and guards the 28 GiB budget.
++// ---------------------------------------------------------------------------
++static bool p10_weight_resident_stage(const P6Ctx& x, std::string* err) {
++    if (!p10_perf_opt_cfg().weight_resident)
++        return true;
++    size_t needed = xpu_dit_perf_opt::WeightResident::estimate_weights_bytes(
++        x.nlayers, false);  // inclusive: block weights + top-level
++    if (needed > xpu_dit_perf_opt::kVramBudgetBytes) {
++        if (err) *err = "weight_resident: DiT weights " + std::to_string(needed) +
++            " bytes exceed 28 GiB budget";
++        return false;
++    }
++    return true;
++}
++
+ namespace p10 {
+ 
++
+ using bf16 = sycl::ext::oneapi::bfloat16;
+ using f16 = sycl::half;
+ 
+@@ -351,9 +444,10 @@
+ };
+ static P10Times g_times;
+ 
+-static void p10_block(const P6Ctx& x, const BlockWeights& bw, P10Ws& w, sycl::queue& q,
++static bool p10_block(const P6Ctx& x, const BlockWeights& bw, P10Ws& w, sycl::queue& q,
+                       int variant, float vscale, P10Times* tm, int stop_stage = 0,
+-                      int dbg_layer = -1, const char* dbg_dir = nullptr) {
++                      int dbg_layer = -1, const char* dbg_dir = nullptr,
++                      const P10PerfOptConfig* pcfg = nullptr) {
+     // Optional debug dumps (P10_DUMP_ATTN=dir, P10_DUMP_QKVROPE=dir) of the
+     // first chunk of layer dbg_layer: attn output [rows,inner] / qkv after rope
+     // [rows,3*inner] bf16 -> compare with dense p6_stage_block dumps.
+@@ -370,21 +464,50 @@
+     sdp_fn fn = variant ? g_sc.fp16_fast : g_sc.fp16;
+ 
+     // ---- KV pass -----------------------------------------------------------
++    const P10PerfOptConfig& cfg = pcfg ? *pcfg : p10_perf_opt_cfg();
++    const xpu_dit_perf_opt::DitLayerWeights dlw = block_weights_view(bw);
+     double t0 = now_ms();
+     for (int64_t r0 = 0; r0 < S; r0 += R) {
+         const int64_t rows = std::min(R, S - r0);
+-        launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
+-                                                  w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
+-        launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
+-                                       rows, HEADS, HDIM, ROT_DIM, EPS, q);
+-        gather_qkv_f16_rows(w.qkv, w.qf, w.kf, w.vf, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
+-                            HEADS, HDIM, vscale, q);
+-    }
++        if (cfg.use_fused_kv) {
++            xpu_dit_perf_opt::FusedKvResult kvr;
++            const xpu_dit_perf_opt::DitPerfOptConfig dcfg = to_perf_opt_cfg(cfg);
++            if (!xpu_dit_perf_opt::launch_fused_kv_projection(
++                    q, w.x + r0 * HIDDEN, dlw,
++                    shift_msa, scale_msa, w.mod_row,
++                    w.cosf + r0 * 48, w.sinf + r0 * 48,
++                    w.qf,                       // q_out scratch [rows, kInner] f16 (discarded)
++                    w.kf,                       // persistent K [Sp, kInner] f16
++                    w.vf,                       // persistent V [Sp, kInner] f16
++                    (int32_t)rows, (int32_t)S, (int32_t)w.Sp, (int32_t)r0,
++                    vscale, dcfg, &kvr)) {
++                if (cfg.fail_closed) {
++                    tm->attn_kv_ms += now_ms() - t0;
++                    return false;  // fail-closed: abort block on fused-KV error
++                }
++                // fail_closed == false: fall back to validated sequence.
++                launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
++                                                          w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++                xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++                launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
++                                               rows, HEADS, HDIM, ROT_DIM, EPS, q);
++                gather_qkv_f16_rows(w.qkv, w.qf, w.kf, w.vf, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
++                                    HEADS, HDIM, vscale, q);
++            }
++        } else {
++            launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n1, shift_msa, scale_msa,
++                                                      w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++            xpu_i8_gemm_bf16(w.qi8, bw.wqkv, w.qscale, bw.wsqkv, 0, nullptr, nullptr, w.qkv, rows, HIDDEN, 21504, &q, &impl);
++            launch_qk_rmsnorm_rope_chunked(w.qkv, bw.qn, bw.kn, w.cosf + r0 * 48, w.sinf + r0 * 48,
++                                           rows, HEADS, HDIM, ROT_DIM, EPS, q);
++            gather_qkv_f16_rows(w.qkv, w.qf, w.kf, w.vf, r0, (int32_t)rows, (int32_t)S, (int32_t)w.Sp,
++                                HEADS, HDIM, vscale, q);
++        }
++    }  // chunk loop
+     zero_kv_rows(w.kf, w.vf, S, w.Sp, INNER, q);
+     q.wait();
+     tm->attn_kv_ms += now_ms() - t0;
+-    if (stop_stage == 1) return;
++    if (stop_stage == 1) return true;
+ 
+     // ---- Q pass: attention over [r0, r1) against full KV -------------------
+     double tq = now_ms();
+@@ -434,21 +557,44 @@
+     }
+     q.wait();
+     tm->out_ms += now_ms() - tq;
+-    if (stop_stage == 2) return;
++    if (stop_stage == 2) return true;
+ 
+     // ---- MLP pass (chunked) -------------------------------------------------
+     double t2 = now_ms();
+     for (int64_t r0 = 0; r0 < S; r0 += R) {
+         const int64_t rows = std::min(R, S - r0);
+-        launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n2, shift_mlp, scale_mlp,
+-                                                  w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wfc1, w.qscale, bw.wsfc1, 0, nullptr, nullptr, w.fc1, rows, HIDDEN, 28672, &q, &impl);
+-        launch_swiglu_convrot_chunked(w.fc1, w.qi8, w.qscale, rows, FFN, q);
+-        xpu_i8_gemm_bf16(w.qi8, bw.wfc2, w.qscale, bw.wsfc2, 0, nullptr, nullptr, w.delta, rows, FFN, HIDDEN, &q, &impl);
+-        gated_residual_p5(w.delta, gate_mlp, w.mod_row + r0, w.x + r0 * HIDDEN, rows, HIDDEN, q);
+-    }
++        if (cfg.use_fused_mlp) {
++            xpu_dit_perf_opt::FusedMlpResult mlpr;
++            const xpu_dit_perf_opt::DitPerfOptConfig dcfg = to_perf_opt_cfg(cfg);
++            if (!xpu_dit_perf_opt::launch_fused_mlp_swiglu(
++                    q, w.x + r0 * HIDDEN, dlw,
++                    shift_mlp, scale_mlp, w.mod_row,
++                    w.delta + r0 * HIDDEN,
++                    (int32_t)rows, (int32_t)r0, dcfg, &mlpr)) {
++                if (cfg.fail_closed) {
++                    tm->mlp_ms += now_ms() - t2;
++                    return false;
++                }
++                launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n2, shift_mlp, scale_mlp,
++                                                          w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++                xpu_i8_gemm_bf16(w.qi8, bw.wfc1, w.qscale, bw.wsfc1, 0, nullptr, nullptr, w.fc1, rows, HIDDEN, 28672, &q, &impl);
++                launch_swiglu_convrot_chunked(w.fc1, w.qi8, w.qscale, rows, FFN, q);
++                xpu_i8_gemm_bf16(w.qi8, bw.wfc2, w.qscale, bw.wsfc2, 0, nullptr, nullptr, w.delta, rows, FFN, HIDDEN, &q, &impl);
++            }
++        } else {
++            launch_fused_rmsnorm_mod_convrot_quant_i8(w.x + r0 * HIDDEN, bw.n2, shift_mlp, scale_mlp,
++                                                      w.mod_row + r0, w.qi8, w.qscale, rows, HIDDEN, 256, EPS, &q);
++            xpu_i8_gemm_bf16(w.qi8, bw.wfc1, w.qscale, bw.wsfc1, 0, nullptr, nullptr, w.fc1, rows, HIDDEN, 28672, &q, &impl);
++            launch_swiglu_convrot_chunked(w.fc1, w.qi8, w.qscale, rows, FFN, q);
++            xpu_i8_gemm_bf16(w.qi8, bw.wfc2, w.qscale, bw.wsfc2, 0, nullptr, nullptr, w.delta, rows, FFN, HIDDEN, &q, &impl);
++        }
++        // FIX 7: ALWAYS apply the validated per-row gated residual (both paths).
++        gated_residual_p5(w.delta, gate_mlp, w.mod_row + r0, w.x + r0 * HIDDEN,
++                          rows, HIDDEN, q);
++    }  // chunk loop
+     q.wait();
+     tm->mlp_ms += now_ms() - t2;
++    return true;
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -574,6 +720,14 @@
+     int h6 = p6_open(ckpt, nlayers, with_top);
+     if (h6 < 0) { c->last_err = std::string("p6_open failed: ") + p6_last_error(); return -1; }
+     c->p6 = g_p6[h6];
++    // WeightResident: stage DiT weights once (already resident from p6_open;
++    // view-only, no copy).  Budget sanity check against 28 GiB.
++    if (!p10_weight_resident_stage(*c->p6, &c->last_err)) {
++        p6_close(h6);
++        g_p6[h6] = nullptr;
++        c->p6 = nullptr;
++        return -1;
++    }
+     if (!p10::sidecar_load()) {
+         c->last_err = "sidecar: " + p10::g_sc.err;
+         p6_close(h6);            // release the single handle so a later retry cannot double-open
+@@ -691,11 +845,15 @@
+     const char* dbg_dir = std::getenv("P10_DUMP_ATTN") ? std::getenv("P10_DUMP_ATTN")
+                                                         : std::getenv("P10_DUMP_QKVROPE");
+     const int dbg_layer = std::getenv("P10_DBG_LAYER") ? std::atoi(std::getenv("P10_DBG_LAYER")) : 0;
++    const P10PerfOptConfig pcfg = p10_perf_opt_cfg();
+     double t0 = now_ms();
+     for (int L = 0; L < x.nlayers; ++L) {
+         if (Lonly >= 0 && L != Lonly) continue;
+-        p10::p10_block(x, x.c.dw.blocks[L], w, q, variant, vscale, &tm, stop_stage,
+-                       (dbg_dir && L == dbg_layer) ? dbg_layer : -1, dbg_dir);
++        if (!p10::p10_block(x, x.c.dw.blocks[L], w, q, variant, vscale, &tm, stop_stage,
++                            (dbg_dir && L == dbg_layer) ? dbg_layer : -1, dbg_dir, &pcfg)) {
++            c.last_err = "p10_block failed (perf-opt fail-closed)";
++            return -1;  // abort the forward; do NOT continue on bad state
++        }
+         if (stop_stage) { q.wait(); }
+         if (dump_dir) {
+             bool want = false;

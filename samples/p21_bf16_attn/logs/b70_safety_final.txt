@@ -1,0 +1,36 @@
+--- date
+Wed Dec 23 06:50:37 PM CST 2026
+--- uptime
+ 18:50:37 up 1 day,  2:10,  3 users,  load average: 0.41, 0.39, 0.33
+--- xpu-smi
+  Health Status                N/A                                                                   
+  GPU Utilization (%)          Tile 0: 0                                                             
+  Compute Engines Util (%)     Tile 0: 0                                                             
+  GPU Power (W)                Tile 0: avg: 59, min: 59, max: 59, current: 59                        
+  GPU Memory Used (MiB)        Tile 0: avg: 415, min: 228, max: 601, current: 601                    
+--- zombie
+0
+--- docker
+open-webui Up 26 hours (healthy)
+artex-artex-gateway-1 Up 26 hours
+artex-artex-1 Up 26 hours
+artex-postgres-1 Up 26 hours (healthy)
+artex-docker-socket-proxy-1 Up 26 hours (healthy)
+juice-shop Up 26 hours
+--- dmesg reset
+21
+--- dmesg last xe/segfault
+[92662.739383] smoke_attn[4111621]: segfault at 26848000 ip 00000000004077b6 sp 00007ffffd33fd40 error 4 in smoke_attn[77b6,403000+15000] likely on CPU 2 (core 4, socket 0)
+               	Faulted Address: 0x0000c001ff8e0000
+[92663.816650] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=10, state=0x289
+[92689.988048] smoke_attn[4112932]: segfault at 2b29b010 ip 00000000004079e0 sp 00007ffde1f38130 error 4 in smoke_attn[79e0,403000+15000] likely on CPU 2 (core 4, socket 0)
+               	Faulted Address: 0x0000c001ffd40000
+[92691.061989] xe 0000:03:00.0: [drm] Tile0: GT0: Engine reset: engine_class=bcs, logical_mask: 0x1, guc_id=4, state=0x289
+[94019.319461] smoke_attn[4166470]: segfault at 3b8e0000 ip 0000000000407a00 sp 00007fff9afe95f0 error 4 in smoke_attn[7a00,403000+14000] likely on CPU 3 (core 4, socket 0)
+[94077.031951] dbg_ref[4169336]: segfault at 10ece000 ip 0000000000403200 sp 00007ffd68373130 error 4 in dbg_ref[3200,402000+11000] likely on CPU 18 (core 30, socket 0)
+--- ss
+State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess
+LISTEN 0      4096         0.0.0.0:8788       0.0.0.0:*          
+LISTEN 0      4096         0.0.0.0:8787       0.0.0.0:*          
+LISTEN 0      4096       127.0.0.1:34957      0.0.0.0:*          
+LISTEN 0      511        127.0.0.1:6800       0.0.0.0:*          

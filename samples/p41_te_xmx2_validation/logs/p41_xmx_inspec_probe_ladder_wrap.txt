@@ -1,0 +1,88 @@
+== pre
+2026-12-24T02:47:34Z
+ 10:47:34 up 1 day, 18:07,  2 users,  load average: 0.81, 0.66, 0.53
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 58, min: 58, max: 59, current: 58                
+  GPU Core Temperature         Tile 0: avg: 44, min: 44, max: 44, current: 44                
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 228            
+zombie=0
+healthy=3
+reset_count=29
+oops_count=6
+[xmx_inspec_probe] phase41 = p39 validated in-spec checks + TE2 stepped ladder (unbuffered)
+[xmx] device: Intel(R) Arc(TM) Pro B70 Graphics
+[xmx] matrix_combinations: 53 entries
+[xmx]   atype=9 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=9 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=9 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=5 btype=5 ctype=7 dtype=7 m=0 n=16 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=0 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=16 n=16 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=16
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=1 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=3 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=3 dtype=1 m=32 n=64 k=32
+[xmx]   atype=1 btype=1 ctype=1 dtype=1 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=0 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=16 n=16 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=16
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=1 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=3 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=3 dtype=0 m=32 n=64 k=32
+[xmx]   atype=0 btype=0 ctype=0 dtype=0 m=32 n=64 k=32
+[xmx]   atype=2 btype=2 ctype=3 dtype=3 m=0 n=16 k=8
+[xmx] caps: i8_8x16x32=1 bf16_16x16x16=1 bf16_32x64x32=1
+  bf16 type identity hip==sycl for 131073 floats + RNE: OK
+  i8_gemm M=8 N=16 K=32: relL2 vs CPU = 4.318e-08 OK
+  i8_gemm M=7 N=16 K=32: relL2 vs CPU = 5.081e-08 OK
+  bf16 gemm M=16 N=16 K=16: relL2 vs CPU = -nan FAIL
+[xmx_inspec_probe] FAIL (p39 in-spec checks) rc=1
+rc=1
+== post
+2026-12-24T02:47:35Z
+ 10:47:35 up 1 day, 18:07,  2 users,  load average: 0.91, 0.68, 0.54
+  GPU Utilization (%)          Tile 0: 0                                                     
+  Compute Engines Util (%)     Tile 0: 0                                                     
+  GPU Power (W)                Tile 0: avg: 90, min: 89, max: 91, current: 89                
+  GPU Core Temperature         Tile 0: avg: 46, min: 45, max: 46, current: 46                
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228            
+zombie=0
+healthy=3
+reset_count=29
+oops_count=6
+dmesg Engine reset count: before=29 after=29

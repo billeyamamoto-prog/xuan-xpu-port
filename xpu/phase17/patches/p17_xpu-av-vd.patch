@@ -1,0 +1,278 @@
+diff -ruN '--exclude=*.tar.gz' xpu-av-vd/CMakeLists.txt /tmp/p17snap/xpu-av-vd/CMakeLists.txt
+--- a/xpu-av-vd/CMakeLists.txt	2026-12-23 04:06:39.000000000 +0000
++++ b/xpu-av-vd/CMakeLists.txt	2026-12-23 06:02:56.184807535 +0000
+@@ -1,6 +1,6 @@
+ cmake_minimum_required(VERSION 3.24)
+ project(xpu_av_vd LANGUAGES CXX)
+-set(CMAKE_CXX_STANDARD 17)
++set(CMAKE_CXX_STANDARD 20)  # phase 17: sources use std::bit_cast (C++20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+diff -ruN '--exclude=*.tar.gz' xpu-av-vd/include/xpu_av_vd_xpu.hpp /tmp/p17snap/xpu-av-vd/include/xpu_av_vd_xpu.hpp
+--- a/xpu-av-vd/include/xpu_av_vd_xpu.hpp	2026-12-23 03:24:08.000000000 +0000
++++ b/xpu-av-vd/include/xpu_av_vd_xpu.hpp	2026-12-23 06:16:51.815509215 +0000
+@@ -64,6 +64,7 @@
+     const float* weight = nullptr;  // [in_ch, out_ch, kernel_size]
+     const float* bias = nullptr;
+     int32_t in_ch = 0, out_ch = 0, kernel_size = 0, stride = 1, padding = 0;
++    int32_t dilation = 1;  // phase 17: .cpp sets stage.ups.dilation = 1
+ };
+ struct AudioAct1dView {
+     const float* exp_alpha = nullptr;     // [channels]
+@@ -156,6 +157,7 @@
+     int32_t num_register_tokens = 4;
+     float rope_theta = 100.0f, rope_ratio = 0.75f;
+     int32_t rope_rot_dim = 48;
++    float rms_norm_eps = 1e-6f;  // phase 17: .cpp reads c.rms_norm_eps
+     int32_t clip_length = 17, token_drop = 3;
+     std::vector<float> latents_mean;   // [z_channels]
+     std::vector<float> latents_std;    // [z_channels]
+diff -ruN '--exclude=*.tar.gz' xpu-av-vd/src/av_vd_xpu.cpp /tmp/p17snap/xpu-av-vd/src/av_vd_xpu.cpp
+--- a/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 03:36:34.000000000 +0000
++++ b/xpu-av-vd/src/av_vd_xpu.cpp	2026-12-23 06:16:28.219445363 +0000
+@@ -30,6 +30,8 @@
+ namespace xpu_av_vd {
+ namespace {
+ 
++using xpu_av_vd::kernels::for_each_1d;  // phase 17: was used unqualified
++
+ inline bool fail(std::string* err, const std::string& msg) {
+     if (err) *err = msg;
+     return false;
+@@ -88,6 +90,7 @@
+ 
+ class SafetensorsView {
+ public:
++    SafetensorsView() = default;  // phase 17: `SafetensorsView st;` needs a default ctor
+     ~SafetensorsView() { close(); }
+     SafetensorsView(const SafetensorsView&) = delete;
+     SafetensorsView& operator=(const SafetensorsView&) = delete;
+@@ -174,7 +177,9 @@
+                 if (!pstr(s, i, mk)) return false;
+                 i = ws(s, i + 1);
+                 if (i >= s.size() || s[i] != ':') return false;
+-                if (!pstr(s, i + 1, mv)) return false;
++                size_t vi = i + 1;  // phase 17: pstr takes size_t& (i + 1 is an rvalue)
++                if (!pstr(s, vi, mv)) return false;
++                i = vi;
+                 meta_.emplace_back(mk, mv);
+                 i = ws(s, i + 1);
+                 if (i < s.size() && s[i] == ',') ++i;
+@@ -247,6 +252,10 @@
+     out = p;
+     return true;
+ }
++static size_t ws_free(const std::string& s, size_t i) {  // phase 17: file-scope ws
++    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
++    return i;
++}
+ static bool json_float_array(const std::string& j, const std::string& k, std::vector<float>& out) {
+     size_t p = 0;
+     if (!json_find(j, k, p)) return false;
+@@ -254,7 +263,7 @@
+     ++p;
+     out.clear();
+     while (true) {
+-        p = ws(j, p);
++        p = ws_free(j, p);
+         if (p < j.size() && j[p] == ']') { ++p; break; }
+         out.push_back(static_cast<float>(std::strtod(j.c_str() + p, nullptr)));
+         while (p < j.size() && j[p] != ',' && j[p] != ']') ++p;
+@@ -371,7 +380,7 @@
+     return b.total;
+ }
+ 
+-AudioVaeXpu::AudioDecodeWorkspaceBounds AudioVaeXpu::compute_workspace_bounds(
++AudioDecodeWorkspaceBounds AudioVaeXpu::compute_workspace_bounds(
+     int32_t batch, int32_t stereo_ch, int32_t latent_frames,
+     const AudioVaeConfig& cfg) {
+     AudioDecodeWorkspaceBounds b;
+@@ -1120,7 +1129,7 @@
+                                        nullptr, nullptr, nullptr, nullptr,
+                                        static_cast<int64_t>(batch) * seq_len,
+                                        D, heads, hdim,
+-                                       1.0f / std::sqrtf(static_cast<float>(hdim)),
++                                       1.0f / std::sqrt(static_cast<float>(hdim)),
+                                        buf_cu_seqlens, batch + 1);
+ 
+         // bf16 attn_out → f32 attn_out_f32 (reuse buf_attn_out)
+diff -ruN '--exclude=*.tar.gz' xpu-av-vd/src/sycl_kernels.cpp /tmp/p17snap/xpu-av-vd/src/sycl_kernels.cpp
+--- a/xpu-av-vd/src/sycl_kernels.cpp	2026-12-22 19:59:26.000000000 +0000
++++ b/xpu-av-vd/src/sycl_kernels.cpp	2026-12-23 06:14:08.866051036 +0000
+@@ -149,7 +149,7 @@
+         const int32_t c = static_cast<int32_t>(rem / L);
+         const float v = x[g];
+         const float a = exp_alpha[c];
+-        const float sinh_ax = (std::expf(a * v) - std::expf(-a * v)) * 0.5f;
++        const float sinh_ax = (std::exp(a * v) - std::exp(-a * v)) * 0.5f;
+         y[g] = (sinh_ax == 0.0f) ? v : (v / sinh_ax) * inv_exp_beta[c];
+     });
+ }
+@@ -216,27 +216,8 @@
+     });
+ }
+ 
+-void launch_rmsnorm_qk_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
+-    const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
+-    int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
+-    const int32_t half = rot_dim / 2;
+-    const int64_t jobs = seq * num_heads * half;
+-    for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+-        const int64_t s = g / (num_heads * half);
+-        const int64_t rem = g - s * num_heads * half;
+-        const int32_t h = static_cast<int32_t>(rem / half);
+-        const int32_t pair = static_cast<int32_t>(rem % half);
+-        // rmsnorm per head over head_dim
+-        float* acc_q = nullptr;  // placeholder: full-head rmsnorm needs a reduction over head_dim
+-        (void)s; (void)h; (void)pair; (void)q; (void)k; (void)norm_w; (void)cos_f32; (void)sin_f32; (void)eps;
+-    });
+-    // NOTE: per-head RMSNorm over head_dim requires a reduction; this skeleton
+-    // launches one thread per (seq, head, half-pair) but the rmsnorm reduction
+-    // over head_dim is not vectorized here. B70 build should implement rmsnorm
+-    // as a separate per-head reduction kernel then apply RoPE. Kept as stub for
+-    // compile-check of structure only.
+-}
++// phase 17: removed the duplicate stub definition of launch_rmsnorm_qk_rope —
++// the real fused implementation below (rmsnorm_head x2 + apply_rope) is kept.
+ 
+ // NOTE: per-head RMSNorm over head_dim requires a reduction; implemented below
+ // as launch_rmsnorm_head (one thread per (seq,head) reducing over head_dim).
+@@ -256,7 +237,7 @@
+             float v = static_cast<float>(row[d]);
+             sum_sq += v * v;
+         }
+-        float rstd = 1.0f / std::sqrtf(sum_sq / static_cast<float>(head_dim) + eps);
++        float rstd = 1.0f / std::sqrt(sum_sq / static_cast<float>(head_dim) + eps);
+         __hip_bfloat16* out_row = io + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+         for (int32_t d = 0; d < head_dim; ++d) {
+             out_row[d] = static_cast<__hip_bfloat16>(static_cast<float>(row[d]) * rstd *
+@@ -269,7 +250,7 @@
+ // cos/sin [seq, rot_dim/2]; rot_dim interleaved pairs over the first rot_dim
+ // dims of each head; remaining dims unchanged.
+ void launch_apply_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim) {
+     const int32_t half = rot_dim / 2;
+@@ -284,8 +265,8 @@
+         if (d1 >= head_dim) return;
+         const float c = cos_f32[static_cast<size_t>(s) * half + pair];
+         const float s_ = sin_f32[static_cast<size_t>(s) * half + pair];
+-        __hip_bfloat16* qrow = q + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+-        __hip_bfloat16* krow = k + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
++        __hip_bfloat16* qrow = qbuf + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
++        __hip_bfloat16* krow = kbuf + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+         float q0 = static_cast<float>(qrow[d0]);
+         float q1 = static_cast<float>(qrow[d1]);
+         float k0 = static_cast<float>(krow[d0]);
+@@ -299,12 +280,12 @@
+ 
+ // Fused: RMSNorm(q,k) then RoPE, per head.
+ void launch_rmsnorm_qk_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps) {
+-    launch_rmsnorm_head(q, q, norm_w, seq, num_heads, head_dim, eps);
+-    launch_rmsnorm_head(q, k, norm_w, seq, num_heads, head_dim, eps);
+-    launch_apply_rope(q, q, k, cos_f32, sin_f32, seq, num_heads, head_dim, rot_dim);
++    launch_rmsnorm_head(q, qbuf, norm_w, seq, num_heads, head_dim, eps);
++    launch_rmsnorm_head(q, kbuf, norm_w, seq, num_heads, head_dim, eps);
++    launch_apply_rope(q, qbuf, kbuf, cos_f32, sin_f32, seq, num_heads, head_dim, rot_dim);
+ }
+ 
+ // QKV linear + bidirectional varlen attention (no causal mask), fp32 online
+@@ -336,12 +317,12 @@
+                 for (int32_t dd = 0; dd < head_dim; ++dd)
+                     sv += static_cast<float>(qrow[dd]) * static_cast<float>(krow[dd]);
+                 sv *= scale;
+-                float mn = std::fmaxf(m, sv);
++                float mn = std::fmax(m, sv);
+                 if (mn > m) {
+-                    const float a = std::expf(m - mn);
++                    const float a = std::exp(m - mn);
+                     l *= a; acc *= a; m = mn;
+                 }
+-                const float p = std::expf(sv - m);
++                const float p = std::exp(sv - m);
+                 l += p;
+                 const __hip_bfloat16* vrow = qkv_in + (static_cast<size_t>(s0 + t2) * (3 * dim) + 2 * dim + h * head_dim + d);
+                 acc += p * static_cast<float>(vrow[0]);
+@@ -387,7 +368,7 @@
+             }
+             gv += b1[f];
+             uv += b2[f];
+-            float gate = gv / (1.0f + std::expf(-gv));  // silu
++            float gate = gv / (1.0f + std::exp(-gv));  // silu
+             sum += gate * uv * w3[static_cast<size_t>(d) * ffn_inner + f];
+         }
+         sum += b3[d];
+@@ -411,8 +392,8 @@
+             sum += v; sq += v * v;
+         }
+         float mean = sum / dim;
+-        float var = std::fmaxf(0.0f, sq / dim - mean * mean);
+-        float rstd = 1.0f / std::sqrtf(var + eps);
++        float var = std::fmax(0.0f, sq / dim - mean * mean);
++        float rstd = 1.0f / std::sqrt(var + eps);
+         float v = static_cast<float>(row[d]);
+         out[g] = static_cast<__hip_bfloat16>((v - mean) * rstd * weight[d] + bias[d]);
+     });
+@@ -431,8 +412,8 @@
+     const int32_t patch_dim = out_channels * patch_size_t * patch_size * patch_size;
+     const int64_t jobs = static_cast<int64_t>(B) * num_patches * patch_dim;
+     for_each_1d(q, jobs, [=](int64_t g, int64_t /*total*/) {
+-        const int64_t b = g / (num_patches * patch_dim);
+-        const int64_t rem = g - b * num_patches * patch_dim;
++        const int64_t batch = g / (num_patches * patch_dim);  // phase 17: `b` is the bias param
++        const int64_t rem = g - batch * num_patches * patch_dim;
+         const int32_t p = static_cast<int32_t>(rem / patch_dim);
+         const int32_t sub = static_cast<int32_t>(rem - p * patch_dim);
+         // decode sub into (c,dt,dh,dw)
+@@ -442,9 +423,9 @@
+         const int32_t rem3 = rem2 - dt * patch_size * patch_size;
+         const int32_t dh = rem3 / patch_size;
+         const int32_t dw = rem3 - dh * patch_size;
+-        // linear: out_sub = attn_out[b,p,:] @ w[sub,:] + b[sub]
++        // linear: out_sub = attn_out[batch,p,:] @ w[sub,:] + b[sub]
+         float acc = b ? b[sub] : 0.0f;
+-        const __hip_bfloat16* prow = attn_out + static_cast<size_t>(b) * num_patches * dim + p * dim;
++        const __hip_bfloat16* prow = attn_out + static_cast<size_t>(batch) * num_patches * dim + p * dim;
+         const float* w_row = w + static_cast<size_t>(sub) * dim;
+         for (int32_t i = 0; i < dim; ++i) acc += static_cast<float>(prow[i]) * w_row[i];
+         // position
+@@ -490,7 +471,7 @@
+         const int32_t ax = idx / freqs_per_axis;
+         const int32_t f = idx - ax * freqs_per_axis;
+         float exponent = static_cast<float>(2 * kNDim * f) / static_cast<float>(rot_dim);
+-        float inv_freq = 1.0f / std::powf(rotary_base, exponent);
++        float inv_freq = 1.0f / std::pow(rotary_base, exponent);
+         const float two_pi = 2.0f * 3.14159265358979323846f;
+         int32_t ti = 0, hi = 0, wi = 0;
+         {
+@@ -505,8 +486,8 @@
+         float cw = 2.0f * ((static_cast<float>(wi) + 0.5f) / static_cast<float>(latent_w)) - 1.0f;
+         float coords[3] = {ct, ch, cw};
+         float angle = two_pi * coords[ax] * inv_freq;
+-        cos_out[g] = std::cosf(angle);
+-        sin_out[g] = std::sinf(angle);
++        cos_out[g] = std::cos(angle);
++        sin_out[g] = std::sin(angle);
+     });
+ }
+ 
+diff -ruN '--exclude=*.tar.gz' xpu-av-vd/src/sycl_kernels.hpp /tmp/p17snap/xpu-av-vd/src/sycl_kernels.hpp
+--- a/xpu-av-vd/src/sycl_kernels.hpp	2026-12-22 19:55:17.000000000 +0000
++++ b/xpu-av-vd/src/sycl_kernels.hpp	2026-12-23 06:11:24.568539050 +0000
+@@ -105,7 +105,7 @@
+ // RMSNorm + QK split-half RoPE in place on q,k [B*seq, num_heads, head_dim] (bf16 storage, f32 acc)
+ // cos/sin [seq, rot_dim/2] f32; rot_dim split across sections handled by caller via cos/sin tables.
+ void launch_rmsnorm_qk_rope(queue& q,
+-    __hip_bfloat16* q, __hip_bfloat16* k,
++    __hip_bfloat16* qbuf, __hip_bfloat16* kbuf,
+     const __hip_bfloat16* norm_w, const float* cos_f32, const float* sin_f32,
+     int64_t seq, int32_t num_heads, int32_t head_dim, int32_t rot_dim, float eps);
+ 

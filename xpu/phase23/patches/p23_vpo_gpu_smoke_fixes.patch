@@ -1,0 +1,105 @@
+--- a/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 11:24:03.000000000 +0000
++++ b/xpu-vae-perf-opt/src/vae_perf_opt.cpp	2026-12-23 12:26:34.868358457 +0000
+@@ -346,7 +346,11 @@
+                    const VaePerfOptConfig& cfg) {
+     dnnl::engine eng;
+     dnnl::stream strm;
+-    const void* ptrs[4] = {input, weight, bias, output};
++    // phase 23 fix: the pointer list must not contain a null bias slot (the
++    // old {input, weight, bias, output} + count 3 checked the null bias
++    // instead of output => every bias==nullptr call failed the USM check and
++    // silently fell back to scalar).
++    const void* ptrs[4] = {input, weight, output, bias};
+     if (!onednn_begin(q, eng, strm, err, "conv3d_bf16", ptrs, bias ? 4u : 3u)) {
+         return false;
+     }
+@@ -444,7 +448,8 @@
+                    size_t workspace_bytes, const VaePerfOptConfig& cfg) {
+     dnnl::engine eng;
+     dnnl::stream strm;
+-    const void* ptrs[4] = {input, weight, bias, output};
++    // phase 23 fix: null bias must not enter the USM check (see conv3d).
++    const void* ptrs[4] = {input, weight, output, bias};
+     if (!onednn_begin(q, eng, strm, err, "conv1d_bf16", ptrs, bias ? 4u : 3u)) {
+         return false;
+     }
+@@ -559,7 +564,8 @@
+     }
+     dnnl::engine eng;
+     dnnl::stream strm;
+-    const void* ptrs[4] = {input, weight, bias, output};
++    // phase 23 fix: null bias must not enter the USM check (see conv3d).
++    const void* ptrs[4] = {input, weight, output, bias};
+     if (!onednn_begin(q, eng, strm, err, "conv_transpose1d_bf16", ptrs,
+                       bias ? 4u : 3u)) {
+         return false;
+@@ -569,8 +575,14 @@
+                                            dnnl::memory::dims{1, L});
+     const auto wei_md = dnnl::memory::desc(dnnl::memory::dims{C, Cout}, dt,
+                                            dnnl::memory::dims{static_cast<int64_t>(Cout) * Kw, Kw});
++    // phase 23 fix: the destination plane is [Cout, oL] per batch (the caller
++    // layout out[n, oc, i*2 + k]); oneDNN sees it as dims {L, Cout} with the
++    // L-axis stride 2 (i*2) and the Cout-axis stride oL (oc*oL).  The
++    // original {2, 1} wrote every channel at a consecutive element, so oc>0
++    // overwrote the k=1 slots (and the k=1..Kw-1 sums collided).  See
++    // XPU_PORT_PHASE23.md §2 (GPU smoke: relL2 1.24 -> 0).
+     const auto dst_md = dnnl::memory::desc(dnnl::memory::dims{L, Cout}, dt,
+-                                           dnnl::memory::dims{2, 1});
++                                           dnnl::memory::dims{2, oL});
+     const auto bias_md = dnnl::memory::desc(dnnl::memory::dims{1, Cout}, dt,
+                                             dnnl::memory::dims{Cout, 1});
+ 
+@@ -646,10 +658,12 @@
+                const void* bias, void* dst, int64_t ldd,
+                dnnl::memory::data_type dst_dt, bool accumulate, std::string* err,
+                void* scratch, size_t scratch_bytes, const VaePerfOptConfig& cfg,
+-               const char* who, const std::string& key_extra) {
++               const char* who, const std::string& key_extra,
++               bool bias_over_m = false) {
+     dnnl::engine eng;
+     dnnl::stream strm;
+-    const void* ptrs[4] = {a, b, bias, dst};
++    // phase 23 fix: null bias must not enter the USM check (see conv3d).
++    const void* ptrs[4] = {a, b, dst, bias};
+     if (!onednn_begin(q, eng, strm, err, who, ptrs, bias ? 4u : 3u)) return false;
+ 
+     const auto src_dt = vae_dnnl_dt(cfg);
+@@ -673,7 +687,7 @@
+         std::to_string(sb_k) + ":" + std::to_string(sb_n) + ":" + std::to_string(ldd) +
+         ":" + std::to_string(static_cast<int>(src_dt)) + ":" +
+         std::to_string(static_cast<int>(dst_dt)) + ":" + (bias ? "b" : "n") +
+-        (accumulate ? "+sum" : "");
++        (accumulate ? "+sum" : "") + (bias_over_m ? "+bm" : "");
+ 
+     OneDnnRt::CachedPrim cp;
+     std::unordered_map<int, dnnl::memory> args;
+@@ -681,8 +695,17 @@
+     args.emplace(DNNL_ARG_WEIGHTS, make_mem(b_md, eng, b));
+     args.emplace(DNNL_ARG_DST, make_mem(c_md, eng, dst));
+     if (bias) {
+-        const auto bias_md = dnnl::memory::desc(dnnl::memory::dims{1, N}, src_dt,
+-                                                dnnl::memory::dims{N, 1});
++        // phase 23 fix: attn_projection has a per-output-channel bias over M
++        // (bias[C], output [C, Ta]) while linear/SwiGLU have a per-column
++        // bias[N].  oneDNN accepts {M,1} strides {1,0} (per-row broadcast);
++        // the original code always used {1,N} => attn_projection read
++        // bias[0..Ta-1] from a C-element buffer (wrong bias + OOB read).
++        const auto bias_md =
++            bias_over_m
++                ? dnnl::memory::desc(dnnl::memory::dims{M, 1}, src_dt,
++                                     dnnl::memory::dims{1, 0})
++                : dnnl::memory::desc(dnnl::memory::dims{1, N}, src_dt,
++                                     dnnl::memory::dims{N, 1});
+         if (!cached_prim<dnnl::matmul>(key, [&]() {
+                 return dnnl::matmul::primitive_desc(eng, a_md, b_md, bias_md, c_md, attr);
+             }, cp, err)) {
+@@ -1453,7 +1476,8 @@
+         __hip_bfloat16* y_b = y + static_cast<size_t>(b) * C * Ta;
+         if (!gemm_impl(q, weight, C, D, D, x_b, Ta, 1, Ta, bias, y_b, Ta,
+                        dnnl::memory::data_type::bf16, false, err, scratch,
+-                       scratch_bytes, cfg_, "attn_projection_bf16", "proj")) {
++                       scratch_bytes, cfg_, "attn_projection_bf16", "proj",
++                       /*bias_over_m=*/true)) {
+             return false;
+         }
+     }

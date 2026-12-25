@@ -1,0 +1,14 @@
+{
+  "_note": "Phase 36 Qwen3-VL TE parity vs Phase 26 gold (hidden_f32); relL2 = ||ours-gold||/||gold|| over all S*5120 elements",
+  "baseline_scalar_s7": {"relL2": 8.33321256028408e-06, "maxabs": 0.1318359375, "corr": 0.9999999999998738, "finite": true, "encode_s": 3.47},
+  "mmap_scalar_s7": {"relL2": 8.33321256028408e-06, "maxabs": 0.1318359375, "bit_identical_to_baseline": true, "encode_s": 3.46, "probe_s": 0.002, "host_rss_peak_mb": 8.6},
+  "gemm_ilp_s7": {"relL2": 7.4030743894585596e-06, "maxabs": 0.1181640625, "encode_s": 1.28, "deterministic": true},
+  "gemm_ilp_s16": {"relL2": 4.736023877316049e-06, "maxabs": 0.0732421875, "encode_s": 2.04},
+  "gemm_ilp_s30": {"relL2": 2.084318163560623e-06, "maxabs": 0.0302734375, "encode_s": 3.42},
+  "gemm_vec_s7": {"relL2": 8.33321256028408e-06, "maxabs": 0.1318359375, "bit_identical_to_scalar": true, "encode_s": 1.36},
+  "gemm_ilp2_s7": {"relL2": 9.005383926400274e-06, "maxabs": 0.1435546875, "encode_s": 1.30},
+  "long_seq_sanity": {"s512": {"encode_s": 68.89, "finite": true, "vram_peak_gib": 25.06}, "s1024": {"encode_s": 179.32, "finite": true, "vram_peak_gib": 25.49}},
+  "vram_peak_gib_s16_ilp": 24.80,
+  "incident": {"type": "xe bcs engine reset", "reset_count": "26->27", "trigger": "xmx_i8_probe uint8 joint_matrix 16x64x32 sint32 acc", "cause": "device-side sycl::exception joint_matrix not supported -> kernel abort -> engine timeout/reset"},
+  "xmx": {"connected": false, "matrix_combinations_int8": "uint8/sint8 x uint8/sint8 -> sint32, N=16, K=32, max M=8", "bf16": "16x16x16 .. 32x64x32", "xpu_xmx_kernels": "host reference stub only"}
+}

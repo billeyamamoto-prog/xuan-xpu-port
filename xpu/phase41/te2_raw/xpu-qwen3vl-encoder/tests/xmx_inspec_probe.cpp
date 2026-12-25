@@ -1,0 +1,447 @@
+// xmx_inspec_probe.cpp — STEPPED FAIL-SAFE LADDER for the phase 37/39 XMX
+// fast paths (B70 only).
+//
+// Rebuilt after the Phase 39 incident: an extended probe ran new shapes
+// (bf16 16x16x16 M=32/N=64/K=32; int8 multi-launch M=8/N=99200/K=32 = 6200
+// blocks in 2 launches) and triggered an xe bcs+ccs engine reset (27->29)
+// with a faulted write range of 0x11000 = 69,632 B (~68 KiB, reported as
+// ~1.1 MiB past an allocation boundary). Static review found (a) the
+// kernel/unpack tile decode used the LOCAL block id without blkbase for
+// launches >= 1 (fixed in src/xmx_fastpath.cpp) and (b) exact-size probe
+// allocations with no guard slack. This ladder is designed so the NEXT
+// incident pinpoints the exact step instead of a mid-gate reset:
+//
+//   * one shape per step; start at the smallest known-good
+//     (bf16 16x16x16, M=16/N=16/K=32), grow ONE dimension at a time
+//     (M, then N, then K, then launch count), int8 ladder after bf16;
+//   * every allocation carries guard bands (>= 1 MiB on y/scratch, 64 KiB on
+//     inputs — larger than the 69,632 B faulted range) filled with a sentinel
+//     and verified after every step, so a boundary write is a DETECTED canary
+//     hit, not a bus fault;
+//   * every step is submitted, then completed via a host_task marker event
+//     polled with a timeout (TE_XMX_PROBE_TIMEOUT_S, default 30 s) — a hung
+//     kernel is reported as a failed step, never an infinite wait, and
+//     nothing is freed while work is in flight (event/list discipline);
+//   * y is canary-filled (NaN) and must be FULLY overwritten: unwritten
+//     elements are exactly what the phase 37 multi-launch decode bug produced;
+//   * each step prints immediately (unbuffered) and the ladder STOPS at the
+//     first failing step (fail-closed; never retry with other tiles).
+//
+// Build (B70):
+//   icpx -fsycl -O2 -std=c++20 -DTE_ENABLE_XMX_FASTPATH \
+//     -I include -I src \
+//     tests/xmx_inspec_probe.cpp src/xmx_fastpath.cpp src/sycl_kernels.cpp \
+//     -o bins/xmx_inspec_probe
+// (add the superbuild common/ include first if the module's sycl.hpp guard
+//  is needed, as with the te_parity_p36 builds)
+//
+// Exit codes: 0 = ladder PASS; 1 = step verification failed; 2 = step timed
+// out (hung kernel — record the step name, STOP); 3 = device/alloc failure.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "xmx_fastpath.hpp"
+#include "sycl_kernels.hpp"
+#include "xmx_tiling.hpp"
+
+namespace {
+
+using bf16 = sycl::__hip_bfloat16;
+using sycl_bf16 = sycl::ext::oneapi::bfloat16;
+
+constexpr size_t kGuardY = 1u << 20;       // 1 MiB guard each side of y/scratch
+constexpr size_t kGuardIn = 1u << 16;      // 64 KiB guard each side of inputs
+constexpr double kDefaultTimeoutS = 30.0;
+
+int g_fail = 0;
+
+uint64_t lcg(uint64_t& s) {
+    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+    return s >> 17;
+}
+float rnd(uint64_t& s, float lo, float hi) {
+    return lo + (hi - lo) * static_cast<float>(lcg(s) % 1000000u) / 1000000.0f;
+}
+
+double rel_l2(const std::vector<float>& got, const std::vector<float>& ref) {
+    double num = 0.0, den = 0.0;
+    for (size_t i = 0; i < ref.size(); ++i) {
+        const double d = double(got[i]) - double(ref[i]);
+        num += d * d;
+        den += double(ref[i]) * double(ref[i]);
+    }
+    return (den > 0.0) ? std::sqrt(num / den) : std::sqrt(num);
+}
+
+static double timeout_s() {
+    const char* e = std::getenv("TE_XMX_PROBE_TIMEOUT_S");
+    return (e && e[0]) ? std::atof(e) : kDefaultTimeoutS;
+}
+
+// ---------------------------------------------------------------------------
+// Guard-banded device allocation: [guard_lo | data | guard_hi], guards filled
+// with a sentinel and verified after each step.
+// ---------------------------------------------------------------------------
+struct GuardBuf {
+    void* base = nullptr;
+    void* data = nullptr;
+    size_t data_bytes = 0, guard_bytes = 0;
+
+    bool make(sycl::queue& q, size_t data_b, size_t guard_b) {
+        data_bytes = data_b;
+        guard_bytes = guard_b;
+        base = sycl::malloc_device(data_b + 2 * guard_b, q);
+        if (!base) return false;
+        data = static_cast<uint8_t*>(base) + guard_b;
+        q.memset(base, 0x5A, data_b + 2 * guard_b).wait();
+        return true;
+    }
+    void fill_data_guards(sycl::queue& q) {   // re-arm after writing data
+        q.memset(base, 0x5A, guard_bytes).wait();
+        q.memset(static_cast<uint8_t*>(base) + guard_b_() + data_bytes, 0x5A,
+                 guard_bytes).wait();
+    }
+    bool guards_intact(sycl::queue& q, std::string* why) {
+        std::vector<uint8_t> lo(guard_bytes), hi(guard_bytes);
+        q.memcpy(lo.data(), base, guard_bytes).wait();
+        q.memcpy(hi.data(), static_cast<uint8_t*>(base) + guard_b_() + data_bytes,
+                 guard_bytes).wait();
+        for (size_t i = 0; i < guard_bytes; ++i) {
+            if (lo[i] != 0x5A) { *why = "guard_lo overwritten"; return false; }
+            if (hi[i] != 0x5A) { *why = "guard_hi overwritten"; return false; }
+        }
+        return true;
+    }
+    void free(sycl::queue& q) {
+        if (base) { sycl::free(base, q); base = nullptr; }
+    }
+    size_t guard_b_() const { return guard_bytes; }
+};
+
+// Wait for `marker` with a timeout; returns false on hang. Nothing is freed
+// and no further work is enqueued when this returns false.
+bool wait_with_timeout(sycl::event marker, double timeout_s, const char* step) {
+    using namespace std::chrono;
+    const auto t0 = steady_clock::now();
+    while (true) {
+        try {
+            const auto st =
+                marker.get_info<sycl::info::event::command_execution_status>();
+            if (st == sycl::info::event_command_status::complete) return true;
+        } catch (const std::exception& e) {
+            std::printf("  [step %s] event query failed: %s\n", step, e.what());
+            return false;
+        }
+        if (duration<double>(steady_clock::now() - t0).count() > timeout_s) {
+            std::printf("  [step %s] TIMEOUT after %.1fs — kernel hung; STOP "
+                        "(record this step; do NOT retry other tiles)\n",
+                        step, timeout_s);
+            return false;
+        }
+        std::this_thread::sleep_for(milliseconds(100));
+    }
+}
+
+// Enqueue a no-op host_task marker: on the in-order queue it completes only
+// after ALL prior work, so polling it detects a hung kernel with a timeout.
+sycl::event submit_marker(sycl::queue& q) {
+    return q.submit([&](sycl::handler& h) { h.host_task([]() {}); });
+}
+
+// Health heartbeat between steps (also timeout-guarded).
+bool device_alive(sycl::queue& q, double timeout_s) {
+    void* p = sycl::malloc_device(16, q);
+    if (!p) return false;
+    q.memset(p, 0, 16);
+    const bool ok = wait_with_timeout(submit_marker(q), timeout_s, "heartbeat");
+    if (!ok) return false;   // never free while work may be in flight
+    sycl::free(p, q);
+    return true;
+}
+
+// CPU references.
+void ref_i8(const std::vector<int8_t>& a, const std::vector<float>& as,
+            const std::vector<int8_t>& w, const std::vector<float>& ws,
+            std::vector<float>& y, int64_t M, int64_t N, int64_t K) {
+    for (int64_t m = 0; m < M; ++m)
+        for (int64_t n = 0; n < N; ++n) {
+            int64_t acc = 0;
+            for (int64_t k = 0; k < K; ++k)
+                acc += int64_t(a[size_t(m * K + k)]) * int64_t(w[size_t(n * K + k)]);
+            y[size_t(m * N + n)] = float(acc) * (as[size_t(m)] * ws[size_t(n)]);
+        }
+}
+void ref_bf16(const std::vector<float>& a, const std::vector<int8_t>& w,
+              const std::vector<float>& ws, std::vector<float>& y,
+              int64_t M, int64_t N, int64_t K) {
+    for (int64_t m = 0; m < M; ++m)
+        for (int64_t n = 0; n < N; ++n) {
+            float acc = 0.0f;
+            for (int64_t k = 0; k < K; ++k) {
+                const float av = static_cast<float>(bf16(a[size_t(m * K + k)]));
+                const float wv = static_cast<float>(w[size_t(n * K + k)]);  // exact
+                acc += av * wv;
+            }
+            y[size_t(m * N + n)] = acc * ws[size_t(n)];
+        }
+}
+
+struct Step {
+    const char* name;
+    bool is_i8;        // false = bf16 16x16x16 (default tile)
+    int64_t M, N, K;
+    bool required;     // refusal to run = ladder failure (vs SKIP)
+};
+
+// The ladder: smallest known-good first, one dimension grown per step, then
+// launch count (multi-block), then the int8 ladder, then the opt-in 32x64.
+const Step kLadder[] = {
+    {"bf16 16x16x16 M=16 N=16 K=32 (smallest known-good)", false, 16, 16, 32, true},
+    {"bf16 16x16x16 M=32 N=16 K=32 (grow M)",              false, 32, 16, 32, true},
+    {"bf16 16x16x16 M=16 N=64 K=32 (grow N)",              false, 16, 64, 32, true},
+    {"bf16 16x16x16 M=16 N=16 K=512 (grow K)",             false, 16, 16, 512, true},
+    {"bf16 16x16x16 M=32 N=64 K=32 (incident shape)",      false, 32, 64, 32, true},
+    {"bf16 16x16x16 M=7 N=16 K=32 (tail masking)",         false, 7, 16, 32, false},
+    {"bf16 16x16x16 M=32 N=99200 K=32 (12400 blocks, 3 launches)", false, 32, 99200, 32, true},
+    {"i8 8x16x32 M=8 N=16 K=32 (smallest int8)",           true, 8, 16, 32, true},
+    {"i8 8x16x32 M=7 N=16 K=32 (tail masking)",            true, 7, 16, 32, false},
+    {"i8 8x16x32 M=8 N=16 K=512 (grow K)",                 true, 8, 16, 512, false},
+    {"i8 8x16x32 M=8 N=99200 K=32 (6200 blocks, 2 launches; incident shape)", true, 8, 99200, 32, true},
+};
+
+// Run one ladder step. Returns: 0 PASS/SKIP, 1 verify fail, 2 timeout, 3 alloc.
+int run_step(sycl::queue& q, const Step& st, void* scr_data,
+             size_t scr_bytes_total, double timeout_s) {
+    const int64_t M = st.M, N = st.N, K = st.K;
+    const xmx::TilePlan p = xmx::plan_tiles(
+        M, N, K, st.is_i8 ? 8 : 16, st.is_i8 ? 16 : 16, st.is_i8 ? 32 : 16);
+    if (!p.ok) {
+        std::printf("  [step %s] SKIP (plan rejected — fail-closed)\n", st.name);
+        return st.required ? 1 : 0;
+    }
+    // worst-case byte ranges this step may touch (NOTES-IMPL.md §Phase39)
+    const size_t scratch_worst = size_t(p.blocks_per_launch) *
+        (st.is_i8 ? (8 * 16) : (16 * 16)) * 4;
+    const size_t y_bytes = size_t(M) * size_t(N) * 4;
+    std::printf("  [step %s] blocks=%zd launches=%zd worst-case: scratch %zu B, "
+                "y %zu B (guards %zu B each side)\n", st.name, size_t(p.blocks),
+                size_t(p.launches), scratch_worst, y_bytes, kGuardY);
+
+    uint64_t seed = 1000003u + uint64_t(M) * 131u + uint64_t(N) * 17u + uint64_t(K);
+    // host inputs
+    std::vector<float> a_f32, as, ws;
+    std::vector<int8_t> w_i8(size_t(N * K)), a_i8;
+    const int64_t rows_pad32 = ((M + 31) / 32) * 32;   // >= both tile pads
+    if (st.is_i8) {
+        a_i8.assign(size_t(rows_pad32 * K), 0);
+        for (int64_t m = 0; m < M; ++m)
+            for (int64_t k = 0; k < K; ++k)
+                a_i8[size_t(m * K + k)] = int8_t(int(lcg(seed) % 255) - 127);
+        for (auto& v : w_i8) v = int8_t(int(lcg(seed) % 255) - 127);
+        as.resize(size_t(M));
+        for (auto& v : as) v = rnd(seed, 0.01f, 0.05f);
+    } else {
+        a_f32.resize(size_t(rows_pad32 * K), 0.0f);
+        for (int64_t m = 0; m < M; ++m)
+            for (int64_t k = 0; k < K; ++k)
+                a_f32[size_t(m * K + k)] = rnd(seed, -3.0f, 3.0f);
+        for (auto& v : w_i8) v = int8_t(int(lcg(seed) % 255) - 127);
+    }
+    ws.resize(size_t(N));
+    for (auto& v : ws) v = rnd(seed, 0.001f, 0.02f);
+    std::vector<float> y_ref(size_t(M * N), 0.0f);
+    if (st.is_i8) ref_i8(a_i8, as, w_i8, ws, y_ref, M, N, K);
+    else          ref_bf16(a_f32, w_i8, ws, y_ref, M, N, K);
+
+    // guarded device allocations
+    GuardBuf g_a, g_w, g_as, g_ws, g_y, g_abf16, g_wbf16;
+    const size_t a_bytes = st.is_i8 ? size_t(rows_pad32 * K)
+                                    : size_t(rows_pad32 * K) * 2;
+    if (!g_a.make(q, a_bytes, kGuardIn) ||
+        !g_w.make(q, w_i8.size(), kGuardIn) ||
+        !g_as.make(q, (st.is_i8 ? as.size() : 0) * 4 + (st.is_i8 ? 0 : 4), kGuardIn) ||
+        !g_ws.make(q, ws.size() * 4, kGuardIn) ||
+        !g_y.make(q, y_bytes, kGuardY)) {
+        std::printf("  [step %s] FAIL device allocation\n", st.name);
+        g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+        return 3;
+    }
+    // upload inputs (through the guard-banded data windows)
+    if (st.is_i8) {
+        q.memcpy(g_a.data, a_i8.data(), a_i8.size()).wait();
+        q.memcpy(g_as.data, as.data(), as.size() * 4).wait();
+    } else {
+        // fp32 activations -> bf16 mirror (RNE on host, rows >= M stay zero)
+        std::vector<bf16> ah(size_t(rows_pad32 * K));
+        for (size_t i = 0; i < ah.size(); ++i) ah[i] = bf16(a_f32[i]);
+        if (!g_abf16.make(q, ah.size() * 2, kGuardIn)) {
+            std::printf("  [step %s] FAIL device allocation (a mirror)\n", st.name);
+            g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+            g_abf16.free(q);
+            return 3;
+        }
+        q.memcpy(g_abf16.data, ah.data(), ah.size() * 2).wait();
+        std::vector<bf16> wh(w_i8.size());
+        for (size_t i = 0; i < wh.size(); ++i) wh[i] = bf16(float(w_i8[i]));
+        if (!g_wbf16.make(q, wh.size() * 2, kGuardIn)) {
+            std::printf("  [step %s] FAIL device allocation (w mirror)\n", st.name);
+            g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+            g_abf16.free(q); g_wbf16.free(q);
+            return 3;
+        }
+        q.memcpy(g_wbf16.data, wh.data(), wh.size() * 2).wait();
+    }
+    q.memcpy(g_w.data, w_i8.data(), w_i8.size()).wait();
+    q.memcpy(g_ws.data, ws.data(), ws.size() * 4).wait();
+    // y canary (NaN): every element must be overwritten by the unpack
+    {
+        std::vector<float> nan_fill(size_t(M * N), std::nanf(""));
+        q.memcpy(g_y.data, nan_fill.data(), y_bytes).wait();
+    }
+    // re-arm the data-side guards (uploads touched only the data windows)
+    g_a.fill_data_guards(q); g_w.fill_data_guards(q);
+    g_as.fill_data_guards(q); g_ws.fill_data_guards(q);
+    g_y.fill_data_guards(q);
+    if (!st.is_i8) { g_abf16.fill_data_guards(q); g_wbf16.fill_data_guards(q); }
+
+    // run the wrapper (fail-closed; refusal = SKIP unless required)
+    std::string err;
+    bool ok = false;
+    if (st.is_i8) {
+        ok = xmx::i8_gemm(q, static_cast<const int8_t*>(g_a.data),
+                          static_cast<const float*>(g_as.data),
+                          static_cast<const int8_t*>(g_w.data),
+                          static_cast<const float*>(g_ws.data),
+                          static_cast<float*>(g_y.data),
+                          int32_t(M), int32_t(N), int32_t(K),
+                          int32_t(rows_pad32), scr_data, scr_bytes_total, &err);
+    } else {
+        ok = xmx::f32i8w_bf16_gemm(q, g_abf16.data, g_wbf16.data,
+                                   static_cast<const float*>(g_ws.data),
+                                   static_cast<float*>(g_y.data),
+                                   int32_t(M), int32_t(N), int32_t(K),
+                                   int32_t(rows_pad32), scr_data, scr_bytes_total, &err);
+    }
+    if (!ok) {
+        std::printf("  [step %s] %s (refused: %s)\n", st.name,
+                    st.required ? "FAIL" : "SKIP", err.c_str());
+        g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+        g_abf16.free(q); g_wbf16.free(q);
+        return st.required ? 1 : 0;
+    }
+    // event/list discipline: marker host_task completes only after all prior
+    // work; polled with a timeout so a hang is reported, never waited on.
+    if (!wait_with_timeout(submit_marker(q), timeout_s, st.name)) {
+        // do NOT free while the queue may still be executing
+        return 2;
+    }
+    // fetch results + verify guards
+    std::vector<float> y_out(size_t(M * N), 0.0f);
+    q.memcpy(y_out.data(), g_y.data, y_bytes).wait();
+    std::string why;
+    bool guards_ok = g_y.guards_intact(q, &why) && g_a.guards_intact(q, &why) &&
+                     g_w.guards_intact(q, &why) && g_ws.guards_intact(q, &why) &&
+                     g_as.guards_intact(q, &why);
+    if (!st.is_i8) guards_ok = guards_ok && g_abf16.guards_intact(q, &why) &&
+                               g_wbf16.guards_intact(q, &why);
+    if (!guards_ok) {
+        std::printf("  [step %s] FAIL guard band hit (%s) — out-of-allocation "
+                    "write detected\n", st.name, why.c_str());
+        g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+        g_abf16.free(q); g_wbf16.free(q);
+        return 1;
+    }
+    // coverage: the NaN canary must be fully overwritten (this is exactly what
+    // the phase 37 multi-launch decode bug broke — tail blocks never stored)
+    size_t unwritten = 0;
+    for (float v : y_out) if (std::isnan(v)) ++unwritten;
+    if (unwritten) {
+        std::printf("  [step %s] FAIL %zu unwritten y elements (coverage hole)\n",
+                    st.name, unwritten);
+        g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+        g_abf16.free(q); g_wbf16.free(q);
+        return 1;
+    }
+    const double e = rel_l2(y_out, y_ref);
+    const bool pass = e < (st.is_i8 ? 1e-6 : 1e-5);
+    std::printf("  [step %s] %s relL2 vs CPU = %.3e\n", st.name,
+                pass ? "PASS" : "FAIL", e);
+    g_a.free(q); g_w.free(q); g_as.free(q); g_ws.free(q); g_y.free(q);
+    g_abf16.free(q); g_wbf16.free(q);
+    return pass ? 0 : 1;
+}
+
+}  // namespace
+
+int main() {
+    // unbuffered: a fault must not swallow the faulting step's output
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::printf("[xmx_inspec_probe] stepped fail-safe ladder "
+                "(timeout %.1fs/step; unbuffered output)\n", timeout_s());
+
+    sycl::queue q;
+    xmx::print_combinations(q, std::cout);
+
+    int rc = 0;
+    // bf16 type identity (hip vs sycl bf16, RNE) — mirror-cast assumption
+    {
+        bool same = true;
+        for (int i = -65536; i <= 65536 && same; ++i) {
+            const float f = float(i) * (1.0f / 512.0f);
+            same = (static_cast<float>(bf16(f)) == static_cast<float>(sycl_bf16(f)));
+        }
+        const float half = 1.0f + (1.0f / 256.0f);  // halfway in bf16 -> RNE to 1.0
+        if (static_cast<float>(sycl_bf16(half)) != 1.0f) same = false;
+        std::printf("  bf16 type identity hip==sycl + RNE: %s\n", same ? "OK" : "FAIL");
+        if (!same) { std::printf("[xmx_inspec_probe] FAIL\n"); return 1; }
+    }
+
+    // one shared, guard-banded accumulator scratch for all steps
+    GuardBuf g_scr;
+    if (!g_scr.make(q, size_t(xmx::kAccScratchBytes), kGuardY)) {
+        std::printf("[xmx_inspec_probe] FAIL scratch allocation\n");
+        return 3;
+    }
+    const double tmo = timeout_s();
+    constexpr int kSteps = int(sizeof(kLadder) / sizeof(kLadder[0]));
+    for (int i = 0; i < kSteps && rc == 0; ++i) {
+        const Step& st = kLadder[i];
+        if (!device_alive(q, tmo)) {
+            std::printf("  [heartbeat before step %d] FAIL — device not answering\n", i);
+            rc = 3;
+            break;
+        }
+        rc = run_step(q, st, g_scr.data, size_t(xmx::kAccScratchBytes), tmo);
+        g_scr.fill_data_guards(q);   // re-arm scratch guards for the next step
+    }
+    if (rc == 0) {
+        // opt-in 32x64x32 step (libigc limitation: missing PackedB_ColumnMajor
+        // i16 32x64 builtin under oneAPI 2026.2.1 — host-side exception, no
+        // reset). Only with TE_XMX_PROBE_32x64=1, ALWAYS last.
+        const char* e = std::getenv("TE_XMX_PROBE_32x64");
+        if (e && e[0] && e[0] != '0') {
+            const xmx::Caps& c = xmx::query_caps(q);
+            if (c.bf16_32x64x32) {
+                Step s32{"bf16 32x64x32 M=16 N=64 K=32 (OPT-IN)", false, 16, 64, 32, false};
+                rc = run_step(q, s32, g_scr.data, size_t(xmx::kAccScratchBytes), tmo);
+            } else {
+                std::printf("  [opt-in 32x64x32] SKIP (not in matrix_combinations)\n");
+            }
+        } else {
+            std::printf("  [opt-in 32x64x32] SKIP (set TE_XMX_PROBE_32x64=1 to run; "
+                        "libigc 2026.2.1 may fail to JIT it)\n");
+        }
+    }
+    g_scr.free(q);
+    if (rc == 0) std::printf("[xmx_inspec_probe] PASS (ladder complete)\n");
+    else         std::printf("[xmx_inspec_probe] FAIL rc=%d (see the last [step] line)\n", rc);
+    return rc;
+}

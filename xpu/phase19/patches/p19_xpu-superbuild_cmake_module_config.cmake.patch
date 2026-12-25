@@ -1,0 +1,66 @@
+--- a/xpu-superbuild/cmake/module_config.cmake
++++ b/xpu-superbuild/cmake/module_config.cmake
+@@ -100,7 +100,7 @@
+ # --- item 31: fusion kernels ---
+ set(MODULE_xpu_fusion_DIR                   "xpu-fusion")
+ set(MODULE_xpu_fusion_HAS_CMAKE             TRUE)
+-set(MODULE_xpu_fusion_STD                   17)
++set(MODULE_xpu_fusion_STD                   20)   # phase 19: sources use std::bit_cast (C++20)
+ set(MODULE_xpu_fusion_BUILD                 "sycl")
+ set(MODULE_xpu_fusion_TEST                  "sycl")
+ set(MODULE_xpu_fusion_NEEDS_B70             TRUE)
+@@ -137,7 +137,7 @@
+ # --- item 37: LoRA/Turbo 4-step + Stage C latent upscale ---
+ set(MODULE_xpu_lora_upscale_DIR             "xpu-lora-upscale")
+ set(MODULE_xpu_lora_upscale_HAS_CMAKE       TRUE)
+-set(MODULE_xpu_lora_upscale_STD             20)
++set(MODULE_xpu_lora_upscale_STD             20)   # phase 19: CMakeLists still sets 17; needs C++20
+ set(MODULE_xpu_lora_upscale_BUILD           "host;sycl")
+ set(MODULE_xpu_lora_upscale_TEST            "host;sycl")
+ set(MODULE_xpu_lora_upscale_NEEDS_B70       TRUE)
+@@ -352,6 +352,45 @@
+ set(MODULE_xpu_sparse_attn_ITEM             19)
+ set(MODULE_xpu_sparse_attn_DESC             "Spark/Sol sparse attention")
+ 
++
++
++# ---------------------------------------------------------------------------
++# phase 19 (item 87): superbuild completion — genex + cmake_shim
++#
++# * The per-module CMakeLists of xpu-fusion and xpu-lora-upscale (and the three
++#   modules fixed in phase 18: xpu-av-vd, xpu-longctx, xpu-video-vae-encode) now
++#   carry $<$<CXX_COMPILER_ID:Intel,IntelLLVM>:-fsycl> so icpx -fsycl is really
++#   used (CXX_COMPILER_ID is IntelLLVM, not Intel).  xpu-fusion and
++#   xpu-lora-upscale are therefore real SYCL targets in the b70 preset; both
++#   compile+link as part of the 59-target set.
++# * cmake_shim/ (FindSYCL.cmake -> SYCL::sycl; dnnl/dnnl-config.cmake ->
++#   dnnl::dnnl alias over oneDNN 2026.1's DNNL::dnnl) lives in the snapshot and
++#   can be picked up automatically: if the snapshot has a cmake_shim/ sibling
++#   and the caller sets XPU_USE_CMAKE_SHIM=ON (default ON for the b70 preset),
++#   the superbuild prepends it to CMAKE_MODULE_PATH/CMAKE_PREFIX_PATH.
++#   See xpu-superbuild/cmake_shim/README.md for the exact contents and the
++#   repository copy command (bin/phase19_setup_shim.sh).
++# ---------------------------------------------------------------------------
++option(XPU_USE_CMAKE_SHIM "phase 19: auto-use cmake_shim/ for SYCL/oneDNN targets" ON)
++set(XPU_SYCL_CMAKE_SHIM_DIR "${CMAKE_SOURCE_DIR}/cmake_shim" CACHE PATH
++    "phase 19: directory holding FindSYCL.cmake + dnnl/ shim (empty = off)")
++if(XPU_USE_CMAKE_SHIM AND EXISTS "${XPU_SYCL_CMAKE_SHIM_DIR}/FindSYCL.cmake")
++    list(PREPEND CMAKE_MODULE_PATH "${XPU_SYCL_CMAKE_SHIM_DIR}")
++    list(PREPEND CMAKE_PREFIX_PATH "${XPU_SYCL_CMAKE_SHIM_DIR}")
++    set(SYCL_CMAKE_SHIM_ACTIVE TRUE)
++    message(STATUS "xpu-superbuild: phase 19 cmake_shim active: ${XPU_SYCL_CMAKE_SHIM_DIR}")
++endif()
++
++# phase 19: XMX fast path default ON when the sibling xpu-xmx-kernels tree is
++# present; the module CMakeLists only compile the fast path when both
++# XPU_USE_XMX_KERNELS and XMX_KERNELS_DIR are set.
++option(XPU_USE_XMX_KERNELS "Enable XMX/oneDNN fast-path integration (B70)" ON)
++get_filename_component(_xpu_xmx_dir "${CMAKE_SOURCE_DIR}/../xpu-xmx-kernels" ABSOLUTE)
++if(XPU_USE_XMX_KERNELS AND EXISTS "${_xpu_xmx_dir}/include/xmx_kernels.hpp")
++    set(XMX_KERNELS_DIR "${_xpu_xmx_dir}" CACHE STRING
++        "phase 19: xpu-xmx-kernels source dir for XPU_USE_XMX_KERNELS" FORCE)
++endif()
++
+ # Ordered list of module names (dependency-aware: VMM, stage-runtime first).
+ set(XPU_SUPERBUILD_MODULES
+     xpu_vmm_staging_allocator

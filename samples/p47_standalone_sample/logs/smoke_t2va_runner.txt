@@ -1,0 +1,54 @@
+--- preflight ---
+== 2026-12-24T08:17:04Z ==
+-- uptime:
+ 16:17:04 up 1 day, 23:36,  2 users,  load average: 0.07, 0.13, 0.20
+-- engine resets:
+0
+-- Oops:
+0
+-- zombies:
+0
+-- mem:
+               total        used        free      shared  buff/cache   available
+Mem:           31852        2128       11483          14       18712       29723
+-- owner containers:
+open-webui Up 2 days (healthy)
+artex-artex-gateway-1 Up 2 days
+artex-artex-1 Up 2 days
+artex-postgres-1 Up 2 days (healthy)
+artex-docker-socket-proxy-1 Up 2 days (healthy)
+juice-shop Up 2 days
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                           
+  GPU Utilization (%)          Tile 0: 0                                                     
+  GPU Memory Used (MiB)        Tile 0: avg: 322, min: 228, max: 415, current: 415            
+p47_run_smoke.sh: line 41: 3269589 Segmentation fault      timeout --signal=KILL "$TIMEOUT_S" "$BIN" "$MODE" "$OUTDIR" > "$LOG" 2>&1
+--- smoke rc=139 elapsed=119.826815860 s ---
+timeout: the monitored command dumped core
+--- vram peak: 28986 MiB ---
+--- postflight ---
+== 2026-12-24T08:19:04Z ==
+-- uptime:
+ 16:19:04 up 1 day, 23:38,  2 users,  load average: 1.09, 0.50, 0.33
+-- engine resets:
+1
+-- Oops:
+0
+-- zombies:
+0
+-- mem:
+               total        used        free      shared  buff/cache   available
+Mem:           31852        2048       11795          14       18480       29803
+-- owner containers:
+open-webui Up 2 days (healthy)
+artex-artex-gateway-1 Up 2 days
+artex-artex-1 Up 2 days
+artex-postgres-1 Up 2 days (healthy)
+artex-docker-socket-proxy-1 Up 2 days (healthy)
+juice-shop Up 2 days
+-- xpu-smi health/gpu util:
+  Health Status                N/A                                                                   
+  GPU Utilization (%)          Tile 0: 0                                                             
+  GPU Memory Used (MiB)        Tile 0: avg: 228, min: 228, max: 228, current: 228                    
+== gate: resets 0 -> 1, Oops 0 -> 0, zombies 0 -> 0, rc=139 ==
+GATE: FAIL rc=139

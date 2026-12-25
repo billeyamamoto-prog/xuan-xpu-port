@@ -1,0 +1,8 @@
+Phase-77 diagnostic build evidence (libp10dit_dbg.so dec6a9945063f02f865ad2e70827f9db = radix-4 reconcile build + P77_DIAG stderr stats only; no gating change; run 2026-12-25 21:49 CST, tiny S=128 R=128, same gate env)
+[p77][diag] k cosine=0.999994746 rmsa=0.853333 rmsb=0.853408 | worst k rows: r86=3.5275e-03 r28=3.4535e-03 r75=3.3995e-03 r31=3.3873e-03 r78=3.3855e-03
+[p77][diag] v cosine=0.999999979 rmsa=0.175792 rmsb=0.175792 | worst v rows: r28=1.1927e-03 r37=1.1824e-03 r86=1.1595e-03 r78=1.1491e-03 r71=8.7630e-05
+[p10][fused-kv-gate] FAIL k_relL2=3.242595e-03 k_maxabs=4.687500e-02 k_mismatch=530614 k_nonfinite=0/0 v_relL2=2.069456e-04 v_maxabs=3.906250e-03 v_mismatch=4394 v_nonfinite=0/0 pad_mismatch=0 n=917504
+[p10][fused-mlp-gate] FAIL delta_relL2=6.133860e-03 delta_maxabs=4.000000e+00 mismatch=553832 n=688128 nonfinite fused=0 dense=0
+[p77][diag] mlp delta cosine=0.999981190 rmsa=10.439890 rmsb=10.439317
+forward rc 0 wall 0.72 ms [719.6, 2.7, 8.6, 371.7, 303.7] b''
+finite True True absmax 1.8054637908935547 0.776713490486145

@@ -1,0 +1,178 @@
+diff -ruN '--exclude=*.tar.gz' xpu-cross-attn-grounding/include/cross_attn_grounding_xpu.hpp /tmp/p17snap/xpu-cross-attn-grounding/include/cross_attn_grounding_xpu.hpp
+--- a/xpu-cross-attn-grounding/include/cross_attn_grounding_xpu.hpp	2026-12-23 03:08:54.000000000 +0000
++++ b/xpu-cross-attn-grounding/include/cross_attn_grounding_xpu.hpp	2026-12-23 06:37:46.488344639 +0000
+@@ -125,9 +125,9 @@
+     float* out_dev_ = nullptr;          // [S, hidden] cross-attn output
+     float* cached_k_dev_ = nullptr;     // [S_ref, ref_hidden]
+     float* cached_v_dev_ = nullptr;     // [S_ref, ref_hidden]
+-    size_t qk_scratch_bytes_ = 0;
+-    size_t out_bytes_ = 0;
+-    size_t cached_kv_bytes_ = 0;
++    mutable size_t qk_scratch_bytes_ = 0;  // phase 17: assigned from const plan_device_bytes()
++    mutable size_t out_bytes_ = 0;
++    mutable size_t cached_kv_bytes_ = 0;
+ };
+ 
+ // Version string (bump on API/behavior change).
+diff -ruN '--exclude=*.tar.gz' xpu-cross-attn-grounding/src/cross_attn_grounding_xpu.cpp /tmp/p17snap/xpu-cross-attn-grounding/src/cross_attn_grounding_xpu.cpp
+--- a/xpu-cross-attn-grounding/src/cross_attn_grounding_xpu.cpp	2026-12-23 03:10:07.000000000 +0000
++++ b/xpu-cross-attn-grounding/src/cross_attn_grounding_xpu.cpp	2026-12-23 05:46:49.812887671 +0000
+@@ -145,7 +145,7 @@
+ 
+     // Launch cross-attention kernel (one job per (s, head)).
+     const float attn_scale = (cfg_.attn_scale == 0.0f)
+-        ? (1.0f / std::sqrtf(static_cast<float>(cfg_.head_dim)))
++        ? (1.0f / std::sqrt(static_cast<float>(cfg_.head_dim)))
+         : cfg_.attn_scale;
+     kernels::launch_cross_attention(q, q_dev, k_dev, v_dev, out,
+                                     S, S_ref, cfg_.hidden_size,
+diff -ruN '--exclude=*.tar.gz' xpu-cross-attn-grounding/src/sycl_kernels.cpp /tmp/p17snap/xpu-cross-attn-grounding/src/sycl_kernels.cpp
+--- a/xpu-cross-attn-grounding/src/sycl_kernels.cpp	2026-12-23 03:09:38.000000000 +0000
++++ b/xpu-cross-attn-grounding/src/sycl_kernels.cpp	2026-12-23 06:42:38.826862134 +0000
+@@ -17,6 +17,11 @@
+ namespace xpu_cross_attn_grounding {
+ namespace kernels {
+ 
++inline bool fail(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
++}
++
+ using namespace sycl;
+ 
+ namespace {
+@@ -27,19 +32,21 @@
+ // Cross-attention (online softmax, two-pass)
+ // ===========================================================================
+ void launch_cross_attention(queue& q,
+-    const float* q, const float* k, const float* v,
++    const float* q_ptr, const float* k, const float* v,
+     float* out,
+     int32_t S, int32_t S_ref, int32_t D,
+     int32_t num_heads, int32_t head_dim,
+     float attn_scale, std::string* err) {
+-    if (!q || !k || !v || !out) {
+-        return fail(err, "launch_cross_attention: null pointer");
++    if (!q_ptr || !k || !v || !out) {
++        fail(err, "launch_cross_attention: null pointer");
++        return;
+     }
+     if (S <= 0 || S_ref <= 0 || D <= 0 || num_heads <= 0 || head_dim <= 0) {
+-        return fail(err, "launch_cross_attention: invalid dims");
++        fail(err, "launch_cross_attention: invalid dims");
++        return;
+     }
+     if (attn_scale == 0.0f) {
+-        attn_scale = 1.0f / std::sqrtf(static_cast<float>(head_dim));
++        attn_scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+     }
+ 
+     // One job per (s, head): loop over S_ref keys in both passes.
+@@ -48,7 +55,7 @@
+         const int32_t s = static_cast<int32_t>(g / num_heads);
+         const int32_t h = static_cast<int32_t>(g - s * num_heads);
+ 
+-        const float* q_row = q + static_cast<size_t>(s) * num_heads * head_dim +
++        const float* q_row = q_ptr + static_cast<size_t>(s) * num_heads * head_dim +
+                              static_cast<size_t>(h) * head_dim;
+         float* out_row = out + static_cast<size_t>(s) * num_heads * head_dim +
+                          static_cast<size_t>(h) * head_dim;
+@@ -99,7 +106,8 @@
+     float* out_k, float* out_v,
+     int64_t numel, std::string* err) {
+     if (!k || !v || !out_k || !out_v) {
+-        return fail(err, "launch_kv_cache_store: null pointer");
++        fail(err, "launch_kv_cache_store: null pointer");
++        return;
+     }
+     if (numel <= 0) return;
+ 
+@@ -116,7 +124,8 @@
+     float* out, const float* delta, float alpha,
+     int64_t numel, std::string* err) {
+     if (!out || !delta) {
+-        return fail(err, "launch_residual_add: null pointer");
++        fail(err, "launch_residual_add: null pointer");
++        return;
+     }
+     if (numel <= 0) return;
+ 
+@@ -125,10 +134,6 @@
+     });
+ }
+ 
+-inline bool fail(std::string* err, const std::string& msg) {
+-    if (err) *err = msg;
+-    return false;
+-}
+ 
+ }  // namespace kernels
+ }  // namespace xpu_cross_attn_grounding
+diff -ruN '--exclude=*.tar.gz' xpu-cross-attn-grounding/src/sycl_kernels.hpp /tmp/p17snap/xpu-cross-attn-grounding/src/sycl_kernels.hpp
+--- a/xpu-cross-attn-grounding/src/sycl_kernels.hpp	2026-12-23 03:09:20.000000000 +0000
++++ b/xpu-cross-attn-grounding/src/sycl_kernels.hpp	2026-12-23 06:34:16.584908589 +0000
+@@ -14,6 +14,8 @@
+ // <= 98,304 work-items (enforced by batching).
+ #pragma once
+ 
++#include <string>
++
+ #include <sycl/sycl.hpp>
+ 
+ #include <cstdint>
+@@ -54,7 +56,7 @@
+ //   Online softmax (two-pass: compute m,d then weighted sum).
+ // ---------------------------------------------------------------------------
+ void launch_cross_attention(queue& q,
+-    const float* q, const float* k, const float* v,
++    const float* q_ptr, const float* k, const float* v,
+     float* out,
+     int32_t S, int32_t S_ref, int32_t D,
+     int32_t num_heads, int32_t head_dim,
+diff -ruN '--exclude=*.tar.gz' xpu-cross-attn-grounding/tests/test_cross_attn_grounding.cpp /tmp/p17snap/xpu-cross-attn-grounding/tests/test_cross_attn_grounding.cpp
+--- a/xpu-cross-attn-grounding/tests/test_cross_attn_grounding.cpp	2026-12-23 03:11:02.000000000 +0000
++++ b/xpu-cross-attn-grounding/tests/test_cross_attn_grounding.cpp	2026-12-23 07:12:40.364827060 +0000
+@@ -20,6 +20,7 @@
+ using namespace xpu_cross_attn_grounding;
+ using namespace xpu_cross_attn_grounding::kernels;
+ 
++static sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+ static int passed = 0, failed = 0;
+ 
+ static void check(bool ok, const char* name) {
+@@ -37,7 +38,7 @@
+                                 int32_t S, int32_t S_ref, int32_t D,
+                                 int32_t num_heads, int32_t head_dim,
+                                 float attn_scale) {
+-    if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrtf(static_cast<float>(head_dim));
++    if (attn_scale == 0.0f) attn_scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+     for (int32_t s = 0; s < S; ++s) {
+         for (int32_t h = 0; h < num_heads; ++h) {
+             const float* q_row = q + static_cast<size_t>(s) * num_heads * head_dim + h * head_dim;
+@@ -154,7 +155,7 @@
+     // Stage with enough buffer
+     size_t need = ca.plan_device_bytes(S, S_ref);
+     std::vector<uint8_t> buf(need);
+-    ok = ca.stage(sycl::queue{}, buf.data(), buf.size(), &err);
++    ok = ca.stage(q_local, buf.data(), buf.size(), &err);
+     check(ok && err.empty(), "stage device buffer");
+     if (!ok) return;
+ 
+@@ -199,7 +200,7 @@
+ 
+     size_t need = ca.plan_device_bytes(64, S_ref);
+     std::vector<uint8_t> buf(need);
+-    ok = ca.stage(sycl::queue{}, buf.data(), buf.size(), &err);
++    ok = ca.stage(q_local, buf.data(), buf.size(), &err);
+     check(ok && err.empty(), "stage for KV cache");
+     if (!ok) return;
+ 
+@@ -237,7 +238,7 @@
+     if (!ok) return;
+     size_t need = ca.plan_device_bytes(64, 32);
+     std::vector<uint8_t> buf(need);
+-    ok = ca.stage(sycl::queue{}, buf.data(), buf.size(), &err);
++    ok = ca.stage(q_local, buf.data(), buf.size(), &err);
+     check(ok, "stage");
+     ca.release();
+     check(!ca.is_staged(), "not staged after release");

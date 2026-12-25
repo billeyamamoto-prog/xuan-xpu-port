@@ -1,0 +1,1159 @@
+--- /dev/null
++++ b/xpu-pipeline/include/h3_ckpt_schema.hpp
+@@ -0,0 +1,1101 @@
++// h3_ckpt_schema.hpp — MiniMax-H3 checkpoint quantization/schema detection.
++//
++// Header-only, host-only (no GPU, no SYCL, no weights are read into memory:
++// only the safetensors header + the file size).  Classifies a checkpoint
++// against the validated int8-tensorwise-ConvRot DiT schema and the known
++// public variant families, and FAILS CLOSED with a message naming exactly
++// what was unrecognized.  See NOTES-IMPL.md §1 (compatibility matrix) and
++// §2 (detection layer) for the per-row citations.
++//
++// Design rules (task 2):
++//   * additive: the validated p6 loader path/API/fallback is untouched —
++//     the caller (P6DiTBackend::probe) only gains a gate in front of open();
++//   * unknown quantization / metadata => UNSUPPORTED verdict + precise
++//     message (never silently misread);
++//   * adapter-eligible variants are REPORTED (with the offline conversion
++//     command), not converted here — conversion is h3_ckpt_adapters.cpp.
++//
++// Sources for every rule are cited inline as [S#] — see NOTES-IMPL.md §10
++// for the full source list.  Key ones:
++//   [S1] ComfyUI QUANTIZATION.md (Comfy-Org/ComfyUI, master): per-module
++//        `<module>.comfy_quant` uint8-JSON marker; int8_tensorwise weight
++//        scale "scalar or per-row [N, 1]"; convrot/convrot_groupsize options
++//        (default 256); nvfp4/mxfp8/fp8 tables; legacy `_quantization_metadata`
++//        and `scaled_fp8` are converted on load.
++//   [S2] tela_rocm_ref/weights.py (workspace): the shipped FL2VA DiT stores
++//        "int8 codes + one f32 scale per output row, in a 256-wide rotated
++//        basis (ConvRot)" (lines 3-6); scale read as [N] f32 (line 367);
++//        Hadamard = H4/2 Kronecker^4 (lines 63-69); NVFP4 TE reader with
++//        blocked e4m3 scales + weight_scale_2 + pre_quant_scale (lines 380-462).
++//   [S3] tela_rocm_ref/convrot.py line 37: "per-row scale (tensorwise, like
++//        the shipped checkpoints)" — the project's "tensorwise" means ONE
++//        per-row scale VECTOR per weight tensor.
++//   [S4] xpu-h3-loader/p6_dit.cpp (workspace, validated loader): adaln_t_table
++//        read as 1025*8 f32 (line 439); refiner/block dims 5376/21504/7168/
++//        28672/14336, norms 5376, qk-norm 128 (lines 361-374); video/audio
++//        patch proj [5376,96]/[5376,32], condition_proj [5376,5120] (314-317).
++//   [S5] Comfy-Org comfy-quants docs/formats/int8_w8a8.md: W8A8 marker
++//        {"convrot": true, "convrot_groupsize": 256, "per_row": true},
++//        weight_scale f32 [out,1] 2-D, clamp [-128,127], downstream
++//        ComfyUI-INT8-Fast loader (not stock ComfyUI).
++//   [S6] DmitryDB/MiniMax-H3-ComfyUI-Quants README: HQ/Lite = INT8 ConvRot
++//        with retained BF16 islands (attention out_proj / fc2 / token
++//        refiner); adaln_t_table FP32 [4097,16] rank-16; separate-qKV DT-sQKV
++//        lineage requires a core patch.
++//   [S7] xmarre MiniMax-H3-Pruned-Ref-Delta-Fused-r1024 model card: pruned
++//        lineage = adaln_t_table [1025,8] F32, NO time_embedder.*, folded
++//        blocks.N.adaln_proj.linear.bias; TensorWiseINT8Layout markers
++//        {"format":"int8_tensorwise", "per_channel":..., "convrot":...};
++//        full-INT8 (non-convrot) = per_channel:false/convrot:false.
++//   [S8] docs.comfy.org MiniMax-H3: pruned checkpoints store adaln in the
++//        shared curve table read from the file; official builds
++//        pruned_int8_convrot / pruned_fp8_scaled / pruned_bf16 / bf16 /
++//        pruned_w6a8; video VAE ships fp16 AND int8_convrot.
++//   [S9] FastVideo FastH3 (Trim/Omni/V2): 42-of-50-block Trim with rank-16
++//        AdaLN; VSA coarse branch (to_gate_compress) only in FastH3 weights;
++//        8-step distilled schedule (video shift 10 on V2/Trim, 12 on Omni).
++//
++// SPDX-License-Identifier: Apache-2.0
++
++#pragma once
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <map>
++#include <vector>
++
++namespace h3ckpt {
++
++// ---------------------------------------------------------------------------
++// Verdicts (worst case wins across all modules)
++// ---------------------------------------------------------------------------
++enum class Verdict {
++    VALIDATED = 0,      // int8 tensorwise ConvRot, the p6-validated schema
++    ADAPTER_LOSSLESS,   // e.g. weight_scale [N,1] (or scalar+convrot) -> flat
++                        // [N]: mathematically identical dequant semantics
++    ADAPTER_MIXED,      // validated int8 ConvRot + retained BF16/fp16 islands
++                        // (hybrid / HQ family); islands need a mixed path or
++                        // an explicit lossy requantize
++    ADAPTER_REQUANT,    // convertible INTO the validated schema only by a
++                        // lossy host requantize (unrotated int8, dense
++                        // bf16/fp16); opt-in only
++    UNSUPPORTED         // fail-closed: see report.message
++};
++
++const char* verdict_name(Verdict v) {
++    switch (v) {
++        case Verdict::VALIDATED: return "VALIDATED";
++        case Verdict::ADAPTER_LOSSLESS: return "ADAPTER_LOSSLESS";
++        case Verdict::ADAPTER_MIXED: return "ADAPTER_MIXED";
++        case Verdict::ADAPTER_REQUANT: return "ADAPTER_REQUANT";
++        case Verdict::UNSUPPORTED: return "UNSUPPORTED";
++    }
++    return "?";
++}
++
++// ---------------------------------------------------------------------------
++// Minimal JSON value (parser is at the bottom of this file)
++// ---------------------------------------------------------------------------
++struct JsonValue {
++    enum Type { NUL, BOOL, NUM, STR, ARR, OBJ } type = NUL;
++    bool b = false;
++    double num = 0;
++    std::string str;
++    std::vector<JsonValue> arr;
++    std::map<std::string, JsonValue> obj;
++
++    const JsonValue* find(const std::string& k) const {
++        if (type != OBJ) return nullptr;
++        auto it = obj.find(k);
++        return it == obj.end() ? nullptr : &it->second;
++    }
++    bool get_bool(const std::string& k, bool dflt) const {
++        const JsonValue* v = find(k);
++        return (v && v->type == BOOL) ? v->b : dflt;
++    }
++    // ints parse through num
++    bool get_num(const std::string& k, double dflt) const {
++        const JsonValue* v = find(k);
++        return (v && v->type == NUM) ? v->num : dflt;
++    }
++    std::string get_str(const std::string& k) const {
++        const JsonValue* v = find(k);
++        return (v && v->type == STR) ? v->str : std::string();
++    }
++};
++
++// ---------------------------------------------------------------------------
++// safetensors header
++// ---------------------------------------------------------------------------
++struct StTensorInfo {
++    std::string dtype;                 // "I8", "BF16", "F32", "F16", "U8", ...
++    std::vector<int64_t> shape;
++    uint64_t off_begin = 0, off_end = 0;
++    size_t numel() const {
++        size_t n = 1;
++        for (int64_t d : shape) n *= (size_t)(d < 0 ? 0 : d);
++        return n;
++    }
++};
++
++// byte size of an official safetensors dtype string; -1 = unknown
++inline int st_dtype_byte_size(const std::string& d) {
++    if (d == "BOOL" || d == "U8" || d == "I8" || d == "F8_E4M3" || d == "F8_E5M2") return 1;
++    if (d == "I16" || d == "U16" || d == "F16" || d == "BF16") return 2;
++    if (d == "I32" || d == "U32" || d == "F32") return 4;
++    if (d == "I64" || d == "U64" || d == "F64") return 8;
++    return -1;
++}
++
++struct StHeader {
++    bool ok = false;
++    std::string error;                          // precise fail-closed reason
++    std::map<std::string, StTensorInfo> tensors;
++    std::map<std::string, std::string> metadata; // __metadata__ (string values)
++    uint64_t header_bytes = 0;                  // 8 + json length
++    uint64_t declared_data_bytes = 0;           // data region size (file size - header)
++    uint64_t declared_file_bytes = 0;
++
++    const StTensorInfo* find(const std::string& name) const {
++        auto it = tensors.find(name);
++        return it == tensors.end() ? nullptr : &it->second;
++    }
++    bool has(const std::string& name) const { return tensors.count(name) != 0; }
++};
++
++// Parse the header from an in-memory buffer holding the WHOLE file prefix.
++// `buffer` needs at least the 8-byte length + JSON; `declared_file_bytes` is
++// the authoritative file size (from fstat for a real file; tests pass the
++// mock buffer size).  Fail-closed: bad magic length, JSON errors, missing
++// dtype/shape, offsets outside the data region or overlapping.
++inline StHeader parse_safetensors_header(const uint8_t* buffer, size_t buffer_bytes,
++                                         uint64_t declared_file_bytes) {
++    StHeader h;
++    h.declared_file_bytes = declared_file_bytes;
++    if (buffer_bytes < 8) {
++        h.error = "safetensors: file shorter than the 8-byte header length "
++                  "field (" + std::to_string(buffer_bytes) + " bytes)";
++        return h;
++    }
++    uint64_t json_len = 0;
++    std::memcpy(&json_len, buffer, 8);          // little-endian per spec
++    if (json_len == 0 || json_len > (1ull << 30)) {
++        h.error = "safetensors: implausible header length " +
++                  std::to_string(json_len) + " (0 < len <= 1 GiB expected)";
++        return h;
++    }
++    if (buffer_bytes < 8 + json_len) {
++        h.error = "safetensors: truncated header (declares " +
++                  std::to_string(json_len) + " JSON bytes, buffer holds " +
++                  std::to_string(buffer_bytes - 8) + ")";
++        return h;
++    }
++    JsonValue root;
++    std::string err;
++    if (!json_parse(reinterpret_cast<const char*>(buffer) + 8, json_len, &root, &err)) {
++        h.error = "safetensors: header JSON parse error: " + err;
++        return h;
++    }
++    if (root.type != JsonValue::OBJ) {
++        h.error = "safetensors: header JSON root is not an object";
++        return h;
++    }
++    h.header_bytes = 8 + json_len;
++    for (const auto& kv : root.obj) {
++        if (kv.first == "__metadata__") {
++            if (kv.second.type == JsonValue::OBJ) {
++                for (const auto& mv : kv.second.obj)
++                    h.metadata[mv.first] = mv.second.type == JsonValue::STR
++                                               ? mv.second.str
++                                               : std::string();
++            }
++            continue;
++        }
++        const JsonValue* dt = kv.second.find("dtype");
++        const JsonValue* sh = kv.second.find("shape");
++        const JsonValue* ob = kv.second.find("data_offsets");
++        if (!dt || dt->type != JsonValue::STR || !sh || sh->type != JsonValue::ARR ||
++            !ob || ob->type != JsonValue::ARR || ob->arr.size() != 2) {
++            h.error = "safetensors: tensor '" + kv.first +
++                      "' lacks dtype/shape/data_offsets[2]";
++            return h;
++        }
++        StTensorInfo t;
++        t.dtype = dt->str;
++        for (const JsonValue& d : sh->arr) {
++            if (d.type != JsonValue::NUM) {
++                h.error = "safetensors: tensor '" + kv.first + "' has a non-numeric dim";
++                return h;
++            }
++            t.shape.push_back((int64_t)d.num);
++        }
++        if (ob->arr[0].type != JsonValue::NUM || ob->arr[1].type != JsonValue::NUM) {
++            h.error = "safetensors: tensor '" + kv.first + "' bad data_offsets";
++            return h;
++        }
++        t.off_begin = (uint64_t)ob->arr[0].num;
++        t.off_end = (uint64_t)ob->arr[1].num;
++        if (t.off_end < t.off_begin) {
++            h.error = "safetensors: tensor '" + kv.first + "' data_offsets inverted";
++            return h;
++        }
++        h.tensors[kv.first] = t;
++    }
++    h.declared_data_bytes = declared_file_bytes >= h.header_bytes
++                                ? declared_file_bytes - h.header_bytes
++                                : 0;
++    // offsets must be inside the data region (fail-closed on truncation), and
++    // the declared byte count must match numel x dtype-size (safetensors
++    // invariant; catches mislabeled shapes)
++    for (const auto& kv : h.tensors) {
++        if (kv.second.off_end > h.declared_data_bytes) {
++            h.error = "safetensors: tensor '" + kv.first + "' ends at data offset " +
++                      std::to_string(kv.second.off_end) + " beyond the data region (" +
++                      std::to_string(h.declared_data_bytes) +
++                      " bytes = file " + std::to_string(declared_file_bytes) +
++                      " - header " + std::to_string(h.header_bytes) +
++                      "); file truncated?";
++            return h;
++        }
++        const int esz = st_dtype_byte_size(kv.second.dtype);
++        if (esz < 0) {
++            h.error = "safetensors: tensor '" + kv.first + "' has an unknown "
++                      "dtype '" + kv.second.dtype + "'";
++            return h;
++        }
++        const uint64_t expect = kv.second.numel() * (uint64_t)esz;
++        if (expect != kv.second.off_end - kv.second.off_begin) {
++            h.error = "safetensors: tensor '" + kv.first + "' byte count " +
++                      std::to_string(kv.second.off_end - kv.second.off_begin) +
++                      " != numel x sizeof(" + kv.second.dtype + ") = " +
++                      std::to_string(expect);
++            return h;
++        }
++    }
++    h.ok = true;
++    return h;
++}
++
++// File-based probe: reads ONLY the header (up to 256 MiB) + fstat size.
++inline StHeader parse_safetensors_header_file(const std::string& path) {
++    StHeader bad;
++    FILE* f = std::fopen(path.c_str(), "rb");
++    if (!f) {
++        bad.error = "cannot open '" + path + "'";
++        return bad;
++    }
++    // size
++    int64_t fsz = 0;
++    {
++        if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); bad.error = "fseek failed on '" + path + "'"; return bad; }
++        fsz = std::ftell(f);
++        if (fsz < 0) { std::fclose(f); bad.error = "ftell failed on '" + path + "'"; return bad; }
++        std::fseek(f, 0, SEEK_SET);
++    }
++    uint8_t lenbuf[8];
++    if (std::fread(lenbuf, 1, 8, f) != 8) {
++        std::fclose(f);
++        bad.error = "safetensors: '" + path + "' shorter than 8 bytes";
++        return bad;
++    }
++    uint64_t json_len = 0;
++    std::memcpy(&json_len, lenbuf, 8);
++    if (json_len == 0 || json_len > (1ull << 30)) {
++        std::fclose(f);
++        bad.error = "safetensors: '" + path + "' implausible header length " +
++                    std::to_string(json_len);
++        return bad;
++    }
++    std::vector<uint8_t> hdr(8 + json_len);
++    std::memcpy(hdr.data(), lenbuf, 8);
++    if (json_len && std::fread(hdr.data() + 8, 1, json_len, f) != json_len) {
++        std::fclose(f);
++        bad.error = "safetensors: '" + path + "' truncated header (declares " +
++                    std::to_string(json_len) + " JSON bytes)";
++        return bad;
++    }
++    std::fclose(f);
++    return parse_safetensors_header(hdr.data(), hdr.size(), (uint64_t)fsz);
++}
++
++// ---------------------------------------------------------------------------
++// Classifier
++// ---------------------------------------------------------------------------
++
++// Component the file most likely is (by tensor-name prefixes).
++enum class Component { DIT, VIDEO_VAE, AUDIO_VAE, TE, UNKNOWN };
++
++const char* component_name(Component c) {
++    switch (c) {
++        case Component::DIT: return "DiT";
++        case Component::VIDEO_VAE: return "video VAE";
++        case Component::AUDIO_VAE: return "audio VAE";
++        case Component::TE: return "text encoder";
++        case Component::UNKNOWN: return "unknown";
++    }
++    return "?";
++}
++
++// Validated p6 profile (all cited from [S4]/[S2]; override only in host tests).
++struct Profile {
++    int64_t blocks = 50;                 // p6 fixed 50-block graph
++    int64_t hidden = 5376;
++    int64_t qkv_out = 21504;             // 3 * 7168 fused qkv
++    int64_t inner = 7168;                // 56 heads * 128
++    int64_t ffn = 14336;
++    int64_t ffn_in = 28672;              // swiglu 2*ffn
++    int64_t text_dim = 5120;
++    int64_t video_patch_in = 96;
++    int64_t audio_patch_in = 32;
++    int64_t adaln_grid = 1025;           // adaln_t_table [1025, 8]
++    int64_t adaln_dim = 8;
++    int64_t rope_inv_freq = 16;
++    int64_t head_dim = 128;
++};
++
++// A per-module finding.
++struct ModuleFinding {
++    std::string module;    // e.g. "blocks.3.attn.out_proj"
++    std::string state;     // validated | lossless-adapter | bf16-island | requant | unsupported
++    std::string detail;    // what exactly / which fields
++};
++
++struct Report {
++    Component component = Component::UNKNOWN;
++    Verdict verdict = Verdict::UNSUPPORTED;
++    bool ok = false;                 // classification completed (not necessarily supported)
++    std::string message;             // single-line fail-closed message (empty when VALIDATED)
++    std::vector<std::string> errors; // hard errors (fail-closed reasons)
++    std::vector<std::string> warnings;
++    std::vector<ModuleFinding> modules;
++    // counts for the summary
++    int n_validated = 0, n_lossless = 0, n_island = 0, n_requant = 0, n_unsupported = 0;
++
++    std::string summary() const {
++        std::string s = message;
++        if (s.empty()) s = std::string(component_name(component)) + ": " + verdict_name(verdict);
++        return s;
++    }
++};
++
++namespace detail {
++
++inline bool starts_with(const std::string& s, const char* p) {
++    size_t n = std::strlen(p);
++    return s.size() >= n && std::memcmp(s.data(), p, n) == 0;
++}
++
++inline bool i8_like(const std::string& dtype) { return dtype == "I8"; }
++inline bool is_bf16(const std::string& dtype) { return dtype == "BF16"; }
++inline bool is_fp16(const std::string& dtype) { return dtype == "F16"; }
++inline bool is_f32(const std::string& dtype) { return dtype == "F32"; }
++inline bool is_u8(const std::string& dtype) { return dtype == "U8"; }
++inline bool is_f8(const std::string& dtype) {
++    return starts_with(dtype, "F8") || dtype == "E4M3" || dtype == "E5M2";
++}
++
++// decode a <module>.comfy_quant uint8 tensor's JSON from raw file bytes.
++// `data` points at the tensor payload (header_end + off_begin).
++inline bool read_comfy_quant_json(const StHeader& h, const uint8_t* file_bytes,
++                                  size_t file_bytes_len, const StTensorInfo& t,
++                                  JsonValue* out, std::string* err) {
++    if (!is_u8(t.dtype)) {
++        *err = "comfy_quant marker dtype " + t.dtype + " (expected U8)";
++        return false;
++    }
++    uint64_t begin = h.header_bytes + t.off_begin;
++    uint64_t len = t.off_end - t.off_begin;
++    if (begin + len > file_bytes_len) {
++        *err = "comfy_quant marker data outside the provided buffer";
++        return false;
++    }
++    if (!json_parse(reinterpret_cast<const char*>(file_bytes) + begin, (size_t)len, out, err)) {
++        std::string e = *err;
++        *err = "comfy_quant marker is not valid JSON: " + e;
++        return false;
++    }
++    if (out->type != JsonValue::OBJ) {
++        *err = "comfy_quant marker JSON is not an object";
++        return false;
++    }
++    return true;
++}
++
++// Same, reading the marker payload straight from a FILE* (the production
++// probe path: only the small marker payloads are read, never the heavy
++// tensor data).
++inline bool read_comfy_quant_json_file(FILE* f, const StHeader& h,
++                                       const StTensorInfo& t,
++                                       JsonValue* out, std::string* err) {
++    if (!is_u8(t.dtype)) {
++        *err = "comfy_quant marker dtype " + t.dtype + " (expected U8)";
++        return false;
++    }
++    std::vector<char> buf((size_t)(t.off_end - t.off_begin));
++    if (std::fseek(f, (long)(h.header_bytes + t.off_begin), SEEK_SET) != 0 ||
++        (!buf.empty() && std::fread(buf.data(), 1, buf.size(), f) != buf.size())) {
++        *err = "cannot read the comfy_quant marker payload";
++        return false;
++    }
++    if (!json_parse(buf.data(), buf.size(), out, err)) {
++        std::string e = *err;
++        *err = "comfy_quant marker is not valid JSON: " + e;
++        return false;
++    }
++    if (out->type != JsonValue::OBJ) {
++        *err = "comfy_quant marker JSON is not an object";
++        return false;
++    }
++    return true;
++}
++
++// classify one heavy-linear module of the DiT.
++//   weight      : <module>.weight        (required)
++//   weight_scale: <module>.weight_scale  (required for int8)
++//   marker      : <module>.comfy_quant   (optional; ComfyUI native [S1])
++// Sets `st` to one of: "validated", "lossless", "bf16-island", "requant",
++// "unsupported"; `detail` explains the decision.
++inline void classify_linear(const std::string& mod, const StHeader& h,
++                            const uint8_t* file_bytes, size_t file_bytes_len,
++                            std::string* st, std::string* detail,
++                            FILE* marker_file = nullptr) {
++    *st = "unsupported";
++    const std::string wname = mod + ".weight";
++    const StTensorInfo* w = h.find(wname);
++    if (!w) {
++        *detail = "missing tensor " + wname;
++        return;
++    }
++    const StTensorInfo* sc = h.find(mod + ".weight_scale");
++    const StTensorInfo* marker = h.find(mod + ".comfy_quant");
++    const StTensorInfo* sf8 = h.find(mod + ".scaled_fp8");
++
++    // ---- dense bf16 / fp16 islands (hybrid/HQ family, [S6]) ----------------
++    if (is_bf16(w->dtype) || is_fp16(w->dtype)) {
++        *st = "bf16-island";
++        *detail = "dense " + w->dtype + " weight " + wname +
++                  " (BF16/fp16 island — hybrid-int8 HQ family [S6]); needs a "
++                  "mixed-precision GEMM path or an explicit lossy requantize";
++        return;
++    }
++    // ---- fp8 / fp4 / int4 storage: unsupported storage dtypes -------------
++    if (is_f8(w->dtype)) {
++        *detail = "fp8 weight " + wname + " (scaled-fp8/mxfp8 family [S1]); the "
++                  "validated DiT path is int8-only (no fp8 GEMM on this stack)";
++        return;
++    }
++    if (is_u8(w->dtype) && sf8) {
++        *detail = "scaled_fp8 marker at " + mod + " [S1]; fp8 path unsupported";
++        return;
++    }
++    if (is_u8(w->dtype) && !marker) {
++        // packed fp4/int4 come as U8 with a marker or as NVFP4 key sets
++        if (h.has(mod + ".weight_scale_2")) {
++            *detail = "nvfp4 key set at " + mod +
++                      " (weight + weight_scale + weight_scale_2, [S1]/[S2]); "
++                      "fp4 dequant path unsupported on the validated DiT path";
++            return;
++        }
++        *detail = "U8 weight without a comfy_quant marker at " + mod +
++                  " (packed int4/fp4 or unknown packing); unrecognized";
++        return;
++    }
++    if (!i8_like(w->dtype)) {
++        *detail = "weight dtype " + w->dtype + " at " + mod + " (expected I8 or BF16/F16)";
++        return;
++    }
++
++    // ---- int8 weights ------------------------------------------------------
++    if (!sc) {
++        *detail = "int8 weight " + wname + " without " + mod +
++                  ".weight_scale (no dequant semantics possible)";
++        return;
++    }
++    if (sc->shape.empty()) {
++        *detail = mod + ".weight_scale has an empty shape";
++        return;
++    }
++    if (!(is_f32(sc->dtype) || is_u8(sc->dtype))) {
++        *detail = mod + ".weight_scale dtype " + sc->dtype +
++                  " (expected F32, or U8 raw bytes per [S1])";
++        return;
++    }
++
++    // marker JSON (when present) decides rotation / granularity explicitly
++    bool convrot = false, per_channel = false, per_row = false;
++    bool have_marker = false;
++    double groupsize = 256;
++    if (marker) {
++        JsonValue j;
++        std::string err;
++        if (!file_bytes && !marker_file) {
++            // header-only probe without a file handle: the marker's JSON lives
++            // in the data region.  FAIL CLOSED rather than fall back to shape
++            // guessing — an I8Fast unrotated file would otherwise masquerade
++            // as validated [S5].
++            *detail = "comfy_quant marker present at " + mod +
++                      " but the header-only probe cannot read its JSON payload; "
++                      "run tools/h3_ckpt_convert --probe-only (reads the marker "
++                      "payloads) for the definitive classification";
++            return;
++        }
++        const bool have_json = file_bytes
++            ? read_comfy_quant_json(h, file_bytes, file_bytes_len, *marker, &j, &err)
++            : read_comfy_quant_json_file(marker_file, h, *marker, &j, &err);
++        if (have_json) {
++            have_marker = true;
++            const JsonValue* f = j.find("format");
++            if (f && f->type == JsonValue::STR) {
++                const std::string& fmt = f->str;
++                if (fmt != "int8_tensorwise") {
++                    *detail = "comfy_quant format '" + fmt + "' at " + mod +
++                              " (only int8_tensorwise is supported [S1])";
++                    return;
++                }
++            } else if (j.find("per_row") != nullptr) {
++                // I8Fast W8A8 style marker without "format" [S5]
++                per_row = j.get_bool("per_row", false);
++                convrot = j.get_bool("convrot", false);
++                groupsize = j.get_num("convrot_groupsize", 256);
++                if (per_row && !convrot) {
++                    *detail = "row-wise W8A8 (comfy-quants, convrot:false) at " +
++                              mod + " [S5]: UNROTATED weights — incompatible with "
++                              "the rotation the validated pipeline applies to "
++                              "activations; needs the lossy requantize adapter";
++                    *st = "requant";
++                    return;
++                }
++            } else {
++                *detail = "comfy_quant marker at " + mod +
++                          " has neither 'format' nor 'per_row'; unrecognized";
++                return;
++            }
++            if (f && f->type == JsonValue::STR) {
++                convrot = j.get_bool("convrot", false);
++                per_channel = j.get_bool("per_channel", j.get_bool("per_row", false));
++                groupsize = j.get_num("convrot_groupsize", 256);
++                if (convrot && groupsize != 256) {
++                    *detail = "convrot_groupsize " + std::to_string((long long)groupsize) +
++                              " at " + mod + " (validated basis is 256 [S2][S3])";
++                    return;
++                }
++                if (!convrot && !per_channel) {
++                    *detail = "plain tensorwise int8 (per_channel:false, convrot:false) "
++                              "at " + mod + " [S7]: UNROTATED weights — incompatible "
++                              "with the activation rotation; needs the lossy "
++                              "requantize adapter";
++                    *st = "requant";
++                    return;
++                }
++                if (!convrot && per_channel) {
++                    // row-wise, unrotated: same semantic gap as above
++                    *detail = "row-wise int8 (per_channel:true, convrot:false) at " +
++                              mod + ": UNROTATED weights; needs the lossy requantize "
++                              "adapter";
++                    *st = "requant";
++                    return;
++                }
++            }
++        } else {
++            *detail = "unreadable comfy_quant marker at " + mod + ": " + err;
++            return;
++        }
++    }
++
++    // scale shape decides granularity:
++    //   [N] / [N,1]  -> per-output-row (the validated convention [S2][S3])
++    //   [1] / [] / [1,1] -> scalar (tensorwise)
++    //   [N, K/g]     -> groupwise (int8HQ-style grouped scales) — unsupported
++    const int64_t n_out = (w->shape.size() >= 1) ? w->shape[0] : 0;
++    const bool scale_is_matrix_row =
++        sc->shape.size() == 2 && w->shape.size() == 2 &&
++        sc->shape[0] == n_out && sc->shape[1] == 1;
++    const bool scale_is_scalar =
++        (sc->shape.size() == 0) || (sc->shape.size() == 1 && sc->shape[0] == 1) ||
++        (sc->shape.size() == 2 && sc->shape[0] == 1 && sc->shape[1] == 1);
++    const bool scale_is_groupwise =
++        w->shape.size() == 2 && sc->shape.size() == 2 &&
++        sc->shape[0] == n_out && sc->shape[1] > 1;
++
++    if (scale_is_groupwise) {
++        *detail = "grouped weight_scale " + mod + ".weight_scale [" +
++                  std::to_string(sc->shape[0]) + "," + std::to_string(sc->shape[1]) +
++                  "] (groupwise/int8-HQ scales): per-group dequant semantics the "
++                  "validated per-row GEMM epilogue cannot express";
++        return;
++    }
++    if (!scale_is_scalar && !scale_is_matrix_row && w->shape.size() == 2 &&
++        !(sc->shape.size() == 1 && sc->shape[0] == w->shape[0])) {
++        *detail = mod + ".weight_scale shape mismatch: scale rank " +
++                  std::to_string(sc->shape.size()) + " vs weight [" +
++                  std::to_string(w->shape.size() ? w->shape[0] : 0) + ",...]";
++        return;
++    }
++
++    // rotation status:
++    //   explicit marker convrot:true            -> rotated (validated basis)
++    //   no marker at all (implicit)             -> the tela_rocm/FL2VA shipped
++    //      convention IS "int8 codes + per-row scale in a 256-wide rotated
++    //      basis" with no metadata [S2] — treated as the validated schema.
++    //   scalar scale + no marker                -> ambiguous (could be rotated
++    //      tensorwise or unrotated); fail-closed rather than guess.
++    if (!have_marker) {
++        if (scale_is_scalar) {
++            *detail = "int8 weight with a SCALAR weight_scale and no comfy_quant "
++                      "marker at " + mod + ": rotation status cannot be determined "
++                      "from the file (rotated tensorwise vs unrotated); refusing "
++                      "to guess — a converted file with the per-layer comfy_quant "
++                      "marker decides";
++            return;
++        }
++        // per-row scale, rank [N] or [N,1]: both DIRECT — the p6 loader reads
++        // numel and the byte layout is identical (tela weights.py:367
++        // reshape(-1) accepts either rank).
++        *st = "validated";
++        *detail = "implicit int8 + per-row scale (the shipped FL2VA ConvRot "
++                  "convention [S2], no marker present)";
++        return;
++    }
++    // explicit convrot:true marker path
++    if (convrot) {
++        if (scale_is_matrix_row) {
++            *st = "lossless";
++            *detail = "convrot int8 with weight_scale [" +
++                      std::to_string(sc->shape[0]) + ",1] [S1][S5]: flatten to [N] "
++                      "(bit-identical dequant semantics)";
++            return;
++        }
++        if (scale_is_scalar) {
++            *st = "lossless";
++            *detail = "convrot int8 with a scalar weight_scale: broadcast to [N] "
++                      "(bit-identical dequant semantics)";
++            return;
++        }
++        *st = "validated";
++        *detail = "convrot int8 + per-row scale [N] (the validated schema, with "
++                  "an explicit comfy_quant marker)";
++        return;
++    }
++    *detail = "unreachable marker state at " + mod;
++}
++
++// block index from a "blocks.<i>.<rest>" key; -1 when not a block tensor.
++inline long block_index(const std::string& key) {
++    if (!starts_with(key, "blocks.")) return -1;
++    size_t p = 7, e = p;
++    while (e < key.size() && key[e] >= '0' && key[e] <= '9') ++e;
++    if (e == p || e >= key.size() || key[e] != '.') return -1;
++    return std::atol(key.substr(p, e - p).c_str());
++}
++
++}  // namespace detail
++
++// ---------------------------------------------------------------------------
++// classify(): full checkpoint report.  `file_bytes`/`file_bytes_len` may be
++// null (header-only probe from a real file); when provided they must contain
++// at least the header + any comfy_quant payload.
++// ---------------------------------------------------------------------------
++inline Report classify(const StHeader& h, const Profile& prof,
++                       const uint8_t* file_bytes = nullptr, size_t file_bytes_len = 0,
++                       FILE* marker_file = nullptr) {
++    Report r;
++    if (!h.ok) {
++        r.message = h.error;
++        r.errors.push_back(h.error);
++        return r;
++    }
++    r.ok = true;
++
++    // ---- component detection ----------------------------------------------
++    bool has_dit_blocks = false, has_te = false, has_vvae = false, has_avae = false;
++    for (const auto& kv : h.tensors) {
++        if (detail::starts_with(kv.first, "blocks.") || detail::starts_with(kv.first, "token_refiner.") ||
++            detail::starts_with(kv.first, "video_patch_proj.") || detail::starts_with(kv.first, "adaln_t_table"))
++            has_dit_blocks = true;
++        if (detail::starts_with(kv.first, "model.layers.") || detail::starts_with(kv.first, "model.embed_tokens."))
++            has_te = true;
++        if (detail::starts_with(kv.first, "decoder.transformer_blocks."))
++            has_vvae = true;
++        if (detail::starts_with(kv.first, "decoder.") && detail::starts_with(kv.first, "decoder.audio"))
++            has_avae = true;
++    }
++    if (has_te) r.component = Component::TE;
++    else if (has_vvae || has_avae) r.component = has_avae ? Component::AUDIO_VAE : Component::VIDEO_VAE;
++    else if (has_dit_blocks) r.component = Component::DIT;
++    else {
++        r.verdict = Verdict::UNSUPPORTED;
++        r.message = "unrecognized checkpoint: no MiniMax-H3 DiT/TE/VAE tensor-name "
++                    "families found among " + std::to_string(h.tensors.size()) + " tensors";
++        r.errors.push_back(r.message);
++        return r;
++    }
++
++    // ---- TE / VAE: out of scope for the validated DiT path (design-only) ---
++    if (r.component != Component::DIT) {
++        r.verdict = Verdict::UNSUPPORTED;
++        if (r.component == Component::TE) {
++            r.message = "text-encoder checkpoint: the standalone TE supports only "
++                        "the int8 ConvRot qwen3vl schema; NVFP4_AWQ (blocked e4m3 "
++                        "scales + weight_scale_2 + pre_quant_scale, [S2]) and "
++                        "qwen_2.5_vl fp8 variants are Phase-2 design work";
++        } else {
++            r.message = std::string(component_name(r.component)) +
++                        " checkpoint: video VAE ships fp16 and int8_convrot "
++                        "variants [S8]; the validated XPU VAE decoder consumes "
++                        "the int8 ConvRot layout only (Phase-2 design for fp16 "
++                        "dequant / detail-X2, format unidentified in public docs)";
++        }
++        r.errors.push_back(r.message);
++        return r;
++    }
++
++    // ---- DiT global structure checks (each names the lineage it rejects) ---
++    // (1) pruned AdaLN curve table [S4][S7]
++    const StTensorInfo* tt = h.find("adaln_t_table");
++    if (tt) {
++        bool shape_ok = tt->shape.size() == 2 && tt->shape[0] == prof.adaln_grid &&
++                        tt->shape[1] == prof.adaln_dim;
++        if (!shape_ok) {
++            std::string shp;
++            for (size_t i = 0; i < tt->shape.size(); ++i)
++                shp += (i ? "," : "") + std::to_string(tt->shape[i]);
++            r.errors.push_back(
++                "adaln_t_table is [" + shp + "] " + tt->dtype +
++                " (rank-16 4097-point curve, DmitryDB-stock / FastH3 lineage [S6][S9]); "
++                "the validated loader reads a [1025,8] F32 pruned-AdaLN curve "
++                "(p6_dit.cpp:439 [S4]) — NOT PAINLESS: different curve basis, no "
++                "lossless resample is specified");
++        } else if (!detail::is_f32(tt->dtype)) {
++            r.errors.push_back("adaln_t_table dtype " + tt->dtype + " (expected F32 [S4])");
++        }
++    } else {
++        r.warnings.push_back(
++            "adaln_t_table absent: unpruned full builds carry a time_embedder MLP "
++            "instead [S6][S7]; the p6 loader treats the table as optional "
++            "(p6_dit.cpp:437-440) but the AdaLN path has no time_embedder "
++            "evaluation — expected to fail closed at load if truly absent");
++    }
++    if (h.has("time_embedder.proj_in.weight") || h.has("time_embedder.proj_out.weight")) {
++        r.errors.push_back(
++            "checkpoint contains time_embedder.* (unpruned full lineage [S7]): the "
++            "validated path has no time_embedder MLP (pruned builds only) — NOT PAINLESS");
++    }
++
++    // (2) block census
++    std::vector<char> seen((size_t)prof.blocks, 0);
++    long max_blk = -1;
++    for (const auto& kv : h.tensors) {
++        long bi = detail::block_index(kv.first);
++        if (bi >= 0) {
++            if (bi < (long)prof.blocks) seen[(size_t)bi] = 1;
++            if (bi > max_blk) max_blk = bi;
++        }
++    }
++    if (max_blk >= 0) {
++        long missing = 0;
++        for (int64_t i = 0; i < prof.blocks; ++i) missing += seen[(size_t)i] ? 0 : 1;
++        if (missing > 0) {
++            r.errors.push_back("DiT block census: " + std::to_string(missing) +
++                               " of " + std::to_string(prof.blocks) +
++                               " validated blocks missing (highest index seen: " +
++                               std::to_string(max_blk) + "); a shorter pruned graph "
++                               "(e.g. FastH3 Trim 42-of-50 [S9]) is NOT PAINLESS for "
++                               "the fixed 50-block p6 graph");
++        }
++        if (max_blk >= (long)prof.blocks) {
++            r.errors.push_back("DiT block census: tensors for blocks." +
++                               std::to_string(max_blk) + " beyond the validated " +
++                               std::to_string(prof.blocks) + "-block graph");
++        }
++    } else {
++        r.errors.push_back("no blocks.<i>.* tensors found (not a MiniMax-H3 DiT layout)");
++    }
++
++    // (3) FastH3 VSA coarse branch [S9]
++    for (const auto& kv : h.tensors) {
++        if (kv.first.find("to_gate_compress") != std::string::npos) {
++            r.errors.push_back(
++                "checkpoint carries to_gate_compress layers (FastH3 VSA sparse-"
++                "attention coarse branch [S9]): the validated DiT has no VSA path; "
++                "also an 8-step distilled schedule (video shift 10/12 [S9]) — "
++                "NOT PAINLESS");
++            break;
++        }
++    }
++
++    // (4) rope.inv_freq [S2][S4] — warn only (the seam has a fail-closed
++    // fallback when the runtime cannot supply it).
++    const StTensorInfo* rif = h.find("rope.inv_freq");
++    if (rif) {
++        if (rif->shape.size() != 1 || rif->shape[0] != prof.rope_inv_freq)
++            r.errors.push_back("rope.inv_freq shape != [" +
++                               std::to_string(prof.rope_inv_freq) + "] [S2]");
++        else if (!detail::is_f32(rif->dtype))
++            r.errors.push_back("rope.inv_freq dtype " + rif->dtype + " (expected F32)");
++    } else {
++        r.warnings.push_back("rope.inv_freq absent: p6 requires the orchestrator to "
++                             "inject it (dit_adapter.cpp probe fallback; fails closed "
++                             "in forward())");
++    }
++
++    // (5) conditioning/projection shapes (validated p6 ABI [S4])
++    struct ShapeCheck { const char* name; std::vector<int64_t> shape; const char* cite; };
++    const std::vector<ShapeCheck> checks = {
++        {"video_patch_proj.weight", {prof.hidden, prof.video_patch_in}, "p6_dit.cpp:314"},
++        {"audio_patch_proj.weight", {prof.hidden, prof.audio_patch_in}, "p6_dit.cpp:316"},
++        {"condition_proj.weight", {prof.hidden, prof.text_dim}, "p6_dit.cpp:361"},
++    };
++    for (const ShapeCheck& c : checks) {
++        const StTensorInfo* t = h.find(c.name);
++        if (!t) {
++            r.errors.push_back(std::string("missing ") + c.name + " (" + c.cite + ")");
++        } else if (t->shape != c.shape) {
++            std::string got;
++            for (size_t i = 0; i < t->shape.size(); ++i)
++                got += (i ? "," : "") + std::to_string(t->shape[i]);
++            r.errors.push_back(std::string(c.name) + " shape [" + got + "] != the "
++                               "validated shape (" + c.cite + ")");
++        }
++    }
++
++    // (6) fused qkv (DT-sQKV lineage check [S6]) + per-block heavy linears
++    if (max_blk >= 0) {
++        const StTensorInfo* q0 = h.find("blocks.0.attn.qkv_proj.weight");
++        if (!q0) {
++            if (h.has("blocks.0.attn.q_proj.weight"))
++                r.errors.push_back(
++                    "separate q_proj/k_proj/v_proj layout (DT-sQKV lineage [S6]): the "
++                    "validated loader requires the fused qkv_proj [S4] — NOT PAINLESS "
++                    "(three projection calls / different attention packing)");
++            else
++                r.errors.push_back("missing blocks.0.attn.qkv_proj.weight (validated "
++                                   "DiT tensor set [S4])");
++        }
++    }
++
++    // (7) per-module classification over the 50 blocks' heavy linears.
++    // NOTE: the token_refiner matrices are BF16 in the VALIDATED checkpoints
++    // (p6 loads them through the bf16 GEMM path, p6_dit.cpp:363-374), so they
++    // are NOT scanned here — a BF16 refiner is the validated convention, not
++    // a hybrid island.
++    std::vector<std::string> mods;
++    for (long bi = 0; bi <= max_blk && max_blk >= 0; ++bi) {
++        const std::string b = "blocks." + std::to_string(bi) + ".";
++        mods.push_back(b + "attn.qkv_proj");
++        mods.push_back(b + "attn.out_proj");
++        mods.push_back(b + "mlp.fc1");
++        mods.push_back(b + "mlp.fc2");
++    }
++    for (const std::string& m : mods) {
++        const StTensorInfo* w = h.find(m + ".weight");
++        if (!w) continue;  // census errors already name absences
++        ModuleFinding mf;
++        mf.module = m;
++        detail::classify_linear(m, h, file_bytes, file_bytes_len, &mf.state,
++                                &mf.detail, marker_file);
++        r.modules.push_back(mf);
++        if (mf.state == "validated") ++r.n_validated;
++        else if (mf.state == "lossless") ++r.n_lossless;
++        else if (mf.state == "bf16-island") ++r.n_island;
++        else if (mf.state == "requant") ++r.n_requant;
++        else ++r.n_unsupported;
++    }
++
++    // (8) verdict = worst case
++    if (r.n_unsupported > 0 || !r.errors.empty()) {
++        r.verdict = Verdict::UNSUPPORTED;
++    } else if (r.n_requant > 0) {
++        r.verdict = Verdict::ADAPTER_REQUANT;
++    } else if (r.n_island > 0) {
++        r.verdict = Verdict::ADAPTER_MIXED;
++    } else if (r.n_lossless > 0) {
++        r.verdict = Verdict::ADAPTER_LOSSLESS;
++    } else {
++        r.verdict = Verdict::VALIDATED;
++    }
++
++    // (9) the fail-closed message names exactly what was unrecognized
++    if (r.verdict == Verdict::UNSUPPORTED) {
++        std::string first_err = r.errors.empty() ? std::string() : r.errors.front();
++        std::string first_bad;
++        for (const ModuleFinding& mf : r.modules) {
++            if (mf.state == "unsupported" || mf.state == "requant") {
++                first_bad = mf.module + ": " + mf.detail;
++                break;
++            }
++        }
++        r.message = "checkpoint schema NOT supported by the validated int8 "
++                    "tensorwise-ConvRot path" +
++                    (first_err.empty() ? "" : ("; " + first_err)) +
++                    (first_bad.empty() ? "" : ("; " + first_bad)) +
++                    (r.errors.size() + r.n_unsupported > 1
++                         ? " (+" + std::to_string(r.errors.size() + r.n_unsupported - 1) +
++                               " more findings — run tools/h3_ckpt_convert --probe-only "
++                               "for the full report)"
++                         : "");
++    } else if (r.verdict != Verdict::VALIDATED) {
++        r.message = std::string(verdict_name(r.verdict)) + ": normalize with "
++                    "tools/h3_ckpt_convert --in <ckpt> --out <normalized.safetensors> "
++                    "(see NOTES-IMPL.md §3); the pipeline gate fails closed until the "
++                    "normalized file is produced";
++    } else {
++        r.message.clear();
++    }
++    return r;
++}
++
++inline Report classify_file(const std::string& path, const Profile& prof = Profile()) {
++    StHeader h = parse_safetensors_header_file(path);
++    FILE* f = std::fopen(path.c_str(), "rb");
++    Report r = classify(h, prof, nullptr, 0, f);
++    if (f) std::fclose(f);
++    return r;
++}
++
++}  // namespace h3ckpt
++
++// ---------------------------------------------------------------------------
++// Tiny JSON parser (recursive descent; objects/arrays/strings/numbers/bools).
++// ---------------------------------------------------------------------------
++namespace h3ckpt {
++
++inline void json_skip_ws(const char* s, size_t n, size_t* i) {
++    while (*i < n && (s[*i] == ' ' || s[*i] == '\t' || s[*i] == '\n' || s[*i] == '\r')) ++(*i);
++}
++
++inline bool json_parse_value(const char* s, size_t n, size_t* i, JsonValue* out, std::string* err);
++
++inline bool json_parse_string(const char* s, size_t n, size_t* i, std::string* out, std::string* err) {
++    if (*i >= n || s[*i] != '"') { *err = "expected '\"'"; return false; }
++    ++(*i);
++    out->clear();
++    while (*i < n) {
++        char c = s[(*i)++];
++        if (c == '"') return true;
++        if (c == '\\') {
++            if (*i >= n) { *err = "unterminated escape"; return false; }
++            char e = s[(*i)++];
++            switch (e) {
++                case '"': out->push_back('"'); break;
++                case '\\': out->push_back('\\'); break;
++                case '/': out->push_back('/'); break;
++                case 'b': out->push_back('\b'); break;
++                case 'f': out->push_back('\f'); break;
++                case 'n': out->push_back('\n'); break;
++                case 'r': out->push_back('\r'); break;
++                case 't': out->push_back('\t'); break;
++                case 'u': {
++                    if (*i + 4 > n) { *err = "bad \\u escape"; return false; }
++                    unsigned cp = 0;
++                    for (int k = 0; k < 4; ++k) {
++                        char h = s[(*i)++];
++                        cp <<= 4;
++                        if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
++                        else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
++                        else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
++                        else { *err = "bad \\u digit"; return false; }
++                    }
++                    // encode UTF-8 (BMP only — sufficient for format strings)
++                    if (cp < 0x80) out->push_back((char)cp);
++                    else if (cp < 0x800) {
++                        out->push_back((char)(0xC0 | (cp >> 6)));
++                        out->push_back((char)(0x80 | (cp & 0x3F)));
++                    } else {
++                        out->push_back((char)(0xE0 | (cp >> 12)));
++                        out->push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
++                        out->push_back((char)(0x80 | (cp & 0x3F)));
++                    }
++                    break;
++                }
++                default: *err = std::string("bad escape '\\") + e + "'"; return false;
++            }
++        } else {
++            out->push_back(c);
++        }
++    }
++    *err = "unterminated string";
++    return false;
++}
++
++inline bool json_parse_value(const char* s, size_t n, size_t* i, JsonValue* out, std::string* err) {
++    json_skip_ws(s, n, i);
++    if (*i >= n) { *err = "unexpected end of JSON"; return false; }
++    char c = s[*i];
++    if (c == '{') {
++        out->type = JsonValue::OBJ;
++        ++(*i);
++        json_skip_ws(s, n, i);
++        if (*i < n && s[*i] == '}') { ++(*i); return true; }
++        while (true) {
++            json_skip_ws(s, n, i);
++            std::string key;
++            if (!json_parse_string(s, n, i, &key, err)) return false;
++            json_skip_ws(s, n, i);
++            if (*i >= n || s[*i] != ':') { *err = "expected ':'"; return false; }
++            ++(*i);
++            JsonValue v;
++            if (!json_parse_value(s, n, i, &v, err)) return false;
++            out->obj[key] = v;
++            json_skip_ws(s, n, i);
++            if (*i < n && s[*i] == ',') { ++(*i); continue; }
++            if (*i < n && s[*i] == '}') { ++(*i); return true; }
++            *err = "expected ',' or '}'";
++            return false;
++        }
++    }
++    if (c == '[') {
++        out->type = JsonValue::ARR;
++        ++(*i);
++        json_skip_ws(s, n, i);
++        if (*i < n && s[*i] == ']') { ++(*i); return true; }
++        while (true) {
++            JsonValue v;
++            if (!json_parse_value(s, n, i, &v, err)) return false;
++            out->arr.push_back(v);
++            json_skip_ws(s, n, i);
++            if (*i < n && s[*i] == ',') { ++(*i); continue; }
++            if (*i < n && s[*i] == ']') { ++(*i); return true; }
++            *err = "expected ',' or ']'";
++            return false;
++        }
++    }
++    if (c == '"') {
++        out->type = JsonValue::STR;
++        return json_parse_string(s, n, i, &out->str, err);
++    }
++    if (c == 't') {
++        if (*i + 4 <= n && std::memcmp(s + *i, "true", 4) == 0) { *i += 4; out->type = JsonValue::BOOL; out->b = true; return true; }
++        *err = "bad literal"; return false;
++    }
++    if (c == 'f') {
++        if (*i + 5 <= n && std::memcmp(s + *i, "false", 5) == 0) { *i += 5; out->type = JsonValue::BOOL; out->b = false; return true; }
++        *err = "bad literal"; return false;
++    }
++    if (c == 'n') {
++        if (*i + 4 <= n && std::memcmp(s + *i, "null", 4) == 0) { *i += 4; out->type = JsonValue::NUL; return true; }
++        *err = "bad literal"; return false;
++    }
++    // number
++    {
++        char* endp = nullptr;
++        double v = std::strtod(s + *i, &endp);
++        if (endp == s + *i) { *err = "bad number"; return false; }
++        *i = (size_t)(endp - s);
++        out->type = JsonValue::NUM;
++        out->num = v;
++        return true;
++    }
++}
++
++inline bool json_parse(const char* s, size_t n, JsonValue* out, std::string* err) {
++    size_t i = 0;
++    if (!json_parse_value(s, n, &i, out, err)) return false;
++    json_skip_ws(s, n, &i);
++    if (i != n) { *err = "trailing bytes after JSON value"; return false; }
++    return true;
++}
++
++}  // namespace h3ckpt
+--- a/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 16:10:31.573036115 +0000
++++ b/xpu-pipeline/src/dit_adapter.cpp	2026-12-24 16:10:31.593036127 +0000
+@@ -4,6 +4,9 @@
+ // Original code, Apache-2.0.
+ #include "dit_adapter.hpp"
+ 
++// phase 50: checkpoint schema detection (header-only, host-only)
++#include "h3_ckpt_schema.hpp"
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
+@@ -654,6 +657,42 @@
+         !rt->text_rope || (!rt->forward && !rt->forward_fp)) {
+         return fail(err, "P6DiTBackend: runtime is missing p6 entry points");
+     }
++    // phase 50 (h3-ckpt schema gate): classify the checkpoint against the
++    // validated int8-tensorwise-ConvRot schema BEFORE any device open.
++    // Host-only: reads the safetensors header (+ the small comfy_quant marker
++    // payloads) and the file size — never the heavy tensor data.
++    //   * VALIDATED  -> proceed exactly as before (bit-identical behavior);
++    //   * unreadable / missing file -> gate skipped with a warning (host
++    //     tests inject fake paths; the device open still fails closed as it
++    //     always did);
++    //   * anything else -> FAIL CLOSED with a message naming the unrecognized
++    //     parts and the offline converter (tools/h3_ckpt_convert, module
++    //     xpu-h3-ckpt-loader) that normalizes the variant INTO the validated
++    //     schema; the normalized file then loads through the untouched p6
++    //     path.  Additive only: no p6/p13b math, loader or fallback changes.
++    {
++        h3ckpt::StHeader gh = h3ckpt::parse_safetensors_header_file(safetensors_path);
++        if (!gh.ok) {
++            std::fprintf(stderr,
++                         "[p6-dit][h3-ckpt] schema gate skipped (no readable "
++                         "safetensors header at '%s': %s)\n",
++                         safetensors_path.c_str(), gh.error.c_str());
++        } else {
++            h3ckpt::Report cr = h3ckpt::classify_file(safetensors_path);
++            if (cr.component == h3ckpt::Component::DIT &&
++                cr.verdict != h3ckpt::Verdict::VALIDATED) {
++                return fail(err, "P6DiTBackend: checkpoint schema not loadable by "
++                                 "the validated int8 tensorwise-ConvRot path [" +
++                                     std::string(h3ckpt::verdict_name(cr.verdict)) +
++                                     "]: " + cr.message +
++                                     " (normalize with tools/h3_ckpt_convert --in "
++                                     "'"+safetensors_path+"' --out <normalized.safetensors>"
++                                     " --allow-requant; module xpu-h3-ckpt-loader)");
++            }
++            for (const auto& w : cr.warnings)
++                std::fprintf(stderr, "[p6-dit][h3-ckpt] warning: %s\n", w.c_str());
++        }
++    }
+     impl_->probed = true;
+     impl_->staged = false;
+     impl_->nlayers = 50;

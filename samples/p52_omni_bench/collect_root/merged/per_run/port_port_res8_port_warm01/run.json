@@ -1,0 +1,20 @@
+{
+ "run_id": "port_port_res8_port_warm01",
+ "stack": "port",
+ "variant": "full",
+ "cold_warm": "warm",
+ "wall_s": 292.654,
+ "te_encode_cold_s": null,
+ "dit_load_s": 9.168613910675049,
+ "sampler_s": 212.44178128242493,
+ "per_step_s": 26.206,
+ "text_refiner_s": 0.8081700801849365,
+ "video_vae_decode_s": 55.53715443611145,
+ "audio_vae_decode_s": 1.7926506996154785,
+ "mux_s": 1.9359469413757324,
+ "peak_vram_mib": null,
+ "host_rss_mib": 7775.1,
+ "zombies_delta": 0,
+ "notes": "DiT+VAE separate processes; weights re-opened each run by design",
+ "oops_delta": 0
+}

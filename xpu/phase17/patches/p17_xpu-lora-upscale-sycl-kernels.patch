@@ -1,0 +1,124 @@
+diff -ruN '--exclude=*.tar.gz' xpu-lora-upscale-sycl-kernels/include/bf16_rne.hpp /tmp/p17snap/xpu-lora-upscale-sycl-kernels/include/bf16_rne.hpp
+--- a/xpu-lora-upscale-sycl-kernels/include/bf16_rne.hpp	2026-12-23 04:14:23.000000000 +0000
++++ b/xpu-lora-upscale-sycl-kernels/include/bf16_rne.hpp	2026-12-23 06:44:50.149177734 +0000
+@@ -8,15 +8,44 @@
+ #include <cstdint>
+ #include <cstring>
+ 
+-#if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__) && \
+-    !defined(__SYCL_DEVICE_ONLY__) && !defined(__hip_bfloat16__)
++#if !defined(__hip_bfloat16__)
++#define __hip_bfloat16__ 1
++// phase 17: keep ONE portable bf16 storage struct for every toolchain.  Under
++// `icpx -fsycl` the DPC++ SYCL headers have no HIP-style __hip_bfloat16 — this
++// type is the prototype's own storage convention (.bits, 16-bit raw).
+ struct __hip_bfloat16 {
+     uint16_t bits;
+     __hip_bfloat16() : bits(0) {}
+     explicit __hip_bfloat16(uint16_t b) : bits(b) {}
++    explicit __hip_bfloat16(float v) {
++        uint32_t u = 0;
++        std::memcpy(&u, &v, sizeof(u));
++        if (((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0u)) {
++            bits = static_cast<uint16_t>((u >> 16) | 0x0040u);
++        } else {
++            u += 0x7fffu + ((u >> 16) & 1u);
++            bits = static_cast<uint16_t>(u >> 16);
++        }
++    }
++    explicit operator float() const {
++        uint32_t u = static_cast<uint32_t>(bits) << 16;
++        float out = 0.0f;
++        std::memcpy(&out, &u, sizeof(out));
++        return out;
++    }
+ };
+-#define __hip_bfloat16__ 1  // marks the host fallback type as defined (phase 16)
+-#endif
++#endif  // !defined(__hip_bfloat16__)
++
++// phase 17: raw-bits access helper (the host struct's .bits member).
++// Guarded: several module headers define the same helpers and can be included
++// in the same TU (they are identical).
++#ifndef XPU_BF16_RAW_BITS_DEFINED
++#define XPU_BF16_RAW_BITS_DEFINED 1
++inline uint16_t bf16_raw_bits(__hip_bfloat16 v) noexcept { return v.bits; }
++inline __hip_bfloat16 bf16_from_raw(uint16_t b) noexcept { return __hip_bfloat16(b); }
++#endif  // XPU_BF16_RAW_BITS_DEFINED
++
++
+ 
+ inline uint16_t f32_to_bf16_rne(float v) noexcept {
+     uint32_t u = 0;
+@@ -34,8 +63,8 @@
+     return out;
+ }
+ inline float bf16_to_f32(const __hip_bfloat16& v) noexcept {
+-    return bf16_to_f32(static_cast<uint16_t>(v.bits));
++    return bf16_to_f32(bf16_raw_bits(v));
+ }
+ inline __hip_bfloat16 f32_to_bf16(float v) noexcept {
+-    return __hip_bfloat16(f32_to_bf16_rne(v));
++    return bf16_from_raw(f32_to_bf16_rne(v));
+ }
+diff -ruN '--exclude=*.tar.gz' xpu-lora-upscale-sycl-kernels/include/upscaler_3d_kernels.hpp /tmp/p17snap/xpu-lora-upscale-sycl-kernels/include/upscaler_3d_kernels.hpp
+--- a/xpu-lora-upscale-sycl-kernels/include/upscaler_3d_kernels.hpp	2026-12-22 22:19:18.000000000 +0000
++++ b/xpu-lora-upscale-sycl-kernels/include/upscaler_3d_kernels.hpp	2026-12-23 05:47:07.984934612 +0000
+@@ -21,6 +21,7 @@
+ #include "sycl_compat.hpp"
+ #include "bf16_rne.hpp"
+ 
++#include <array>
+ #include <cstddef>
+ #include <cstdint>
+ #include <string>
+diff -ruN '--exclude=*.tar.gz' xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp /tmp/p17snap/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp
+--- a/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp	2026-12-22 22:21:39.000000000 +0000
++++ b/xpu-lora-upscale-sycl-kernels/src/kernels/upscaler_3d_kernels.cpp	2026-12-23 06:21:02.638147893 +0000
+@@ -424,8 +424,9 @@
+     const int32_t halo = 1;  // 3D conv kt=3 -> halo 1 per side
+     const auto slabs = plan_temporal_slabs(T, halo, cfg.slab_frames);
+     if (slabs.empty()) return fail(err, "upscale_gpu: no slabs");
++    sycl::queue q_local;  // phase 17: upscale_slab takes queue& (a temporary won't bind)
+     for (const auto& s : slabs) {
+-        if (!upscale_slab(/*q=*/sycl::queue{}, input, output, B, T, H, W,
++        if (!upscale_slab(/*q=*/q_local, input, output, B, T, H, W,
+                           s[0], s[1], s[2], s[3], halo, cfg,
+                           /*scratch=*/nullptr, 0, err)) {
+             return false;
+diff -ruN '--exclude=*.tar.gz' xpu-lora-upscale-sycl-kernels/tests/test_lora_upscale_kernels.cpp /tmp/p17snap/xpu-lora-upscale-sycl-kernels/tests/test_lora_upscale_kernels.cpp
+--- a/xpu-lora-upscale-sycl-kernels/tests/test_lora_upscale_kernels.cpp	2026-12-22 22:23:33.000000000 +0000
++++ b/xpu-lora-upscale-sycl-kernels/tests/test_lora_upscale_kernels.cpp	2026-12-23 06:39:47.584107084 +0000
+@@ -140,8 +140,9 @@
+     tgt.weight_scale_device = scale.data();
+     tgt.N = N; tgt.K = K; tgt.convrot_group = 256;
+ 
++    sycl::queue q_local;  // phase 17: queue& cannot bind to a temporary
+     LoRAFolderKernels fold;
+-    bool ok = fold.fold_target_inplace(sycl::queue{}, tgt, strength,
++    bool ok = fold.fold_target_inplace(q_local, tgt, strength,
+                                        lora_A.data(), lora_B.data(),
+                                        rank, alpha, nullptr);
+     check(ok, "fold_target_inplace runs");
+@@ -165,8 +166,9 @@
+     tgt.weight_scale_device = nullptr;
+     tgt.N = 0; tgt.K = 0;
+ 
++    sycl::queue q_local;  // phase 17
+     LoRAFolderKernels fold;
+-    bool ok = fold.fold_target_inplace(sycl::queue{}, tgt, 0.0f,
++    bool ok = fold.fold_target_inplace(q_local, tgt, 0.0f,
+                                        nullptr, nullptr, 0, 1.0f, nullptr);
+     check(ok, "strength==0 short-circuits (no crash, no null deref)");
+     std::printf("  (passed=%d failed=%d)\n", passed, failed);
+@@ -191,8 +193,9 @@
+     cfg.num_groups = 32;
+     cfg.slab_frames = 16; cfg.norm_eps = 1e-5f;
+ 
++    sycl::queue q_local;  // phase 17
+     Upscaler3DKernels up;
+-    bool ok = up.upscale_gpu(sycl::queue{}, input.data(), output.data(),
++    bool ok = up.upscale_gpu(q_local, input.data(), output.data(),
+                              B, T, H, W, H_out, W_out, cfg,
+                              /*scratch=*/nullptr, 0, nullptr);
+     check(ok, "upscale_gpu runs");

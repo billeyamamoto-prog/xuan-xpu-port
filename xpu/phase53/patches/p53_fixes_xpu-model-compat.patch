@@ -1,0 +1,466 @@
+diff -ruN modules/xpu-model-compat/CMakeLists.txt fixed_xpu-model-compat/CMakeLists.txt
+--- modules/xpu-model-compat/CMakeLists.txt	2026-12-25 00:36:45.000000000 +0800
++++ fixed_xpu-model-compat/CMakeLists.txt	2026-12-25 03:30:27.689549946 +0800
+@@ -23,7 +23,7 @@
+ # without oneAPI.
+ option(XPU_MODEL_COMPAT_SYCL "Build SYCL device stubs for B70" OFF)
+ if(XPU_MODEL_COMPAT_SYCL)
+-    target_compile_options(xpu_model_compat PRIVATE $<CXX_COMPILER_ID:Intel,-fsycl>)
++    target_compile_options(xpu_model_compat PRIVATE $<$<CXX_COMPILER_ID:Intel>:-fsycl>)
+     target_compile_definitions(xpu_model_compat PRIVATE SYCL_LANGUAGE_VERSION)
+ endif()
+ 
+diff -ruN modules/xpu-model-compat/include/model_compat.hpp fixed_xpu-model-compat/include/model_compat.hpp
+--- modules/xpu-model-compat/include/model_compat.hpp	2026-12-25 00:34:34.000000000 +0800
++++ fixed_xpu-model-compat/include/model_compat.hpp	2026-12-25 04:03:55.634304890 +0800
+@@ -29,6 +29,8 @@
+ 
+ #include <cstdint>
+ #include <cstddef>
++#include <cstring>
++#include <cmath>
+ #include <string>
+ #include <vector>
+ #include <array>
+@@ -50,7 +52,11 @@
+     uint32_t man  =  static_cast<uint32_t>(v.bits) & 0x7fu;
+     uint32_t bits;
+     if (exp == 0)          bits = sign << 31;                                    // zero/subnormal -> 0
+-    else if (exp == 0xff)  bits = (sign << 31) | 0x7fc00000u | (man << 16);     // inf/nan
++    else if (exp == 0xff)
++        // inf stays inf; only true NaN payloads map to NaN. (was: 0x7fc00000
++        // unconditionally, which turned +/-inf into NaN)
++        bits = (man == 0) ? ((sign << 31) | 0x7f800000u)
++                          : ((sign << 31) | 0x7fc00000u | (man << 16));
+     else                   bits = (sign << 31) | ((exp + 127 - 127) << 23) | (man << 16);
+     float f; std::memcpy(&f, &bits, sizeof(f)); return f;
+ }
+@@ -64,8 +70,19 @@
+     uint32_t exp  = (static_cast<uint32_t>(v.bits) >> 10) & 0x1fu;
+     uint32_t man  =  static_cast<uint32_t>(v.bits) & 0x3ffu;
+     uint32_t bits;
+-    if (exp == 0)          bits = sign << 31;                                    // zero/subnormal -> 0
+-    else if (exp == 0x1f)  bits = (sign << 31) | 0x7fc00000u | (man << 13);     // inf/nan
++    if (exp == 0) {
++        if (man == 0) { bits = sign << 31; }                                   // +-0
++        else {
++            // Phase 53: f16 subnormal decode (was: all subnormals -> 0, so
++            // 2^-15 round-trip failed). value = man * 2^-24.
++            float sv = static_cast<float>(man) * 0x1p-24f;
++            return sign ? -sv : sv;
++        }
++    } else if (exp == 0x1f)
++        // inf stays inf; only NaN payloads map to NaN. (was: 0x7fc00000
++        // unconditionally, which turned +/-inf into NaN)
++        bits = (man == 0) ? ((sign << 31) | 0x7f800000u)
++                          : ((sign << 31) | 0x7fc00000u | (man << 13));
+     else                   bits = (sign << 31) | ((exp + 127 - 15) << 23) | (man << 13);
+     float f; std::memcpy(&f, &bits, sizeof(f)); return f;
+ }
+@@ -75,11 +92,13 @@
+     uint32_t sign = bits >> 31;
+     uint32_t man = bits & 0x7fffffu;
+     uint16_t hbits;
+-    if (exp >= 16) { hbits = (sign << 15) | 0x7c00u; }                         // inf
+-    else if (exp >= -14) { hbits = (sign << 15) | (uint16_t)((exp + 15) << 10) | (uint16_t>(man >> 13)); }
+-    else if (exp >= -24) {                                                       // subnormal
+-        hbits = (sign << 15) | (uint16_t)((man | 0x800000u) >> (14 - exp));
+-    } else { hbits = sign << 15; }                                               // zero
++    if (std::isnan(v)) { hbits = (sign << 15) | 0x7e00u; }                     // NaN
++    else if (exp >= 16) { hbits = (sign << 15) | 0x7c00u; }                    // inf
++    else if (exp >= -14) { hbits = (sign << 15) | (uint16_t)((exp + 15) << 10) | (uint16_t)(man >> 13); }
++    else if (exp >= -24) {                                                     // subnormal
++        // shift = -exp - 1 (was: 14 - exp, off by 15 and UB for exp < -18)
++        hbits = (sign << 15) | (uint16_t)((man | 0x800000u) >> (uint32_t)(-exp - 1));
++    } else { hbits = sign << 15; }                                             // zero
+     return F16(hbits);
+ }
+ 
+@@ -89,37 +108,80 @@
+ struct Fp8E4m3 { uint8_t bits = 0; };
+ struct Fp8E5m2 { uint8_t bits = 0; };
+ 
++// FP4 (E2M1, bias 1) nibble -> f32. Exposed here (was anon-namespace in
++// model_compat.cpp, which made it unusable from the unit tests).
++// E2M1: 1 sign, 2 exp (bias 1), 1 mantissa: 0, 0.5, 1, 1.5, 2, 3, 4, 6.
++inline float fp4_nibble_to_f32(uint8_t nibble) noexcept {
++    uint32_t sign = (nibble >> 3) & 1u;
++    uint32_t exp  = (nibble >> 1) & 0x3u;
++    uint32_t man  =  nibble & 0x1u;
++    if (exp == 0) {
++        // subnormal: man * 2^0 * 0.5 = 0.5 for man=1 (was 0.25)
++        float m = (float)man * 0.5f;
++        return (sign ? -1.0f : 1.0f) * m;
++    }
++    int32_t e = (int32_t)exp - 1;  // bias 1
++    float m = 1.0f + (float)man / 2.0f;
++    float f = m;
++    if (e >= 0) for (int32_t i = 0; i < e; ++i) f *= 2.0f;
++    else        for (int32_t i = 0; i < -e; ++i) f *= 0.5f;
++    return sign ? -f : f;
++}
++
+ inline float fp8e4m3_to_f32(Fp8E4m3 v) noexcept {
++    // OCP E4M3: 1 sign, 4 exp (bias 7), 3 mantissa. exp field is bits [6:3],
++    // mantissa is bits [2:0]. NaN only for exp==0xF && man==0x7; there is no
++    // Inf (max finite 448 = 0x7E). The old code read exp as (bits>>4)&0x7 and
++    // man as bits&0xF, mapped exp==7 to Inf, and divided by 16 — wrong for
++    // essentially every value (|w| >= 2 decoded to 0, 1..2 to Inf).
+     uint32_t sign = (v.bits >> 7) & 1u;
+-    uint32_t exp  = (v.bits >> 4) & 0x7u;
+-    uint32_t man  =  v.bits & 0xfu;
+-    if (exp == 0) return (sign ? -0.0f : 0.0f) * (float)man / 16.0f;           // subnormal/zero
+-    if (exp == 0x7) return sign ? -INFINITY : INFINITY;                        // inf/nan (E4M3 has no inf)
++    uint32_t exp  = (v.bits >> 3) & 0xFu;
++    uint32_t man  =  v.bits & 0x7u;
++    if (exp == 0xF && man == 0x7) {
++        // NaN (quiet)
++        uint32_t nb = (sign << 31) | 0x7fc00000u;
++        float f; std::memcpy(&f, &nb, sizeof(f)); return f;
++    }
++    if (exp == 0) {
++        if (man == 0) return sign ? -0.0f : 0.0f;
++        return (sign ? -1.0f : 1.0f) * ((float)man / 8.0f) * 0x1p-6f;          // subnormal
++    }
+     int32_t e = (int32_t)exp - 7;                                              // bias 7
+-    float m = 1.0f + (float)man / 16.0f;
++    float m = 1.0f + (float)man / 8.0f;
+     float f = m;
+     if (e >= 0) for (int32_t i = 0; i < e; ++i) f *= 2.0f;
+     else        for (int32_t i = 0; i < -e; ++i) f *= 0.5f;
+     return sign ? -f : f;
+ }
+-inline Fp8E4m3 f32_to_fp8e4m3(float v) noexcept {  // saturating round
++inline Fp8E4m3 f32_to_fp8e4m3(float v) noexcept {  // saturating, truncating round
++    if (std::isnan(v)) return Fp8E4m3{0x7F};                                   // NaN pattern
+     if (v == 0.0f) return Fp8E4m3{static_cast<uint8_t>((v < 0.0f) ? 0x80 : 0x00)};
+     uint32_t bits; std::memcpy(&bits, &v, sizeof(bits));
+     uint32_t sign = bits >> 31;
+     int32_t exp = (int32_t)((bits >> 23) & 0xff) - 127;
+     uint32_t man = bits & 0x7fffffu;
+-    if (exp >= 8)  return Fp8E4m3{static_cast<uint8_t>((sign << 7) | 0x78)};   // max ~240
+-    if (exp <= -9) return Fp8E4m3{static_cast<uint8_t>(sign << 7)};            // underflow to 0
++    if (exp >= 9 || (exp == 8 && man >= 0x600000u))
++        return Fp8E4m3{static_cast<uint8_t>((sign << 7) | 0x7E)};              // saturate to 448
++    if (exp <= -10) return Fp8E4m3{static_cast<uint8_t>(sign << 7)};           // underflow to 0
++    if (exp < -6) {
++        // subnormal: value = (0x800000|man) * 2^(exp-23); fp8 subnormal = m * 2^-9
++        uint32_t m = (0x800000u | man) >> (uint32_t)(14 - exp);
++        return Fp8E4m3{static_cast<uint8_t>((sign << 7) | (m & 0x7u))};
++    }
+     uint32_t e4 = (uint32_t)(exp + 7);
+-    uint32_t m4 = (man >> 19) & 0xfu;                                          // top 4 mantissa bits
+-    return Fp8E4m3{static_cast<uint8_t>((sign << 7) | (e4 << 4) | m4)};
++    uint32_t m3 = (man >> 20) & 0x7u;                                          // top 3 mantissa bits
++    return Fp8E4m3{static_cast<uint8_t>((sign << 7) | (e4 << 3) | m3)};
+ }
+ inline float fp8e5m2_to_f32(Fp8E5m2 v) noexcept {
+     uint32_t sign = (v.bits >> 7) & 1u;
+     uint32_t exp  = (v.bits >> 2) & 0x1fu;
+     uint32_t man  =  v.bits & 0x3u;
+     if (exp == 0) return (sign ? -0.0f : 0.0f) * (float)man / 4.0f;            // subnormal/zero
+-    if (exp == 31) return sign ? -INFINITY : INFINITY;                         // inf/nan
++    if (exp == 31) {
++        if (man == 0) return sign ? -INFINITY : INFINITY;                      // inf
++        uint32_t nb = (sign << 31) | 0x7fc00000u;                              // NaN
++        float f; std::memcpy(&f, &nb, sizeof(f)); return f;
++    }
+     int32_t e = (int32_t)exp - 15;                                             // bias 15
+     float m = 1.0f + (float)man / 4.0f;
+     float f = m;
+@@ -206,14 +268,42 @@
+ bool dequant_fp16(const void* src, int32_t N, int32_t K,
+                   DequantWeight& out, std::string* err = nullptr);
+ 
+-// Dequant NVFP4_AWQ packed weights -> bf16.
+-//   packed: [num_blocks * block_elems/2] fp4 nibbles (high nibble first)
++// Dequant NVFP4_AWQ packed weights -> f32.
++//   packed: [num_blocks * block_elems/2] fp4 nibbles. Nibble order: element
++//   2i is the LOW nibble and element 2i+1 the HIGH nibble of each byte
++//   (little-endian nibble packing per the public NVIDIA NVFP4/OCP FP4
++//   convention). The delivered code assumed the opposite (high first), which
++//   transposes every element pair — silent wrong data. If a producer emits
++//   high-first packing, pass high_nibble_first=true, or better: fail-closed
++//   probe the safetensors __metadata__ key "nvfp4_pack_order" (see
++//   dequant_nvfp4_awq below) and only proceed when it matches.
+ //   scales: [num_blocks] f32, zeros: [num_blocks] f32 (AWQ zero point)
+ //   shape: [N, K]; block_elems defaults 64.
+ bool dequant_nvfp4_awq(const uint8_t* packed, const float* scales, const float* zeros,
+                        int32_t num_blocks, int32_t block_elems,
+                        int32_t N, int32_t K,
+-                       DequantWeight& out, std::string* err = nullptr);
++                       DequantWeight& out, std::string* err = nullptr,
++                       bool high_nibble_first = false);
++
++// NVFP4 packing metadata contract (documentation + probe helper):
++//   Safetensors __metadata__ SHOULD carry "nvfp4_pack_order": "lo_first"
++//   (default, OCP/NVIDIA) or "hi_first". Probe: read the metadata map; if the
++//   key is ABSENT the dequant call is allowed only with explicit
++//   high_nibble_first chosen by the caller after verifying against a golden
++//   16-value vector on B70 (BLOCKER: golden vector artifact needed).
++//   Returns: 0 = lo_first (or absent), 1 = hi_first, -1 = key present but
++//   unrecognized (fail-closed callers must reject).
++inline int nvfp4_pack_order_from_metadata(
++    const std::vector<std::pair<std::string, std::string>>& metadata) {
++    for (const auto& kv : metadata) {
++        if (kv.first == "nvfp4_pack_order") {
++            if (kv.second == "lo_first") return 0;
++            if (kv.second == "hi_first") return 1;
++            return -1;
++        }
++    }
++    return 0;  // absent -> default lo_first
++}
+ 
+ // Dequant FP8 E4M3 weight matrix [N,K] with per-tensor or per-row scale -> bf16.
+ bool dequant_fp8_e4m3(const uint8_t* src, int32_t N, int32_t K,
+diff -ruN modules/xpu-model-compat/src/model_compat.cpp fixed_xpu-model-compat/src/model_compat.cpp
+--- modules/xpu-model-compat/src/model_compat.cpp	2026-12-25 00:35:30.000000000 +0800
++++ fixed_xpu-model-compat/src/model_compat.cpp	2026-12-25 03:30:27.691145492 +0800
+@@ -23,33 +23,17 @@
+ namespace xpu_model_compat {
+ namespace {
+ 
+-// FP4 nibble -> f32 (NVFP4: no sign bit in nibble; sign is separate in AWQ layout?
+-// NVFP4 actual layout: 1 sign bit + 3 exponent + ... public facts vary. Here we use
+-// the common E2M1 FP4 interpretation per nibble with an explicit sign bit in the
+-// high bit of the nibble. This matches public NVFP4 documentation (4-bit: 1 sign,
+-// 2 exponent, 1 mantissa, bias 1).
+-inline float fp4_nibble_to_f32(uint8_t nibble) {
+-    uint32_t sign = (nibble >> 3) & 1u;
+-    uint32_t exp  = (nibble >> 1) & 0x3u;
+-    uint32_t man  =  nibble & 0x1u;
+-    if (exp == 0) {
+-        // subnormal/zero: value = +/- (man/2) * 2^(-1)  (simplified)
+-        float m = (float)man / 2.0f;
+-        return (sign ? -1.0f : 1.0f) * m * 0.5f;
+-    }
+-    int32_t e = (int32_t)exp - 1;  // bias 1
+-    float m = 1.0f + (float)man / 2.0f;
+-    float f = m;
+-    if (e >= 0) for (int32_t i = 0; i < e; ++i) f *= 2.0f;
+-    else        for (int32_t i = 0; i < -e; ++i) f *= 0.5f;
+-    return sign ? -f : f;
++// fail_helper is internal-linkage on purpose; the old file declared it at
++// namespace scope (external linkage) AND defined it here (internal linkage) —
++// two distinct functions with the same signature, which is either an ambiguous
++// call or an undefined symbol at link time.
++bool fail_helper(std::string* err, const std::string& msg) {
++    if (err) *err = msg;
++    return false;
+ }
+ 
+ }  // namespace
+ 
+-// Forward declaration (defined at end of file).
+-bool fail_helper(std::string* err, const std::string& msg);
+-
+ // ===========================================================================
+ // dequant_fp16
+ // ===========================================================================
+@@ -71,7 +55,8 @@
+ bool dequant_nvfp4_awq(const uint8_t* packed, const float* scales, const float* zeros,
+                        int32_t num_blocks, int32_t block_elems,
+                        int32_t N, int32_t K,
+-                       DequantWeight& out, std::string* err) {
++                       DequantWeight& out, std::string* err,
++                       bool high_nibble_first) {
+     if (!packed || !scales || N <= 0 || K <= 0 || block_elems <= 0)
+         return fail_helper(err, "dequant_nvfp4_awq: bad args");
+     int32_t total_elems = N * K;
+@@ -93,14 +78,17 @@
+         const uint8_t* pblock = packed + static_cast<size_t>(b) * bytes_per_block;
+         int32_t ei = 0;
+         for (int32_t byte = 0; byte < bytes_per_block && (start + ei) < end; ++byte) {
+-            uint8_t hi = pblock[byte] >> 4;
+-            uint8_t lo = pblock[byte] & 0x0f;
++            // FIX: default element 2i = LOW nibble, 2i+1 = HIGH nibble (OCP/
++            // NVIDIA little-endian nibble packing). The delivered code read
++            // high-first, transposing every element pair.
++            const uint8_t hi = static_cast<uint8_t>(pblock[byte] >> 4);
++            const uint8_t lo = static_cast<uint8_t>(pblock[byte] & 0x0f);
+             // AWQ: q = (fp4_value - zero) * scale
+-            float vhi = fp4_nibble_to_f32(hi);
+-            float vlo = fp4_nibble_to_f32(lo);
+-            out.f32[static_cast<size_t>(start + ei++)] = (vhi - zero) * scale;
++            const float v0 = fp4_nibble_to_f32(high_nibble_first ? hi : lo);
++            const float v1 = fp4_nibble_to_f32(high_nibble_first ? lo : hi);
++            out.f32[static_cast<size_t>(start + ei++)] = (v0 - zero) * scale;
+             if (start + ei < end)
+-                out.f32[static_cast<size_t>(start + ei++)] = (vlo - zero) * scale;
++                out.f32[static_cast<size_t>(start + ei++)] = (v1 - zero) * scale;
+         }
+     }
+     out.use_f32 = true;
+@@ -242,11 +230,7 @@
+ }
+ 
+ // ===========================================================================
+-// fail_helper (anonymous)
++// (fail_helper now defined once, internal linkage, at top of file)
+ // ===========================================================================
+-bool fail_helper(std::string* err, const std::string& msg) {
+-    if (err) *err = msg;
+-    return false;
+-}
+ 
+ }  // namespace xpu_model_compat
+diff -ruN modules/xpu-model-compat/tests/test_model_compat.cpp fixed_xpu-model-compat/tests/test_model_compat.cpp
+--- modules/xpu-model-compat/tests/test_model_compat.cpp	2026-12-25 00:36:38.000000000 +0800
++++ fixed_xpu-model-compat/tests/test_model_compat.cpp	2026-12-25 04:04:24.325909012 +0800
+@@ -58,20 +58,35 @@
+ // ---------------------------------------------------------------------------
+ static void test_conversions() {
+     TEST("bf16/f16/fp8 conversions vs reference");
+-    // bf16 RNE ties-to-even
+-    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(0.5f)) - 0.0f) < 1e-6f, "bf16 0.5->0");
+-    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(1.5f)) - 2.0f) < 1e-6f, "bf16 1.5->2");
+-    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(2.5f)) - 2.0f) < 1e-6f, "bf16 2.5->2");
++    // bf16 RNE: 0.5/1.5/2.5 are all EXACTLY representable in bf16 (8-bit
++    // mantissa) — they round to themselves, not to integers. The old
++    // expectations (0.5->0, 1.5->2, ...) were integer-rounding semantics and
++    // would fail against a correct implementation.
++    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(0.5f)) - 0.5f) < 1e-6f, "bf16 0.5 -> 0.5 (exact)");
++    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(1.5f)) - 1.5f) < 1e-6f, "bf16 1.5 -> 1.5 (exact)");
++    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(2.5f)) - 2.5f) < 1e-6f, "bf16 2.5 -> 2.5 (exact)");
++    // true RNE tie case: 1.0000001f -> 1.0 (rounds down to even)
++    CHECK(std::fabs(bf16_to_f32(f32_to_bf16(1.0000001f)) - 1.0f) < 1e-6f, "bf16 ~1.0 -> 1.0");
+     // f16 normal
+     CHECK(std::fabs(f16_to_f32(f32_to_f16(1.0f)) - 1.0f) < 1e-3f, "f16 1.0 roundtrip");
+     CHECK(std::fabs(f16_to_f32(f32_to_f16(-2.5f)) + 2.5f) < 1e-3f, "f16 -2.5 roundtrip");
+-    // fp8 e4m3 known: 0x7b = sign0 exp7 man11b = inf? exp=7 is inf/nan in E4M3; use 0x3b
+-    // 0x3b: sign0 exp3 man11b -> (1+11/16)*2^(3-7) = 1.6875 * 0.0625 = 0.10546875
++    // f16 subnormal: 2^-15 = 512 * 2^-24 (old shift mapped it to 0)
++    CHECK(std::fabs(f16_to_f32(f32_to_f16(3.0517578125e-05f)) - 3.0517578125e-05f) < 1e-12f,
++          "f16 subnormal 2^-15 roundtrip");
++    // fp8 e4m3 (OCP): 0x3b = 0 0111 011 -> (1+3/8)*2^0 = 1.375
++    // (old code decoded it as 0.10546875 — the test shared the wrong convention)
+     float v = fp8e4m3_to_f32(Fp8E4m3{0x3b});
+-    CHECK(std::fabs(v - 0.10546875f) < 1e-6f, "fp8 e4m3 0x3b");
+-    // fp8 e5m2: 0x78 = sign0 exp15 man0 -> (1+0)*2^(15-15)=1.0 ... exp=15,bias15 -> 2^0=1
+-    float v2 = fp8e5m2_to_f32(Fp8E5m2{0x78});
+-    CHECK(std::fabs(v2 - 1.0f) < 1e-6f, "fp8 e5m2 0x78 = 1.0");
++    CHECK(std::fabs(v - 1.375f) < 1e-6f, "fp8 e4m3 0x3b = 1.375");
++    // OCP E4M3 max finite 0x7E = 448; NaN is 0x7F only.
++    CHECK(std::fabs(fp8e4m3_to_f32(Fp8E4m3{0x7E}) - 448.0f) < 1e-2f, "fp8 e4m3 0x7E = 448");
++    CHECK(std::isnan(fp8e4m3_to_f32(Fp8E4m3{0x7F})), "fp8 e4m3 0x7F = NaN");
++    // round-trip a normal value: 1.0f -> 0x38 -> 1.0
++    Fp8E4m3 enc = f32_to_fp8e4m3(1.0f);
++    CHECK(std::fabs(fp8e4m3_to_f32(enc) - 1.0f) < 1e-6f, "fp8 e4m3 1.0 roundtrip");
++    // fp8 e5m2: 1 sign, 5 exp (bias 15), 2 man. 1.0 = exp field 15 -> 0b0_01111_00 = 0x3C.
++    // Phase 53: the test used 0x78 (= 0b0_11110_00 -> 2^(30-15) = 32768), which is NOT 1.0.
++    float v2 = fp8e5m2_to_f32(Fp8E5m2{0x3C});
++    CHECK(std::fabs(v2 - 1.0f) < 1e-6f, "fp8 e5m2 0x3C = 1.0");
+     PASS();
+ }
+ 
+@@ -107,20 +122,19 @@
+ // Test 3: dequant_nvfp4_awq vs manual decode
+ // ---------------------------------------------------------------------------
+ static void test_dequant_nvfp4_awq() {
+-    TEST("dequant_nvfp4_awq vs manual decode");
++    TEST("dequant_nvfp4_awq vs manual decode (both nibble orders)");
+     const int32_t N = 2, K = 8;          // 16 elements -> 2 blocks of 8 (block_elems=8)
+     const int32_t block_elems = 8;
+     int32_t total = N * K;
+     int32_t num_blocks = (total + block_elems - 1) / block_elems;
+ 
+-    // Build packed FP4: each byte = 2 nibbles. Use known nibbles.
+-    std::vector<uint8_t> packed(num_blocks * block_elems / 2, 0x00);
++    // Byte pattern 0x21: low nibble 1, high nibble 2. OCP/NVIDIA little-endian
++    // nibble packing (default): element 2i = LOW nibble, 2i+1 = HIGH nibble.
++    // The delivered code read high-first, transposing every element pair —
++    // this test now pins BOTH orders explicitly.
++    std::vector<uint8_t> packed(num_blocks * block_elems / 2, 0x21);
+     std::vector<float> scales(num_blocks, 1.0f);
+     std::vector<float> zeros(num_blocks, 0.0f);
+-    // block 0: nibbles 0x30,0x10,... -> fp4 values; block 1: all zero
+-    for (int32_t i = 0; i < block_elems / 2; ++i) packed[i] = 0x30;  // nibble 3,0 repeated
+-    scales[0] = 2.0f;
+-    zeros[0] = 0.5f;
+ 
+     DequantWeight out;
+     std::string err;
+@@ -129,13 +143,28 @@
+     CHECK(ok, "dequant_nvfp4_awq returns true (" + err + ")");
+     CHECK(out.use_f32 && out.N == N && out.K == K, "dequant_nvfp4_awq shape");
+ 
+-    // Manual reference for block 0, elem 0: fp4(0x3) = sign0 exp1 man1 -> (1+0.5)*2^(1-1)=1.5
+-    // (1.5 - 0.0) * 2.0 = 3.0
+-    float v0 = fp4_nibble_to_f32(0x3);
+-    float expected0 = (v0 - 0.0f) * 2.0f;
+-    CHECK(std::fabs(out.f32[0] - expected0) < 1e-6f, "dequant_nvfp4_awq block0 elem0");
+-    // block 1 all zeros -> 0
+-    CHECK(std::fabs(out.f32[block_elems]) < 1e-6f, "dequant_nvfp4_awq block1 zero");
++    // lo-first default: fp4(0x1) = 0.5, fp4(0x2) = 1.0
++    CHECK(std::fabs(out.f32[0] - 0.5f) < 1e-6f, "lo-first elem0 = fp4(1) = 0.5");
++    CHECK(std::fabs(out.f32[1] - 1.0f) < 1e-6f, "lo-first elem1 = fp4(2) = 1.0");
++
++    // hi-first escape hatch: order transposed
++    DequantWeight out2;
++    bool ok2 = dequant_nvfp4_awq(packed.data(), scales.data(), zeros.data(),
++                                 num_blocks, block_elems, N, K, out2, &err,
++                                 /*high_nibble_first=*/true);
++    CHECK(ok2, "dequant_nvfp4_awq hi-first returns true");
++    CHECK(std::fabs(out2.f32[0] - 1.0f) < 1e-6f, "hi-first elem0 = fp4(2) = 1.0");
++    CHECK(std::fabs(out2.f32[1] - 0.5f) < 1e-6f, "hi-first elem1 = fp4(1) = 0.5");
++
++    // metadata probe helper contract
++    std::vector<std::pair<std::string, std::string>> md = {{"nvfp4_pack_order", "hi_first"}};
++    CHECK(nvfp4_pack_order_from_metadata(md) == 1, "metadata hi_first -> 1");
++    md = {{"nvfp4_pack_order", "lo_first"}};
++    CHECK(nvfp4_pack_order_from_metadata(md) == 0, "metadata lo_first -> 0");
++    md = {{"nvfp4_pack_order", "garbage"}};
++    CHECK(nvfp4_pack_order_from_metadata(md) == -1, "metadata garbage -> -1 (fail-closed)");
++    md.clear();
++    CHECK(nvfp4_pack_order_from_metadata(md) == 0, "metadata absent -> 0 (default)");
+     PASS();
+ }
+ 
+@@ -147,8 +176,8 @@
+     const int32_t N = 2, K = 4;
+     std::vector<uint8_t> e4m3(N * K), e5m2(N * K);
+     for (int32_t i = 0; i < N * K; ++i) {
+-        e4m3[i] = static_cast<uint8_t>(0x3b);   // 0.10546875
+-        e5m2[i] = static_cast<uint8_t>(0x78);   // 1.0 (e5m2)
++        e4m3[i] = static_cast<uint8_t>(0x3b);   // OCP E4M3: (1+3/8)*2^0 = 1.375 (test 1's expectation was corrected; test 4 still had the old broken-convention value)
++        e5m2[i] = static_cast<uint8_t>(0x3C);   // 1.0 (e5m2) — Phase 53: 0x78 was 32768 not 1.0
+     }
+     float scale = 2.0f;
+ 
+@@ -159,7 +188,7 @@
+     bool ok2 = dequant_fp8_e5m2(e5m2.data(), N, K, &scale, 0, o2, &err);
+     CHECK(ok2, "dequant_fp8_e5m2 returns true (" + err + ")");
+     CHECK(o1.use_f32 && o2.use_f32, "fp8 use_f32");
+-    float expected1 = 0.10546875f * 2.0f;
++    float expected1 = 1.375f * 2.0f;   // Phase 53: 0x3b = 1.375 per OCP E4M3 (was the old 0.10546875 convention)
+     float expected2 = 1.0f * 2.0f;
+     CHECK(std::fabs(o1.f32[0] - expected1) < 1e-6f, "fp8 e4m3 value");
+     CHECK(std::fabs(o2.f32[0] - expected2) < 1e-6f, "fp8 e5m2 value");
+@@ -168,10 +197,15 @@
+     DequantWeight o3;
+     bool ok3 = dequant_fp8_e4m3(e4m3.data(), N, K, rowscale.data(), 1, o3, &err);
+     CHECK(ok3, "dequant_fp8_e4m3 per-row scale");
+-    CHECK(std::fabs(o3.f32[0] - (0.10546875f * 3.0f)) < 1e-6f, "fp8 per-row scale");
++    CHECK(std::fabs(o3.f32[0] - (1.375f * 3.0f)) < 1e-6f, "fp8 per-row scale");
+     PASS();
+ }
+ 
++// dummy for scale pointer in test (unused value)
++// (moved ABOVE test_dequant_dispatch, which uses it — was defined after use,
++// an undeclared-identifier compile error)
++static float& scale_dummy() { static float s = 1.0f; return s; }
++
+ // ---------------------------------------------------------------------------
+ // Test 5: dequant_weight dispatch + reject unknown
+ // ---------------------------------------------------------------------------
+@@ -207,8 +241,7 @@
+     PASS();
+ }
+ 
+-// dummy for scale pointer in test (unused value)
+-static float& scale_dummy() { static float s = 1.0f; return s; }
++// (scale_dummy moved above test_dequant_dispatch)
+ 
+ // ---------------------------------------------------------------------------
+ // Test 6: weight byte estimates

@@ -1,0 +1,71 @@
+Phase 31 (item 108) — xpu-audio-vae-encode / xpu-video-vae-encode driver integration + B70 validation summary
+==========================================================================================================
+All GPU runs: one process at a time, one in-order queue, gated wrapper (run_gated_p31.sh):
+pre/post xpu-smi stats, uptime, zombie count, healthy containers, dmesg Engine reset + Oops count.
+
+AUDIO VAE encode — lineage driver (xpu-audio-vae-encode, real ComfyUI MiniMaxH3AudioVAE fp32 ckpt)
+  probe_lineage: 5 blocks, d_model 64, latent_dim 2048, C_lat 32, hop 800; weight_bytes=345,474,304
+  (f32, 256-aligned, single device copy).
+  gold reference: ComfyUI MiniMaxH3AudioVAE.encode (vendor, CPU f32, read-only), same deterministic wave.
+  shape                 base f32        fast (P29 BF16 bridge)
+  samples=1600 (T=2)    relL2 vs gold 1.615e-5  maxabs 8.60e-5 | fast-vs-gold 1.566e-3 | finite yes
+  samples=99200 (T=124) relL2 vs gold 3.785e-5  maxabs 4.58e-4 | fast-vs-gold 1.733e-3 | finite yes
+  timings (median of warm runs): T=2: scalar 28-35 ms; fast 27.7 ms.
+                                 T=124: scalar 1300-1304 ms; fast 1245-1249 ms (-4%).
+  all runs: finite=yes, nonzero=yes, reset 28->28 (at the time), no zombie, healthy 3.
+  source bugs found & fixed on the way (patch p31_audio_vae_encode_lineage_driver.patch):
+    * skeleton probe() assumed JSON latents_mean/std; real ckpt stores F32 tensors -> probe_lineage handles tensors;
+    * SafetensorsView pstr did not consume the closing quote -> parse_object failed for every tensor;
+    * residual-unit conv1d aliased its own input buffer (cur == resid_a) -> wrong residuals;
+    * ncl_to_nlc transpose was destination/source-indexed wrong (relL2~1.4);
+    * layernorm one-pass E[x^2]-mean^2 lost precision -> two-pass;
+    * gn stats ''thw'' base offset bug (in video module) and stage upload race were fwd-port fixes (see video).
+  NOTE: this module's lineage driver implements the real checkpoint architecture
+  (encoder.block.*, pre_block, mean_proj) under the xpu-audio-vae-encode workspace-bounds contract;
+  the Phase-29 skeleton graph (enc_conv_in / AMPBlock) does not exist in the public checkpoint.
+
+VIDEO VAE encode — xpu-video-vae-encode (real ComfyUI minimax_h3_video_vae_fp16 ckpt; 721 MB f32 weights)
+  - load: in_ch=3 base=128 z=24 moments=48 levels=6 blocks=12 spatial=16 temporal=4 clip=17 drop=3 (probe OK)
+  - standalone kernels (gated):
+      launch_onednn_conv3d (rewritten, phase-14 semantics): C=128 17x16x16 -> 27.7 ms, out[128,17,16,16] finite
+      launch_causal_conv3d scalar: 128ch 17x16x16 -> 23.9 ms; 128ch 17x32x32 -> 55.4 ms
+  - full encode small shapes (scalar build, no oneDNN):
+      1x16x16 -> out [24,1,1,1] 28.9-173.7 ms, finite, nonzero, deterministic (absmax 1.2088/1.1172 across builds)
+      2x16x16 -> out [24,2,1,1] 127.3 ms, finite
+      17x16x16 -> out [24,2,1,1] 128 ms, finite, deterministic (absmax 1.6435 twice)
+    full encode with fixed oneDNN path:
+      1x16x16 -> 315.8 ms finite; 17x16x16 -> 214 ms finite but absmax varies run to run (1.5764 / 1.7389)
+  - NOT yet validated: gold parity for video encode (ComfyUI gold reflect-pad fails at latent 1x1 for 16x16
+    inputs: 'Padding size should be less than the corresponding input dimension'); larger shapes (17x32x32
+    scalar, 17x64x64) hit GPU job timeouts / xe engine resets (see INCIDENTS below). STOPPED per safety rule.
+
+INCIDENTS (B70 xe) during phase 31 (see b70_dmesg_incident_lines.txt, b70_dmesg_engine_resets_tail.txt)
+  dmesg counts at session start: reset=28, oops=6 (old), zombie 0, healthy 3.
+  Session resets (uptime): 125307 ccs guc6 (Timedout job, coredump, smoke_video_enc 17x64x64 old oneDNN path)
+                            125629 bcs guc10 (teardown after kill)
+                            126220 ccs guc8 ; 126339 bcs guc9 ; 126397 ccs guc2 ; 126456 bcs guc3
+                              (17x64x64 fixed-oneDNN run, killed at 120 s timeout)
+                            126708 ccs guc8 (scalar 17x64x64 after gn fix, killed at 45 s timeout)
+                            126932 bcs guc9 (teardown)
+                            127272 ccs guc2 + 127316 bcs guc3 (scalar 17x64x64 debug run, timeout 45 s)
+                            127443 ccs guc2 (Timedout job in smoke_video_sca, scalar 17x32x32, timeout 60 s)
+  Root causes found statically / fixed in source (phase 31):
+    1) sycl_kernels.cpp launch_groupnorm_stats: frame base used tt*thw (t*h*w) instead of tt*hw ->
+       OOB reads for t>1 (faults at ~0xd556xxxxxxx contiguous page range; coredump 'Timedout job').
+    2) video_vae_encode_xpu.cpp stage(): pinned staging buffer overwritten by next chunk's host memcpy
+       while the previous async device memcpy was still in flight -> nondeterministic weights
+       (phase-14 waited per chunk); fixed by waiting per chunk.
+    3) onednn_conv3d.cpp (phase-18, never run on B70): dst created as ndhwc while the caller buffer is
+       ncdhw (wrong values, observed absmax mismatch 1.0072 vs 1.2088 on 1x16x16), pads passed into oneDNN
+       as zeros (not reflect), missing #include namespace (definition was xpu_vae::launch_onednn_conv3d vs
+       declared xpu_vae::sycl_kernels::launch_onednn_conv3d => link error), dnnl::stream vs sycl::stream
+       ambiguity; rewritten phase-14 style: pad_with_reflect_causal kernel + ncdhw/oidhw conv3d f32
+       (cached engine bound to device+context, plain-layout checks, scratchpad_mode user).
+    4) detail_safetensors.hpp: the phase-29 sync dropped phase-14's closing-quote fix -> header parse fail;
+       restored from phase-14.
+    5) latents_mean/std schema vectors were never populated from host_weights -> load failed; fixed.
+  Remaining open issue (static): after fixes, 17x16x16 completes, but 17x32x32 / 17x64x64 scalar runs do
+    not complete within the timeout (60 s) -> xs job timeout -> reset; the dims trace (P31_VDBG) looks
+    consistent through all 62 convs, and standalone conv3d kernels are fast (55 ms). Not yet root-caused.
+  Final B70 state after stopping: GPU idle (0%, 228 MiB), 0 zombie, owner containers healthy 3, uptime
+    continuous (no reboot/poweroff), no new dmesg after 127443. B70 kept powered on.

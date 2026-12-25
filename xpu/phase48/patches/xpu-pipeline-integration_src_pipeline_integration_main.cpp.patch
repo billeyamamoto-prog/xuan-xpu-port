@@ -1,0 +1,19 @@
+--- a/xpu-pipeline-integration/src/pipeline_integration_main.cpp	2026-12-24 16:46:15.264855308 +0800
++++ b/xpu-pipeline-integration/src/pipeline_integration_main.cpp	2026-12-24 18:32:02.922041493 +0800
+@@ -86,6 +86,7 @@
+     cfg.out_path = spec.out_path;
+     cfg.vram_budget_mib = spec.vram_budget_mib;
+     cfg.seed_initial_latent = spec.seed_initial_latent;
++    cfg.seed = spec.seed;
+     // phase 47 (item 134): Ref2VA / FL2VA cond-row latents (additive; default
+     // empty = plain T2VA).
+     cfg.cond_video_latent = spec.cond_video_latent.empty()
+@@ -101,6 +102,8 @@
+     cfg.cond_audio_numel = spec.cond_audio_numel > 0 ? spec.cond_audio_numel
+                                                      : spec.cond_audio_latent.size();
+     cfg.cond_audio_t = spec.cond_audio_t;
++    // phase 48: refs-style cond blocks (validated p6_layout refs cursor).
++    cfg.ref_blocks = spec.ref_blocks;
+     return cfg;
+ }
+ 

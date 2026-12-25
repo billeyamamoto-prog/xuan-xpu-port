@@ -1,0 +1,31 @@
+--- a/xpu-longctx/src/sycl_kernels.cpp
++++ b/xpu-longctx/src/sycl_kernels.cpp
+@@ -98,7 +98,7 @@
+     int32_t block_q, int32_t block_kv,
+     float topk_ratio, int32_t topk_min, int32_t topk_cap,
+     int32_t sink_kv0, int32_t sink_kv1, bool diagonal,
+-    bool sliding_window, int32_t window_tokens,
++    bool causal, bool sliding_window, int32_t window_tokens,
+     bool prefix_reuse, int32_t s_prefix,
+     const __global const uint64_t* exact_mask,   // [H, NQ, NK] bits, nullable
+     const __global const float* k_blk_mean,      // [H, NK, D] fp32, nullable
+@@ -183,8 +183,8 @@
+                     bool skip = false;
+                     if (tt < s_prefix) {
+                         // prefix token: 永遠參與 (static context)
+-                    } else if (tt > my_q) {
+-                        skip = true;  // causal
++                    } else if (causal && tt > my_q) {
++                        skip = true;  // causal (phase 19: honour cfg.causal)
+                     } else if (sliding_window &&
+                                (my_frame - row_frame(tt)) > window_tokens) {
+                         skip = true;  // 時域窗外
+@@ -347,7 +347,7 @@
+                                            block_q, block_kv,
+                                            cfg.topk_ratio, cfg.topk_min, cfg.topk_cap,
+                                            cfg.sink_kv0, cfg.sink_kv1, cfg.diagonal,
+-                                           cfg.sliding_window,
++                                           cfg.causal, cfg.sliding_window,
+                                            cfg.window_frames,   // tokens (approx)
+                                            cfg.prefix_reuse, sp,
+                                            nullptr, nullptr, nullptr,

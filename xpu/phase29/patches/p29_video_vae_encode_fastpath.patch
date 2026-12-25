@@ -1,0 +1,168 @@
+--- a/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp
++++ b/xpu-video-vae-encode/include/video_vae_encode_xpu.hpp
+@@ -51,6 +51,12 @@
+                                        // false or XMX reports an error. Input/output
+                                        // are FP32 in this module; bf16 conversion
+                                        // is handled internally at the XMX boundary.
++    // Phase 29 (item 103): opt-in BF16 fast path via xpu-vae-perf-opt conv3d_bf16
++    // (oneDNN bf16 convolution, f32 accumulation, stride 1 / pad 0 / dilation 1
++    // after an explicit causal front-pad + reflect spatial pad).  Off by default;
++    // the FP32 scalar/oneDNN path stays the baseline; per-conv fallback automatic.
++    // Requires the module to be built with -DXPU_VO_USE_VAE_FASTPATH=1.
++    bool use_vae_fastpath = false;
+ };
+ 
+ struct TileAxisPlan {
+--- a/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
++++ b/xpu-video-vae-encode/src/video_vae_encode_xpu.cpp
+@@ -17,6 +17,14 @@
+ #include "xmx_kernels.hpp"
+ #endif
+ 
++#ifdef XPU_VO_USE_VAE_FASTPATH
++// Phase 29 (item 103): opt-in BF16 fast path via xpu-vae-perf-opt conv3d_bf16
++// (oneDNN bf16 convolution).  The perf-opt conv3d handles stride 1 / pad 0 /
++// dilation 1 only, so a causal front-pad + reflect spatial pad is materialised
++// first as a padded f32 tile; the conv then runs bf16 with f32 accumulation.
++#include "vae_perf_opt.hpp"
++#endif
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -371,6 +379,58 @@
+ 
+ }  // namespace
+ 
++#ifdef XPU_VO_USE_VAE_FASTPATH
++namespace {
++namespace vpo = xpu_vae_perf_opt;
++
++// f32 -> bf16 device conversion (RNE) for the bridge boundary.
++inline void enc_f32_to_bf16(sycl::queue& q, const float* src, __hip_bfloat16* dst, int64_t n) {
++    xpu_vae::sycl_kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++        dst[g] = __hip_bfloat16(vpo::f32_to_bf16_rne(src[g]));
++    });
++}
++inline void enc_bf16_to_f32(sycl::queue& q, const __hip_bfloat16* src, float* dst, int64_t n) {
++    xpu_vae::sycl_kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
++        dst[g] = vpo::bf16_to_f32(src[g].bits);
++    });
++}
++
++// Materialise the padded input [C, T+front_t, H+top+bottom, W+left+right] f32:
++//   temporal: front zeros (causal) and zero tail pad (only front_t used by the
++//   stride-1 conv with pad 0: we pad exactly front_t in front; no tail pad needed
++//   because out_t = in_t + front_t - kt + 1), spatial: reflect padding.
++inline void enc_pad_input(sycl::queue& q, const float* in, int32_t C, int32_t T, int32_t H, int32_t W,
++                          int32_t front_t, int32_t ptop, int32_t pbottom, int32_t pleft,
++                          int32_t pright, float* out) {
++    const int32_t Tp = T + front_t;
++    const int32_t Hp = H + ptop + pbottom;
++    const int32_t Wp = W + pleft + pright;
++    const int64_t total = static_cast<int64_t>(C) * Tp * Hp * Wp;
++    auto reflect = [](int32_t idx, int32_t len) {
++        if (len <= 1) return 0;
++        while (idx < 0 || idx >= len) idx = (idx < 0) ? -idx : (2 * (len - 1) - idx);
++        return idx;
++    };
++    xpu_vae::sycl_kernels::for_each_1d(q, total, [=](int64_t g, int64_t /*total*/) {
++        const int64_t w_idx = g % Wp;
++        int64_t rem = g / Wp;
++        const int64_t h_idx = rem % Hp;
++        rem /= Hp;
++        const int64_t t_idx = rem % Tp;
++        const int64_t c = rem / Tp;
++        float v = 0.0f;
++        if (t_idx >= front_t) {
++            const int32_t ti = static_cast<int32_t>(t_idx - front_t);
++            const int32_t hi = reflect(static_cast<int32_t>(h_idx) - ptop, H);
++            const int32_t wi = reflect(static_cast<int32_t>(w_idx) - pleft, W);
++            v = in[((c * T + ti) * H + hi) * W + wi];
++        }
++        out[g] = v;
++    });
++}
++}  // namespace
++#endif  // XPU_VO_USE_VAE_FASTPATH
++
+ // ===========================================================================
+ // Impl::encode_tile_moments_device  (device forward of EncoderFCN3D + quant_conv)
+ // ===========================================================================
+@@ -396,6 +456,63 @@
+     const bool xmx_enabled = false;
+ #endif  // XPU_USE_XMX_KERNELS
+ 
++#ifdef XPU_VO_USE_VAE_FASTPATH
++    // phase 29 (item 103): opt-in BF16 conv3d fast path (xpu-vae-perf-opt).
++    // One manager per tile forward; the conv bridge materialises the causal
++    // front-pad/reflect pad and calls oneDNN bf16 conv3d (stride 1, pad 0).
++    vpo::VaePerfOptXpu fp_vpo;
++    bool fp_ready = false;
++    if (s.use_vae_fastpath) {
++        std::string ferr;
++        vpo::VaePerfOptConfig vc;
++        fp_ready = fp_vpo.configure(vc, &ferr);
++        if (!fp_ready) { if (err) *err = "video encode fastpath configure failed: " + ferr; }
++    }
++    auto fp_conv3d = [&](int32_t cin, const float* in_ptr, int32_t in_t_, int32_t in_h_, int32_t in_w_,
++                         float* out_dev, int32_t och, int32_t kt, int32_t kh, int32_t kw,
++                         int32_t out_t, int32_t out_h, int32_t out_w, int32_t front_t,
++                         int32_t ptop, int32_t pbottom, int32_t pleft, int32_t pright,
++                         int32_t stride_t, int32_t stride_h, int32_t stride_w,
++                         bool fuse_silu, const float* wdev, const float* bdev) -> bool {
++        if (!fp_ready || stride_t != 1 || stride_h != 1 || stride_w != 1) return false;
++        if (fuse_silu) return false;  // the conv3d_bf16 has no SiLU epilogue; scalar fuses it
++        const int32_t Tp = in_t_ + front_t;
++        const int32_t Hp = in_h_ + ptop + pbottom;
++        const int32_t Wp = in_w_ + pleft + pright;
++        const int64_t in_numel = static_cast<int64_t>(cin) * Tp * Hp * Wp;
++        const int64_t w_numel = static_cast<int64_t>(och) * cin * kt * kh * kw;
++        const int64_t onum = static_cast<int64_t>(och) * out_t * out_h * out_w;
++        float* pad_f32 = static_cast<float*>(sycl::malloc_device(in_numel * sizeof(float), q));
++        __hip_bfloat16* pad_bf = static_cast<__hip_bfloat16*>(sycl::malloc_device(in_numel * sizeof(__hip_bfloat16), q));
++        __hip_bfloat16* w_bf = static_cast<__hip_bfloat16*>(sycl::malloc_device(w_numel * sizeof(__hip_bfloat16), q));
++        __hip_bfloat16* b_bf = bdev ? static_cast<__hip_bfloat16*>(sycl::malloc_device(static_cast<size_t>(och) * sizeof(__hip_bfloat16), q)) : nullptr;
++        __hip_bfloat16* out_bf = static_cast<__hip_bfloat16*>(sycl::malloc_device(onum * sizeof(__hip_bfloat16), q));
++        const size_t wsb = ((static_cast<size_t>(vpo::VaePerfOptXpu::conv3d_workspace_bytes(
++            1, cin, Tp, Hp, Wp, och, kt, kh, kw)) + 255) & ~size_t(255));
++        void* wsbuf = sycl::malloc_device(wsb, q);
++        bool ok = pad_f32 && pad_bf && w_bf && (!bdev || b_bf) && out_bf && wsbuf;
++        if (ok) {
++            enc_pad_input(q, in_ptr, cin, in_t_, in_h_, in_w_, front_t, ptop, pbottom,
++                          pleft, pright, pad_f32);
++            enc_f32_to_bf16(q, pad_f32, pad_bf, in_numel);
++            enc_f32_to_bf16(q, wdev, w_bf, w_numel);
++            if (bdev) enc_f32_to_bf16(q, bdev, b_bf, och);
++            int32_t oT = 0, oH = 0, oW = 0;
++            std::string ferr;
++            ok = fp_vpo.conv3d_bf16(q, pad_bf, 1, cin, Tp, Hp, Wp, w_bf, och, kt, kh, kw,
++                                    bdev ? b_bf : nullptr, out_bf, oT, oH, oW, &ferr, wsbuf, wsb);
++            if (ok && (oT != out_t || oH != out_h || oW != out_w)) ok = false;
++            if (ok) enc_bf16_to_f32(q, out_bf, out_dev, onum);
++        }
++        sycl::free(pad_f32, q); sycl::free(pad_bf, q); sycl::free(w_bf, q);
++        if (b_bf) sycl::free(b_bf, q);
++        sycl::free(out_bf, q); sycl::free(wsbuf, q);
++        return ok;
++    };
++#else
++    auto fp_conv3d = [](auto&&... ) -> bool { return false; };
++#endif  // XPU_VO_USE_VAE_FASTPATH
++
+     // FP32 <-> bf16 conversion helpers (elementwise, <= 98,304 work-items).
+     auto f32_to_bf16_dev = [&](const float* src, __hip_bfloat16* dst, int64_t n) {
+         xpu_vae::sycl_kernels::for_each_1d(q, n, [=](int64_t g, int64_t /*total*/) {
+@@ -488,6 +605,12 @@
+         // oneDNN works in native FP32 (best parity); XMX converts FP32<->bf16 at the
+         // boundary (acceptable range, verify relL2 on B70).
+         bool conv_ok = false;
++        // phase 29 (item 103): opt-in BF16 fast path first.
++        if (!conv_ok) {
++            conv_ok = fp_conv3d(cur_c, in_ptr, in_t_, in_h_, in_w_, out_dev, och, kt, kh, kw,
++                                ot, oh, ow, pad_t, pad_top, pad_bottom, pad_left, pad_right,
++                                stride_t, stride_h, stride_w, fuse_silu, wdev, bdev);
++        }
+ #ifdef XPU_VAE_USE_ONEDNN
+         if (!conv_ok) {
+             conv_ok = xpu_vae::sycl_kernels::launch_onednn_conv3d(
